@@ -499,17 +499,45 @@ public enum TreeSheetsRichText {
         normalizeRuns(&cell)
     }
 
+    /// Matches `Text::ClearRunColors()` (`upstream/src/text.h:474-477`):
+    /// clears per-run foreground colors and normalizes runs so runs matching `cell.style` are pruned
+    /// and adjacent matching runs coalesce.
+    public static func clearRunColors(_ cell: inout Cell) {
+        guard !cell.runs.isEmpty else { return }
+        for idx in cell.runs.indices {
+            cell.runs[idx].color = nil
+        }
+        normalizeRuns(&cell)
+    }
+
     /// Resets cell background, foreground, run colors, and subgrid border to defaults.
     public static func resetColor(_ cell: inout Cell) {
         cell.background = TreeSheetsConstants.defaultCellBackground
         cell.color = 0
-        for i in cell.runs.indices {
-            cell.runs[i].color = nil
-        }
-        normalizeRuns(&cell)
+        clearRunColors(&cell)
         if cell.grid != nil {
             cell.grid!.border = TreeSheetsConstants.defaultGridBorder
         }
+    }
+
+    /// Matches `Text::IsURL` (`upstream/src/text.h:159-170`):
+    /// like `http://example.com` or `file:///home`: an alphabetic scheme, `"://"`, and no whitespace.
+    public static func isURL(_ s: String) -> Bool {
+        guard let range = s.range(of: "://"), range.lowerBound > s.startIndex else {
+            return false
+        }
+        for scalar in s[..<range.lowerBound].unicodeScalars {
+            let isASCIIAlpha = (scalar.value >= 65 && scalar.value <= 90) || (scalar.value >= 97 && scalar.value <= 122)
+            if !isASCIIAlpha {
+                return false
+            }
+        }
+        for scalar in s.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                return false
+            }
+        }
+        return true
     }
 
     /// Matches `Text::HasURLScheme` (`upstream/src/text.h:173-180`):

@@ -434,6 +434,10 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                 menuItem.state = triState(workbench.activeDocument?.styleState(for: .fixed) ?? .off)
             } else if cmd == "TOGGLECHECK" {
                 menuItem.state = triState(workbench.activeDocument?.checkboxState() ?? .off)
+            } else if cmd == "HYPERLINK" {
+                menuItem.state = (workbench.activeDocument?.selectionHasLink == true) ? .on : .off
+            } else if cmd == "EDITNOTE" {
+                menuItem.state = (workbench.activeDocument?.selectionHasNote == true) ? .on : .off
             } else if let hIndex = TreeSheetsEditCommands.horizontalAlignCommands.firstIndex(of: cmd) {
                 menuItem.state = triState(workbench.activeDocument?.horizontalAlignmentMenuState(for: UInt8(hIndex)) ?? .off)
             } else if let vIndex = TreeSheetsEditCommands.verticalAlignCommands.firstIndex(of: cmd) {
@@ -522,7 +526,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
              "RESETSTYLE", "RESETCOLOR", "LASTCELLCOLOR", "LASTTEXTCOLOR", "LASTBORDCOLOR",
              "INCSIZE", "DECSIZE", "INCSIZENH", "DECSIZENH", "RESETSIZE", "MINISIZE",
              "INCWIDTH", "DECWIDTH", "INCWIDTHNH", "DECWIDTHNH", "RESETWIDTH",
-             "COLCELL", "WRAP", "TRANSPOSE", "BROWSE", "BROWSEF", "OPENLINK":
+             "WRAP", "TRANSPOSE", "BROWSE", "BROWSEF", "OPENLINK":
             return hasCells
         case "DELGRID":
             // `upstream/src/document.h:3611-3615`: enabled only when at least one selected cell owns a subgrid.
@@ -571,7 +575,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return (doc.one?.image ?? -1) >= 0
         case "EDITNOTE":
             return doc.one != nil || (doc.doc.selection?.isThin == true)
-        case "HYPERLINK", "HSWAP":
+        case "HYPERLINK", "HSWAP", "COLCELL":
             return doc.one != nil
         case "IMGRESIZE":
             return (doc.one?.image ?? -1) >= 0
@@ -634,7 +638,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "VALIGNAUTO", "ALIGNTOP", "ALIGNMIDDLE", "ALIGNBOTTOM",
         "STYLEGRID", "STYLEBUBBLE", "STYLELINE", "GS", "BS", "LS",
         "V_GS", "V_BS", "V_LS", "H_GS", "H_BS", "H_LS",
-        "ORIENTATION", "TEXTGRID", "TOGGLECHECK",
+        "ORIENTATION", "TEXTGRID", "TOGGLECHECK", "HYPERLINK", "EDITNOTE",
         "SHOWTBAR", "SHOWSBAR", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
         "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",

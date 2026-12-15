@@ -139,7 +139,7 @@ struct FormatInspectorView: View {
                                     caption: localization.tr("Link"),
                                     captionFontSize: 12,
                                     tooltip: "\(localization.tr("Link")) (⌘K)",
-                                    pressed: !(one?.links.isEmpty ?? true),
+                                    pressed: doc?.selectionHasLink ?? false,
                                     disabled: one == nil,
                                     height: 25,
                                     iconSize: 15
@@ -152,7 +152,7 @@ struct FormatInspectorView: View {
                                     caption: localization.tr("Note"),
                                     captionFontSize: 12,
                                     tooltip: "\(localization.tr("Edit Note…")) (⌘E)",
-                                    pressed: !(one?.note.isEmpty ?? true),
+                                    pressed: doc?.selectionHasNote ?? false,
                                     disabled: one == nil && !(sel?.isThin ?? false),
                                     height: 25,
                                     iconSize: 15

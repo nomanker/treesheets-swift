@@ -2462,11 +2462,13 @@ final class AgentSocketServer {
             if doc.editing == nil {
                 doc.begin(.end)
             }
-            let maxLen = doc.one?.text.unicodeScalars.count ?? 0
+            let maxLen = doc.one?.text.utf16.count ?? 0
             if let cPos = (args["caret"] as? NSNumber)?.intValue {
                 let lo = max(0, min(maxLen, cPos))
                 let hi = max(lo, min(maxLen, (args["caretEnd"] as? NSNumber)?.intValue ?? lo))
-                doc.editing?.caret = Caret(start: lo, end: hi, backward: false)
+                let backward = (args["backward"] as? Bool) ?? false
+                let leading = (args["leading"] as? Bool) ?? false
+                doc.editing?.caret = Caret(start: lo, end: hi, backward: backward, leading: leading)
             }
             workbench.bumpRevision()
 
@@ -2770,13 +2772,20 @@ final class AgentSocketServer {
             workbench.bumpRevision()
 
         case "editHyperlink":
-            guard let doc = workbench.activeDocument else {
+            guard workbench.activeDocument != nil else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
             let target = (args["target"] as? String) ?? ""
             let isInternal = (args["internal"] as? Bool) ?? false
-            try doc.applyHyperlink(target: target, internalLink: isInternal)
-            workbench.syncLinkedViews(from: doc)
+            _ = try workbench.commitHyperlink(target: target, internalLink: isInternal)
+
+        case "updateHyperlinkDialog":
+            if let nextInternal = args["internal"] as? Bool {
+                workbench.hyperlinkDialogDraft.internalLink = nextInternal
+            }
+            if let nextTarget = args["target"] as? String {
+                workbench.hyperlinkDialogDraft.updateTarget(nextTarget)
+            }
             workbench.bumpRevision()
 
         case "tabBarKey":
@@ -3021,6 +3030,8 @@ final class AgentSocketServer {
             case .editHyperlink(let initTarget, let initInternal):
                 info["initialTarget"] = initTarget
                 info["initialInternal"] = initInternal
+                info["target"] = workbench.hyperlinkDialogDraft.targetText
+                info["internal"] = workbench.hyperlinkDialogDraft.internalLink
             case .editNote(let initNote):
                 info["initialNote"] = initNote
             case .gridSizePrompt(let isSubgrid):
@@ -3045,6 +3056,7 @@ final class AgentSocketServer {
                 "openCount": 0,
                 "windowMinimized": workbench.isWindowMinimized,
                 "statusMessage": workbench.statusMessage,
+            "customColor": Int(workbench.settings.customColor),
                 "activeDialog": activeDialogDict,
                 "dialogError": workbench.encryptedDialogErrorMessage,
                 "queuedRecoveryChoices": workbench.queuedRecoveryChoices
@@ -3138,7 +3150,8 @@ final class AgentSocketServer {
             return [
                 "start": editState.caret.start,
                 "end": editState.caret.end,
-                "backward": editState.caret.backward
+                "backward": editState.caret.backward,
+                "leading": editState.caret.leading
             ] as [String: Any]
         }()
 
@@ -3219,6 +3232,7 @@ final class AgentSocketServer {
             "editingCaret": editingCaretDict,
             "photo": photoDict,
             "statusMessage": workbench.statusMessage,
+            "customColor": Int(workbench.settings.customColor),
             "lastOpenedLinks": workbench.lastOpenedLinks,
             "statusBarFields": workbench.statusBarFields(for: doc),
             "revisionToken": workbench.revisionToken,

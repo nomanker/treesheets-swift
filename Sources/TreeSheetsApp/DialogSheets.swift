@@ -182,6 +182,7 @@ struct WorkbenchDialogSheetView: View {
         case .editHyperlink(let target, let isInternal):
             textFieldInput = target
             internalLinkToggle = isInternal
+            workbench.hyperlinkDialogDraft.reset(target: target, internalLink: isInternal)
         case .editNote(let initialNote):
             noteText = initialNote
         case .resizeImageInView(let currentW, _, _):
@@ -287,20 +288,29 @@ struct WorkbenchDialogSheetView: View {
         case .editHyperlink:
             Text(localization.tr("Edit Hyperlink…"))
                 .font(.headline)
-            TextField(localization.tr("Target URL or Cell Title"), text: $textFieldInput)
+            TextField(localization.tr("Empty to remove the link"), text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
                 .focused($focusedField, equals: .primary)
+                .onChange(of: textFieldInput) { _, newValue in
+                    // `upstream/src/document.h:3903-3908`: A pasted or typed URL is meant as one, not as the text of a cell.
+                    workbench.hyperlinkDialogDraft.updateTarget(newValue)
+                    if TreeSheetsRichText.isURL(newValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        internalLinkToggle = false
+                    }
+                }
                 .onSubmit { submitEditHyperlink() }
             Picker(localization.tr("Link Type"), selection: $internalLinkToggle) {
                 Text(localization.tr("External URL or File")).tag(false)
                 Text(localization.tr("Internal Cell Title")).tag(true)
             }
             .pickerStyle(.segmented)
+            .onChange(of: internalLinkToggle) { _, newValue in
+                workbench.hyperlinkDialogDraft.internalLink = newValue
+            }
 
             HStack {
                 Button(localization.tr("Remove Link"), role: .destructive) {
-                    try? workbench.activeDocument?.applyHyperlink(target: "", internalLink: false)
-                    workbench.bumpRevision()
+                    _ = try? workbench.commitHyperlink(target: "", internalLink: false)
                     closeSheet()
                 }
                 Spacer()
@@ -814,10 +824,8 @@ struct WorkbenchDialogSheetView: View {
 
     private func submitEditHyperlink() {
         do {
-            // `upstream/src/document.h:3916`: trim leading/trailing whitespace from link dialog input.
-            let trimmedTarget = textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            try workbench.activeDocument?.applyHyperlink(target: trimmedTarget, internalLink: internalLinkToggle)
-            workbench.bumpRevision()
+            // `upstream/src/document.h:3916-3926`: trim whitespace, apply link, and report unmatched internal target.
+            _ = try workbench.commitHyperlink(target: textFieldInput, internalLink: internalLinkToggle)
             closeSheet()
         } catch {
             errorBanner = error.localizedDescription

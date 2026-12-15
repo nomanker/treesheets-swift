@@ -2579,8 +2579,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         menu.addItem(.separator())
 
         let isThin = (document.doc.selection?.isThin == true)
-        addItem("Edit Note…", action: #selector(contextMenuDelegateCommand(_:)), key: "e", enabled: isSingle || isThin, represented: "EDITNOTE")
-        addItem("Link…", action: #selector(contextMenuDelegateCommand(_:)), key: "k", enabled: isSingle, represented: "HYPERLINK")
+        addItem("Edit Note…", action: #selector(contextMenuDelegateCommand(_:)), key: "e", enabled: isSingle || isThin, state: document.selectionHasNote ? .on : .off, represented: "EDITNOTE")
+        addItem("Link…", action: #selector(contextMenuDelegateCommand(_:)), key: "k", enabled: isSingle, state: document.selectionHasLink ? .on : .off, represented: "HYPERLINK")
         let tagsMenuItem = NSMenuItem(title: "Tags", action: nil, keyEquivalent: "")
         let tagsSubmenu = NSMenu(title: "Tags")
         tagsSubmenu.autoenablesItems = false

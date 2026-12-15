@@ -817,7 +817,27 @@ final class WorkbenchState: ObservableObject {
     @Published var statusMessage: String = ""
     @Published var activeDialog: WorkbenchDialog? = nil
     @Published var encryptedDialogErrorMessage: String = ""
+    /// Live editable draft for the `HYPERLINK` dialog (`upstream/src/document.h:3897-3908`).
+    /// Auto-switches `internalLink = false` whenever a pasted/typed value satisfies `Text::IsURL`.
+    struct HyperlinkDialogDraft: Equatable, Sendable {
+        var targetText: String = ""
+        var internalLink: Bool = false
+
+        mutating func reset(target: String, internalLink: Bool) {
+            self.targetText = target
+            self.internalLink = internalLink
+        }
+
+        mutating func updateTarget(_ next: String) {
+            self.targetText = next
+            if TreeSheetsRichText.isURL(next.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                self.internalLink = false
+            }
+        }
+    }
+
     @Published var gridSizePromptDraft: GridSizePromptState = GridSizePromptState()
+    @Published var hyperlinkDialogDraft: HyperlinkDialogDraft = HyperlinkDialogDraft()
     @Published var agentServerRunning: Bool = false
     /// 3-choice prompt action for single-file `"TSFF"` paste/drop (`upstream/src/document.h:4253-4265`).
     enum FileDropCTSChoice: String, Sendable {
@@ -4586,6 +4606,7 @@ final class WorkbenchState: ObservableObject {
             }
             settings.customColor = c.background & 0xffffff
             savePreferences()
+            statusMessage = ""
             return
         case "CLEARSEARCH":
             // `upstream/src/document.h:2895-2899`: clear search query and focus active canvas.
@@ -4657,11 +4678,19 @@ final class WorkbenchState: ObservableObject {
 
         // Links & Notes
         case "HYPERLINK":
-            guard doc.one != nil else { throw TreeSheetsError.invalidDimensions("Single cell required.") }
-            let existing = doc.explicitLinkAtCaret()
+            // `upstream/src/document.h:3875-3901`: requires a single selected cell with non-empty target range `[from, to)`.
+            guard doc.one != nil else {
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+            }
+            guard let draft = doc.selectedLinkDraft(variables: variables(for: doc)) else {
+                statusMessage = localization.tr("No text in this cell.")
+                return
+            }
+            statusMessage = ""
+            hyperlinkDialogDraft.reset(target: draft.target, internalLink: draft.internalLink)
             activeDialog = .editHyperlink(
-                initialTarget: existing?.target ?? "",
-                initialInternal: existing?.internalLink ?? false
+                initialTarget: draft.target,
+                initialInternal: draft.internalLink
             )
             return
         case "BROWSE", "BROWSEF":
@@ -5365,6 +5394,30 @@ final class WorkbenchState: ObservableObject {
 
     /// Mirrors `Document::FollowLink` (`upstream/src/document.h:1282-1293`):
     /// jumps to the nearest matching cell for internal links, or opens URLs / local files relative to `doc.fileURL`.
+    /// Commits a hyperlink edit matching `Document::Action(A_HYPERLINK)` (`upstream/src/document.h:3916-3926`):
+    /// trims whitespace, applies `[from, to)` preserving inline editing if active, normalizes runs/links,
+    /// and sets `"No matching cell found!"` when an internal non-empty target has no matching cell.
+    @discardableResult
+    func commitHyperlink(target rawTarget: String, internalLink: Bool) throws -> Bool {
+        guard let doc = activeDocument else {
+            throw TreeSheetsError.missingSelection
+        }
+        let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        let applied = try doc.applyHyperlink(target: trimmed, internalLink: internalLink)
+        guard applied else {
+            statusMessage = localization.tr("No text in this cell.")
+            return false
+        }
+        if internalLink && !trimmed.isEmpty && doc.findLinkTarget(trimmed, variables: variables(for: doc)) == nil {
+            statusMessage = localization.tr("No matching cell found!")
+        } else {
+            statusMessage = ""
+        }
+        syncLinkedViews(from: doc)
+        bumpRevision()
+        return true
+    }
+
     func openLinkTarget(_ target: String, internalLink: Bool, in doc: SheetDocument) {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }

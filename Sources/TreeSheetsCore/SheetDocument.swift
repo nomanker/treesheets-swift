@@ -60,6 +60,28 @@ public struct FilterOptions: Hashable, Codable, Sendable {
     }
 }
 
+public struct HyperlinkDraft: Hashable, Sendable {
+    public var from: Int
+    public var to: Int
+    public var target: String
+    public var internalLink: Bool
+    public var existingLink: TextLink?
+
+    public init(
+        from: Int,
+        to: Int,
+        target: String,
+        internalLink: Bool,
+        existingLink: TextLink? = nil
+    ) {
+        self.from = from
+        self.to = to
+        self.target = target
+        self.internalLink = internalLink
+        self.existingLink = existingLink
+    }
+}
+
 public enum FilterKind: Hashable, Sendable {
     case off
     case nextMatch
@@ -880,14 +902,10 @@ public final class SheetDocument {
     ) rethrows {
         let targets = multiSelectedCellPaths(recursive: recursive)
         guard !targets.isEmpty else { return }
-        let savedCaretRange: (Int, Int)? = editing.map { ($0.caret.start, $0.caret.end) }
-        try change {
+        let keepEditing = (editing != nil)
+        try change({
             try body(&doc, targets)
-        }
-        if let savedCaretRange {
-            begin(.offset(savedCaretRange.0))
-            editing?.caret.end = savedCaretRange.1
-        }
+        }, finishEditing: !keepEditing)
     }
 
     /// Queries tri-state formatting across all disjoint selections (`R096`).
@@ -1035,6 +1053,12 @@ public final class SheetDocument {
         if id == "TOGGLECHECK" {
             return checkboxState() == .on
         }
+        if id == "HYPERLINK" {
+            return selectionHasLink
+        }
+        if id == "EDITNOTE" {
+            return selectionHasNote
+        }
         if let hIndex = TreeSheetsEditCommands.horizontalAlignCommands.firstIndex(of: id) {
             return horizontalAlignmentMenuState(for: UInt8(hIndex)) == .on
         }
@@ -1103,10 +1127,7 @@ public final class SheetDocument {
                 } else {
                     sheet.root.modifyCell(at: entry.path) { c in
                         c.color = rgb
-                        for idx in c.runs.indices {
-                            c.runs[idx].color = nil
-                        }
-                        TreeSheetsRichText.normalizeRuns(&c)
+                        TreeSheetsRichText.clearRunColors(&c)
                         c.edited = now
                     }
                 }
@@ -1459,43 +1480,128 @@ public final class SheetDocument {
         }
     }
 
-    /// Updates or removes a hyperlink on the selected cell, modifying only the link span at the caret when editing (`R067`).
-    public func applyHyperlink(target: String, internalLink: Bool) throws {
-        guard let path = onePath, one != nil else {
-            throw TreeSheetsError.invalidDimensions("Single cell required.")
+    /// Mirrors `Document::SelectedLink(Cell *c, int &from, int &to)` (`upstream/src/document.h:4685-4701`):
+    /// computes the Unicode-scalar `[from, to)` range that hyperlink commands act on in the single selected cell,
+    /// returning the first overlapping `TextLink` (if any).
+    /// - When inline editing with a non-empty text selection: `[from, to)` is the selected scalar range.
+    /// - When inline editing with a collapsed caret (`from == to`): expands to the link at `from` or `from - 1` if one exists.
+    /// - When not inline editing: `[0, textScalarCount)`.
+    public func selectedLinkSpan() -> (from: Int, to: Int, link: TextLink?)? {
+        guard let c = one else { return nil }
+        let textLen = c.text.unicodeScalars.count
+        var from: Int
+        var to: Int
+        if let editState = editing {
+            let loUTF16 = min(editState.caret.start, editState.caret.end)
+            let hiUTF16 = max(editState.caret.start, editState.caret.end)
+            from = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: loUTF16)
+            to = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: hiUTF16)
+        } else {
+            from = 0
+            to = textLen
         }
-        let activeCaret = editing?.caret
-        change {
-            doc.root.modifyCell(at: path) { cell in
-                TreeSheetsRichText.setLinkAtCaret(
-                    &cell,
-                    caret: activeCaret,
-                    target: target,
-                    internalLink: internalLink
-                )
+        if from == to {
+            let linkAt: (Int) -> TextLink? = { pos in
+                c.links.first { $0.start <= pos && pos < $0.start + $0.length }
+            }
+            if let k = linkAt(from) ?? (from > 0 ? linkAt(from - 1) : nil) {
+                from = k.start
+                to = k.start + k.length
             }
         }
+        let firstOverlap = c.links.first { ($0.start + $0.length) > from && $0.start < to }
+        return (from, to, firstOverlap)
     }
 
-    /// Returns the explicit `TextLink` matching `Document::SelectedLink` (`upstream/src/document.h:4685-4701`, `R067`):
-    /// - When a non-empty text range `[from, to)` is selected: the first link overlapping `[from, to)`.
-    /// - When editing with a collapsed caret at `pos`: the link at `pos`, or at `pos - 1` when at a link's end boundary.
-    /// - When not editing: the first link in the cell.
-    public func explicitLinkAtCaret() -> TextLink? {
-        guard let c = one else { return nil }
-        if let range = TreeSheetsEditCommands.textRange(in: self) {
-            let from = min(range.0, range.1)
-            let to = max(range.0, range.1)
-            return c.links.first { ($0.start + $0.length) > from && $0.start < to }
+    /// Mirrors `Document::SelectionHasLink()` (`upstream/src/document.h:4703-4708`).
+    public var selectionHasLink: Bool {
+        selectedLinkSpan()?.link != nil
+    }
+
+    /// Mirrors `Document::SelectionHasNote()` (`upstream/src/document.h:4710-4713`).
+    public var selectionHasNote: Bool {
+        guard let c = one else { return false }
+        return !c.note.isEmpty
+    }
+
+    /// Finds the nearest other cell matching `target` (plain text or formula-evaluated display text),
+    /// mirroring `FormulaEvaluator::LinkTarget(cell, name)` (`upstream/src/evaluator.h:372-380`, `R065`).
+    public func findLinkTarget(
+        _ target: String,
+        from selfPath: CellPath? = nil,
+        variables: [String: Cell] = [:]
+    ) -> CellPath? {
+        guard !target.isEmpty else { return nil }
+        let results = evaluatedFormulas(variables: variables)
+        let origin = selfPath ?? onePath
+        let fromPath = origin ?? (doc.view.isEmpty ? [0] : doc.view)
+        return TreeSheetsFormulas.nearest(in: doc.root, from: fromPath, where: { cell, path in
+            path != origin && !path.isEmpty && (results[path] ?? cell.text) == target
+        })?.path
+    }
+
+    /// Computes the initial link dialog draft matching `A_HYPERLINK` (`upstream/src/document.h:3875-3900`).
+    /// Returns `nil` if there is no single selected cell or `from >= to` (empty cell or collapsed caret with no link).
+    public func selectedLinkDraft(variables: [String: Cell] = [:]) -> HyperlinkDraft? {
+        guard let c = one, let span = selectedLinkSpan(), span.from < span.to else {
+            return nil
         }
-        if let editState = editing {
-            let pos = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: editState.caret.start)
-            let linkAt: (Int) -> TextLink? = { p in
-                c.links.first { $0.start <= p && p < $0.start + $0.length }
+        if let old = span.link {
+            return HyperlinkDraft(
+                from: span.from,
+                to: span.to,
+                target: old.target,
+                internalLink: old.internalLink,
+                existingLink: old
+            )
+        }
+        let scalars = Array(c.text.unicodeScalars)
+        let lo = max(0, min(scalars.count, span.from))
+        let hi = max(lo, min(scalars.count, span.to))
+        let selection = TreeSheetsTextNavigation.string(from: scalars[lo..<hi])
+        let isURLScheme = TreeSheetsRichText.hasURLScheme(selection)
+        let isInternal = !isURLScheme && (findLinkTarget(selection, variables: variables) != nil)
+        let initialTarget = (isURLScheme || isInternal) ? selection : ""
+        return HyperlinkDraft(
+            from: span.from,
+            to: span.to,
+            target: initialTarget,
+            internalLink: isInternal,
+            existingLink: nil
+        )
+    }
+
+    /// Updates or removes a hyperlink on `[from, to)` from `selectedLinkSpan()`, preserving inline editing
+    /// when active (`upstream/src/document.h:3916-3923`, `R067`).
+    /// Returns `false` without mutating or pushing undo when `from >= to` (empty cell or collapsed caret with no link).
+    @discardableResult
+    public func applyHyperlink(target rawTarget: String, internalLink: Bool) throws -> Bool {
+        guard let path = onePath, one != nil else {
+            throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+        }
+        guard let span = selectedLinkSpan(), span.from < span.to else {
+            return false
+        }
+        let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keepEditing = (editing != nil)
+        change({
+            doc.root.modifyCell(at: path) { cell in
+                TreeSheetsRichText.setLink(
+                    &cell,
+                    start: span.from,
+                    end: span.to,
+                    target: trimmed,
+                    internalLink: internalLink
+                )
+                TreeSheetsRichText.normalizeRuns(&cell)
             }
-            return linkAt(pos) ?? (pos > 0 ? linkAt(pos - 1) : nil)
-        }
-        return c.links.first
+        }, finishEditing: !keepEditing)
+        return true
+    }
+
+    /// Returns the explicit `TextLink` matching `Document::SelectedLink` (`upstream/src/document.h:4685-4701`, `R067`).
+    public func explicitLinkAtCaret() -> TextLink? {
+        selectedLinkSpan()?.link
     }
 
     /// Resolves the link target at the current text caret (or first link when not editing) (`R092`).
@@ -1533,12 +1639,8 @@ public final class SheetDocument {
         viewOptions: ViewOptions = ViewOptions()
     ) -> Bool {
         let results = evaluatedFormulas(variables: variables)
-        let selfPath = onePath
-        let fromPath = selfPath ?? (doc.view.isEmpty ? [0] : doc.view)
-        if let found = TreeSheetsFormulas.nearest(in: doc.root, from: fromPath, where: { cell, path in
-            path != selfPath && !path.isEmpty && (results[path] ?? cell.text) == target
-        }) {
-            reveal(found.path)
+        if let foundPath = findLinkTarget(target, variables: variables) {
+            reveal(foundPath)
             zoomTiny(through: true, options: viewOptions, evaluated: results)
             return true
         }
