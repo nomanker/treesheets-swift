@@ -56,6 +56,7 @@ private final class DisplayLinkTargetProxy: NSObject {
 @MainActor
 public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
+    public static let focusActiveCanvasNotification = Notification.Name.treeSheetsFocusActiveCanvas
     public static let structuredPasteboardType = NSPasteboard.PasteboardType("com.treesheets.cts")
     private static var lastInProcessClipboard: StructuredClipboard? = nil
 
@@ -103,6 +104,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     private var currentKeyEvent: NSEvent? = nil
     private var lastAppliedRevisionToken: Int = -1
     private var lastAppliedDocumentRevision: Int = -1
+    private nonisolated(unsafe) var focusObserver: NSObjectProtocol? = nil
 
     // MARK: - Initialization & Deinit
 
@@ -133,6 +135,24 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         registerForDraggedTypes([.fileURL, .png, .tiff, .string])
         syncBackingLayerMetrics()
         applyInvertFilter()
+
+        focusObserver = NotificationCenter.default.addObserver(
+            forName: Self.focusActiveCanvasNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let win = self.window,
+                      self.configuration.isFocusedPane else {
+                    return
+                }
+                win.makeFirstResponder(self)
+                self.resetCaretBlinkSolid()
+                self.updateDisplayLinkState()
+                self.requestRender()
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -141,6 +161,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     }
 
     deinit {
+        if let obs = focusObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         activeDisplayLink?.isPaused = true
         activeDisplayLink?.invalidate()
     }
@@ -466,14 +489,21 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     override public func mouseMoved(with event: NSEvent) {
         let pt = topLeftViewPoint(for: event)
         let changed = controller.updateHover(at: pt)
+        let nextTooltip = controller.tooltip(at: pt)
+        if self.toolTip != nextTooltip {
+            self.toolTip = nextTooltip
+        }
         refreshCursor(at: pt)
-        if changed && configuration.viewOptions.hoverShadow {
+        if changed && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil) {
             requestRender()
         }
     }
 
     override public func mouseExited(with event: NSEvent) {
-        if controller.clearHover() && configuration.viewOptions.hoverShadow {
+        if self.toolTip != nil {
+            self.toolTip = nil
+        }
+        if controller.clearHover() && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil) {
             requestRender()
         }
         NSCursor.arrow.set()
@@ -586,6 +616,12 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         guard outcome != .none else { return }
         if outcome != .panned {
             delegate?.canvasDidActivate(document)
+            if case .adjustedFontSize(let steps) = outcome {
+                let cmdID = steps > 0 ? "INCFONTSIZE" : "DECFONTSIZE"
+                for _ in 0..<abs(steps) {
+                    delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
+                }
+            }
             delegate?.canvasDidMutateDocument(document)
         }
         updateDisplayLinkState()
@@ -702,35 +738,67 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         hasOpt: Bool,
         hasShift: Bool
     ) -> Bool {
-        // Function keys & Insert
+        // Function keys, Home/End & Word-Delete
         switch event.keyCode {
-        case 120: // F2: Enter inline editing at end
-            if document.editing == nil {
+        case 120: // F2: Enter inline editing at end (or commit if already editing)
+            if document.editing != nil {
+                document.finish(cancel: false)
+            } else {
                 document.begin(.end)
-                resetCaretBlinkSolid()
-                notifyDocumentMutatedAndRender()
-                return true
             }
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+            return true
+        case 97: // F6: Jump to next/previous cell with matching title
+            executeEditCommand(hasShift ? "LINKREV" : "LINK", recursive: false)
+            return true
+        case 98: // F7: Jump to next/previous cell with matching image
+            executeEditCommand(hasShift ? "LINKIMGREV" : "LINKIMG", recursive: false)
+            return true
         case 100: // F8: Hierarchy Swap
             executeEditCommand("HSWAP", recursive: hasShift)
             return true
-        case 101: // F9: Fold / Unfold
+        case 101, 109: // F9 / F10 / Ctrl+F10: Fold / Unfold
             let cmdID = hasShift ? "FOLDALL" : "FOLD"
             executeEditCommand(cmdID, recursive: hasShift)
-            return true
-        case 109 where hasCtrl: // Control + F10: Fold
-            executeEditCommand("FOLD", recursive: hasShift)
             return true
         case 114: // Insert / Help key: Enter/Create Subgrid
             if document.editing == nil {
                 executeEditCommand("ENTERGRID", recursive: false)
                 return true
             }
+        case 115: // Home
+            if hasCmd || hasCtrl {
+                executeEditCommand(hasShift ? "SHOME" : "CHOME")
+                return true
+            }
+            if !hasOpt {
+                executeEditCommand(hasShift ? "SHOME" : "HOME")
+                return true
+            }
+        case 119: // End
+            if hasCmd || hasCtrl {
+                executeEditCommand(hasShift ? "SEND" : "CEND")
+                return true
+            }
+            if !hasOpt {
+                executeEditCommand(hasShift ? "SEND" : "END")
+                return true
+            }
+        case 51 where (hasCmd || hasCtrl || hasOpt) && document.editing != nil: // Cmd/Ctrl/Option + Backspace
+            executeEditCommand("BACKSPACE_WORD")
+            return true
+        case 117 where (hasCmd || hasCtrl || hasOpt) && document.editing != nil: // Cmd/Ctrl/Option + ForwardDelete
+            executeEditCommand("DELETE_WORD")
+            return true
+        case 117 where hasShift && !hasCmd && !hasCtrl && !hasOpt && document.editing == nil: // Shift + ForwardDelete
+            executeEditCommand("DELGRID")
+            return true
         default:
             break
         }
 
-        // Return / Enter special modifiers (`Shift+Return`, `Option+Return`, `Option+Shift+Return`)
+        // Return / Enter special modifiers (`Shift+Return`, `Ctrl+Shift+Return`, `Option+Return`, `Option+Shift+Return`)
         if (event.keyCode == 36 || event.keyCode == 76) && !hasCmd {
             if document.editing != nil {
                 if hasOpt && hasShift {
@@ -745,6 +813,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
                 notifyDocumentMutatedAndRender()
                 return true
             } else {
+                if hasCtrl && hasShift {
+                    executeEditCommand("ENTERGRIDN", recursive: false)
+                    return true
+                }
                 if hasShift {
                     executeEditCommand("ENTERGRID", recursive: false)
                     return true
@@ -760,14 +832,24 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             }
         }
 
-        // Control + Arrows in grid mode moves cells (`MLEFT`, `MRIGHT`, `MUP`, `MDOWN`)
-        if hasCtrl && !hasCmd && document.editing == nil {
-            switch event.keyCode {
-            case 123: executeEditCommand("MLEFT"); return true
-            case 124: executeEditCommand("MRIGHT"); return true
-            case 126: executeEditCommand("MUP"); return true
-            case 125: executeEditCommand("MDOWN"); return true
-            default: break
+        // Control + Arrows: in inline edit mode jumps by word; in grid mode moves cells (`MLEFT`, `MRIGHT`, `MUP`, `MDOWN`)
+        if hasCtrl && !hasCmd {
+            if document.editing != nil {
+                switch event.keyCode {
+                case 123: executeEditCommand(hasShift ? "SCLEFT" : "MLEFT"); return true
+                case 124: executeEditCommand(hasShift ? "SCRIGHT" : "MRIGHT"); return true
+                case 126: executeEditCommand(hasShift ? "SHOME" : "CHOME"); return true
+                case 125: executeEditCommand(hasShift ? "SEND" : "CEND"); return true
+                default: break
+                }
+            } else {
+                switch event.keyCode {
+                case 123: executeEditCommand(hasShift ? "SCLEFT" : "MLEFT"); return true
+                case 124: executeEditCommand(hasShift ? "SCRIGHT" : "MRIGHT"); return true
+                case 126: executeEditCommand(hasShift ? "SCUP" : "MUP"); return true
+                case 125: executeEditCommand(hasShift ? "SCDOWN" : "MDOWN"); return true
+                default: break
+                }
             }
         }
 
@@ -777,13 +859,54 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             return true
         }
 
+        // Direct keyCode handling for Escape, Tab, Backspace, ForwardDelete, and Arrow keys when not in IME composition
+        if !hasCmd && !hasCtrl {
+            let isEditing = (document.editing != nil)
+            switch event.keyCode {
+            case 53: // Escape
+                handleEscapeCommand()
+                return true
+            case 48 where !hasOpt: // Tab / Shift+Tab
+                executeEditCommand(hasShift ? "PREV" : "NEXT")
+                return true
+            case 51 where !hasOpt: // Backspace
+                executeEditCommand("BACKSPACE")
+                return true
+            case 117 where !hasOpt && !hasShift: // ForwardDelete
+                executeEditCommand("DELETE")
+                return true
+            case 123: // Left
+                if hasOpt && isEditing {
+                    executeEditCommand(hasShift ? "SCLEFT" : "MLEFT")
+                } else {
+                    executeEditCommand(hasShift ? "SLEFT" : "LEFT")
+                }
+                return true
+            case 124: // Right
+                if hasOpt && isEditing {
+                    executeEditCommand(hasShift ? "SCRIGHT" : "MRIGHT")
+                } else {
+                    executeEditCommand(hasShift ? "SRIGHT" : "RIGHT")
+                }
+                return true
+            case 126: // Up
+                executeEditCommand(hasShift ? "SUP" : "UP")
+                return true
+            case 125: // Down
+                executeEditCommand(hasShift ? "SDOWN" : "DOWN")
+                return true
+            default:
+                break
+            }
+        }
+
         guard hasCmd else { return false }
 
-        // Command + Arrows
+        // Command + Arrows (`desktop-navigation.ts` parity: word jump when inline editing, grid jump/extend in grid mode)
         switch event.keyCode {
         case 123: // Cmd + Left
             if document.editing != nil {
-                executeEditCommand(hasShift ? "SHOME" : "HOME")
+                executeEditCommand(hasShift ? "SCLEFT" : "MLEFT")
             } else if hasShift {
                 executeEditCommand("SCLEFT")
             } else if hasOpt {
@@ -794,7 +917,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             return true
         case 124: // Cmd + Right
             if document.editing != nil {
-                executeEditCommand(hasShift ? "SEND" : "END")
+                executeEditCommand(hasShift ? "SCRIGHT" : "MRIGHT")
             } else if hasShift {
                 executeEditCommand("SCRIGHT")
             } else if hasOpt {
@@ -1175,22 +1298,12 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         case #selector(NSStandardKeyBindingResponding.moveToEndOfDocumentAndModifySelection(_:)):
             executeEditCommand("SEND")
 
-        // Tab / Shift + Tab
+        // Tab / Shift + Tab (`NEXT` / `PREV` parity)
         case #selector(NSStandardKeyBindingResponding.insertTab(_:)):
-            if (try? document.next(backwards: false)) == nil {
-                document.arrow(dx: 1, dy: 0, shift: false, thin: configuration.viewOptions.thin)
-            }
-            controller.revealSelection(animated: true)
-            resetCaretBlinkSolid()
-            notifyDocumentMutatedAndRender()
+            executeEditCommand("NEXT")
 
         case #selector(NSStandardKeyBindingResponding.insertBacktab(_:)):
-            if (try? document.next(backwards: true)) == nil {
-                document.arrow(dx: -1, dy: 0, shift: false, thin: configuration.viewOptions.thin)
-            }
-            controller.revealSelection(animated: true)
-            resetCaretBlinkSolid()
-            notifyDocumentMutatedAndRender()
+            executeEditCommand("PREV")
 
         // Return / Enter
         case #selector(NSStandardKeyBindingResponding.insertNewline(_:)),

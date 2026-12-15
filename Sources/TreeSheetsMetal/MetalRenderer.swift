@@ -801,8 +801,10 @@ public final class TreeSheetsMetalRenderer {
             )
         }
 
-        // Hover overlay
-        if let hoveredPath = scene.hoveredPath, hoveredPath != scene.layoutRoot.path {
+        // Hover overlay (`Canvas.tsx:716-721`: only shown when `hoverShadow` is enabled or dragging a cell/drop indicator)
+        if (scene.options.hoverShadow || scene.dragIndicator != nil),
+           let hoveredPath = scene.hoveredPath,
+           hoveredPath != scene.layoutRoot.path {
             let hoverSel = scene.sheet.selectionFor(path: hoveredPath)
             emitSelectionMark(
                 selection: hoverSel,
@@ -891,14 +893,14 @@ public final class TreeSheetsMetalRenderer {
             }
         }
 
-        // Picture resize preview OR selected cell picture resize handles
+        // Picture resize preview OR selected cell picture resize handles (`PictureResizer.tsx` parity)
         if let preview = scene.picturePreview {
             if let cell = scene.sheet.cell(at: preview.cellPath),
                cell.image >= 0,
                cell.image < scene.sheet.images.count,
                let tex = imageCache.texture(for: scene.sheet.images[cell.image]) {
                 frame.addImage(
-                    ImageQuadInstance(rect: simdRect(preview.previewRect), cornerRadius: 0.0, opacity: 0.92),
+                    ImageQuadInstance(rect: simdRect(preview.previewRect), cornerRadius: 0.0, opacity: 1.0),
                     texture: tex
                 )
             }
@@ -968,24 +970,57 @@ public final class TreeSheetsMetalRenderer {
                 }
                 let dx = child.x
                 let dy = child.y + child.vshift + floor(child.th / 2.0) + 2.0
-                frame.addSDF(
-                    SDFRectInstance(
-                        rect: SIMD4<Float>(Float(sx), Float(sy), Float(sx), Float(dy)),
-                        strokeColor: connectorCol,
-                        strokeWidth: 1.0,
-                        shapeKind: .lineSegment,
-                        roundCap: true
+                let r = min(8.0, abs(dy - sy), max(0.0, dx - sx))
+                let signY: Double = (dy > sy) ? 1.0 : ((dy < sy) ? -1.0 : 0.0)
+                let vEnd = dy - signY * r
+
+                if abs(vEnd - sy) > 0.01 {
+                    frame.addSDF(
+                        SDFRectInstance(
+                            rect: SIMD4<Float>(Float(sx), Float(sy), Float(sx), Float(vEnd)),
+                            strokeColor: connectorCol,
+                            strokeWidth: 1.0,
+                            shapeKind: .lineSegment,
+                            roundCap: true
+                        )
                     )
-                )
-                frame.addSDF(
-                    SDFRectInstance(
-                        rect: SIMD4<Float>(Float(sx), Float(dy), Float(dx), Float(dy)),
-                        strokeColor: connectorCol,
-                        strokeWidth: 1.0,
-                        shapeKind: .lineSegment,
-                        roundCap: true
+                }
+
+                if r > 0.5 && signY != 0.0 {
+                    let segments = 6
+                    for seg in 0..<segments {
+                        let t0 = Double(seg) / Double(segments)
+                        let t1 = Double(seg + 1) / Double(segments)
+                        let omt0 = 1.0 - t0
+                        let omt1 = 1.0 - t1
+                        let x0 = sx + t0 * t0 * r
+                        let y0 = dy - omt0 * omt0 * signY * r
+                        let x1 = sx + t1 * t1 * r
+                        let y1 = dy - omt1 * omt1 * signY * r
+                        frame.addSDF(
+                            SDFRectInstance(
+                                rect: SIMD4<Float>(Float(x0), Float(y0), Float(x1), Float(y1)),
+                                strokeColor: connectorCol,
+                                strokeWidth: 1.0,
+                                shapeKind: .lineSegment,
+                                roundCap: true
+                            )
+                        )
+                    }
+                }
+
+                let hStart = sx + r
+                if abs(dx - hStart) > 0.01 {
+                    frame.addSDF(
+                        SDFRectInstance(
+                            rect: SIMD4<Float>(Float(hStart), Float(dy), Float(dx), Float(dy)),
+                            strokeColor: connectorCol,
+                            strokeWidth: 1.0,
+                            shapeKind: .lineSegment,
+                            roundCap: true
+                        )
                     )
-                )
+                }
             }
             return
         }
@@ -1215,16 +1250,10 @@ public final class TreeSheetsMetalRenderer {
             let fill = hover
                 ? SIMD4<Float>(0.5, 0.5, 0.5, 0.22)
                 : SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
-            let glow = hover
-                ? SIMD4<Float>.zero
-                : SIMD4<Float>(0.05, 0.48, 1.0, 0.35)
             frame.addSDF(
                 SDFRectInstance(
                     rect: SIMD4<Float>(Float(bx), Float(by), Float(bw), Float(bh)),
-                    fillColor: fill,
-                    shadowColor: glow,
-                    cornerRadius: 0.5,
-                    shadowBlur: hover ? 0.0 : 2.5
+                    fillColor: fill
                 )
             )
             return
@@ -1241,7 +1270,7 @@ public final class TreeSheetsMetalRenderer {
                     rect: SIMD4<Float>(Float(x - 1.0), Float(y - 1.0), Float(w + 2.0), Float(h + 2.0)),
                     fillColor: SIMD4<Float>(0.5, 0.5, 0.5, 0.22),
                     shadowColor: hoverShadow ? SIMD4<Float>(0.0, 0.0, 0.0, 0.20) : .zero,
-                    cornerRadius: 1.5,
+                    cornerRadius: 0.0,
                     shadowBlur: hoverShadow ? 4.0 : 0.0,
                     shadowOffsetY: hoverShadow ? 1.0 : 0.0
                 )
@@ -1249,17 +1278,32 @@ public final class TreeSheetsMetalRenderer {
             return
         }
 
-        let te = editing ? 1.0 : 0.0
-        let knob = primary ? 1.0 : 0.0
         let black = SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
 
-        // Exact TreeSheets 4-edge selection frame + primary bottom-right fill knob
+        // Scattered multi-selection (`extraSelections`): crisp dashed outline without bottom-right knob
+        if !primary {
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(Float(x - 1.0), Float(y - 1.0), Float(w + 2.0), Float(h + 2.0)),
+                    fillColor: .zero,
+                    strokeColor: black,
+                    strokeWidth: 2.0,
+                    dashOn: 4.0,
+                    dashOff: 2.5
+                )
+            )
+            return
+        }
+
+        let te = editing ? 1.0 : 0.0
+
+        // Exact TreeSheets 4-edge primary selection frame (thick 3pt when not editing, thin 2pt when inline editing) + 6x6 black bottom-right fill knob
         frame.addSDF(SDFRectInstance(
             rect: SIMD4<Float>(Float(x - 2.0), Float(y - 2.0), Float(w + 4.0), Float(3.0 - te)),
             fillColor: black
         ))
         frame.addSDF(SDFRectInstance(
-            rect: SIMD4<Float>(Float(x - 2.0), Float(y - 1.0 + h + te), Float(max(0.0, w + 4.0 - 5.0 * knob)), Float(3.0 - te)),
+            rect: SIMD4<Float>(Float(x - 2.0), Float(y - 1.0 + h + te), Float(max(0.0, w + 4.0 - (editing ? 0.0 : 5.0))), Float(3.0 - te)),
             fillColor: black
         ))
         frame.addSDF(SDFRectInstance(
@@ -1271,56 +1315,50 @@ public final class TreeSheetsMetalRenderer {
                 Float(x - 1.0 + w + te),
                 Float(y + 1.0 - te),
                 Float(3.0 - te),
-                Float(max(0.0, h - 2.0 + 2.0 * te - (2.0 + te) * knob))
+                Float(max(0.0, h - 2.0 + 2.0 * te - (editing ? 0.0 : 2.0)))
             ),
             fillColor: black
         ))
-        if primary {
+        if !editing {
             frame.addSDF(SDFRectInstance(
-                rect: SIMD4<Float>(Float(x + w), Float(y + h - 2.0), 3.0, 5.0),
-                fillColor: black
-            ))
-            frame.addSDF(SDFRectInstance(
-                rect: SIMD4<Float>(Float(x + w - 2.0), Float(y + h - 2.0 + 2.0 * te), 2.0, Float(5.0 - 2.0 * te)),
+                rect: SIMD4<Float>(Float(x + w - 3.0), Float(y + h - 3.0), 6.0, 6.0),
                 fillColor: black
             ))
         }
     }
 
     private func emitPictureResizeHandles(around rect: CGRect, into frame: inout PreparedFrame) {
-        // Thin selection frame around photo
+        // Exact 1pt `#36729d` (`rgb(54, 114, 157)`) frame + 6x6 white-filled `#36729d`-bordered handles (`PictureResizer.tsx` & `style.css:206-239`)
+        let borderBlue = SIMD4<Float>(54.0 / 255.0, 114.0 / 255.0, 157.0 / 255.0, 1.0)
         frame.addSDF(
             SDFRectInstance(
                 rect: simdRect(rect),
                 fillColor: .zero,
-                strokeColor: SIMD4<Float>(0.10, 0.48, 0.96, 0.80),
+                strokeColor: borderBlue,
                 strokeWidth: 1.0
             )
         )
-        let handleSize: Double = 7.0
-        let half = handleSize * 0.5
+        let handleW = min(6.0, max(2.0, Double(rect.width)))
+        let handleH = min(6.0, max(2.0, Double(rect.height)))
+        let halfW = handleW * 0.5
+        let halfH = handleH * 0.5
         let white = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
-        let darkStroke = SIMD4<Float>(0.12, 0.12, 0.14, 1.0)
-        let shadow = SIMD4<Float>(0.0, 0.0, 0.0, 0.25)
 
         for handle in PictureResizeHandle.allCases {
             let center = handle.position(in: rect)
             let hRect = SIMD4<Float>(
-                Float(Double(center.x) - half),
-                Float(Double(center.y) - half),
-                Float(handleSize),
-                Float(handleSize)
+                Float(Double(center.x) - halfW),
+                Float(Double(center.y) - halfH),
+                Float(handleW),
+                Float(handleH)
             )
             frame.addSDF(
                 SDFRectInstance(
                     rect: hRect,
                     fillColor: white,
-                    strokeColor: darkStroke,
-                    shadowColor: shadow,
-                    cornerRadius: 2.0,
-                    strokeWidth: 1.5,
-                    shadowBlur: 1.5,
-                    shadowOffsetY: 0.5
+                    strokeColor: borderBlue,
+                    cornerRadius: 0.0,
+                    strokeWidth: 1.0
                 )
             )
         }

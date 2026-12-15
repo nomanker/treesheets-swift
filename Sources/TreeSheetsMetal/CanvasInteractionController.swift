@@ -14,6 +14,7 @@ public enum CanvasWheelOutcome: Equatable {
     case zoomed
     case resizedWidth
     case resizedText
+    case adjustedFontSize(Int)
 }
 
 public struct IMECompositionState: Equatable, Sendable {
@@ -169,7 +170,7 @@ public final class CanvasInteractionController {
 
     public static let zoomAnimationDuration: CFTimeInterval = 0.13
     private static let logZoomStep: Double = log(1.4)
-    private static let edgeStripInset: Double = 10.0
+    private static let edgeStripInset: Double = 8.0
 
     // MARK: - Public Observable Properties
 
@@ -201,6 +202,7 @@ public final class CanvasInteractionController {
     private var currentViewportKey: ViewportStateKey
 
     private var lastObservedSelection: GridSelection?
+    private var lastReconciledSelection: GridSelection?
     private var lastObservedDocumentID: String
     private var lastObservedViewPath: CellPath
     private var lastObservedCentered: Bool
@@ -233,6 +235,7 @@ public final class CanvasInteractionController {
         self.contentsScale = max(1.0, contentsScale)
         self.currentViewportKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
         self.lastObservedSelection = document.doc.selection
+        self.lastReconciledSelection = document.doc.selection
         self.lastObservedDocumentID = document.id
         self.lastObservedViewPath = document.doc.view
         self.lastObservedCentered = configuration.viewOptions.centered
@@ -241,6 +244,10 @@ public final class CanvasInteractionController {
     }
 
     // MARK: - Camera & Animation Queries
+
+    public var overscrollOffset: CGPoint {
+        CGPoint(x: overscrollX, y: overscrollY)
+    }
 
     public var isAnimatingCamera: Bool {
         cameraTransition != nil
@@ -282,6 +289,10 @@ public final class CanvasInteractionController {
 
         self.document = nextDocument
         self.configuration = nextConfiguration
+        if docChanged {
+            lastReconciledSelection = nextDocument.doc.selection
+        }
+        reconcileExternalSelectionIfNeeded()
 
         if let ime = imeState, (nextDocument.editing == nil || nextDocument.onePath != ime.cellPath) {
             imeState = nil
@@ -293,11 +304,14 @@ public final class CanvasInteractionController {
             || (nextConfiguration.viewOptions.scaled != lastObservedScaled)
 
         if viewChanged {
-            if !docChanged {
-                persistViewportState(for: currentViewportKey)
-            }
             currentViewportKey = nextKey
-            restoreViewportState(for: nextKey)
+            if docChanged {
+                restoreViewportState(for: nextKey)
+            } else {
+                overscrollX = 0.0
+                overscrollY = 0.0
+                recomputeTargetCamera(clampScroll: true)
+            }
         } else if optionsChanged {
             overscrollX = 0.0
             overscrollY = 0.0
@@ -312,10 +326,18 @@ public final class CanvasInteractionController {
         lastObservedCentered = nextConfiguration.viewOptions.centered
         lastObservedScaled = nextConfiguration.viewOptions.scaled
         lastObservedSelection = nextDocument.doc.selection
+        lastReconciledSelection = nextDocument.doc.selection
 
-        if selectionChanged && !docChanged && !isDraggingSelectionOrPhoto {
+        if (selectionChanged || (viewChanged && !docChanged)) && !docChanged && !isDraggingSelectionOrPhoto {
             revealSelection(animated: true)
         }
+    }
+
+    private func reconcileExternalSelectionIfNeeded() {
+        guard !isDraggingSelectionOrPhoto else { return }
+        guard document.doc.selection != lastReconciledSelection else { return }
+        document.reconcileSelectionVisibility(through: false, options: configuration.viewOptions)
+        lastReconciledSelection = document.doc.selection
     }
 
     private var isDraggingSelectionOrPhoto: Bool {
@@ -376,6 +398,7 @@ public final class CanvasInteractionController {
 
     @discardableResult
     public func currentLayout() -> LayoutBox {
+        reconcileExternalSelectionIfNeeded()
         let key = makeLayoutCacheKey()
         if let existingKey = cachedLayoutKey,
            let existingLayout = cachedLayoutRoot,
@@ -700,6 +723,7 @@ public final class CanvasInteractionController {
 
         guard let targetDocRect = docRectToReveal else {
             lastObservedSelection = document.doc.selection
+            lastReconciledSelection = document.doc.selection
             return
         }
 
@@ -714,6 +738,7 @@ public final class CanvasInteractionController {
         let dx = revealAxis(Double(screenRect.minX), Double(screenRect.width), vpW)
         let dy = revealAxis(Double(screenRect.minY), Double(screenRect.height), vpH)
         lastObservedSelection = document.doc.selection
+        lastReconciledSelection = document.doc.selection
 
         if abs(dx) > 0.5 || abs(dy) > 0.5 {
             scrollBy(dx: dx, dy: dy, animated: animated)
@@ -732,45 +757,56 @@ public final class CanvasInteractionController {
 
         let dir = steps > 0 ? 1 : -1
         var anyZoomed = false
+        var lastStepAnchored = false
 
         for _ in 0..<abs(steps) {
             let oldLayout = currentLayout()
             recomputeTargetCamera(clampScroll: true)
-            let docPoint = presentedCamera.screenToDocument(viewPoint)
+            // Use `targetCamera` so each notch in a multi-step zoom hits the newly laid-out sheet at the exact cursor coordinates (`Canvas.tsx:567`).
+            let docPoint = targetCamera.screenToDocument(viewPoint)
             let oldView = document.doc.view
             persistViewportState(for: ViewportStateKey(documentID: document.id, viewPath: oldView))
 
-            let hitPos = TreeSheetsLayout.hitTestSelection(
-                in: oldLayout,
-                sheet: document.doc,
-                at: docPoint,
-                thinEnabled: false
-            )
+            var anchorFraction: (path: CellPath, fx: Double, fy: Double)? = nil
+            if configuration.hoverZoom {
+                let pos: GridSelection?
+                if let hitBox = TreeSheetsLayout.hitTestCell(in: oldLayout, at: docPoint),
+                   hitBox.path != oldLayout.path,
+                   (TreeSheetsLayout.pictureFrame(in: hitBox)?.contains(docPoint) == true
+                    || hitFoldBadge(in: hitBox, at: docPoint)
+                    || hitCheckbox(in: hitBox, at: docPoint)
+                    || hitNoteTriangle(in: hitBox, isRoot: false, at: docPoint)) {
+                    pos = document.doc.selectionFor(path: hitBox.path)
+                } else {
+                    pos = TreeSheetsLayout.hitTestSelection(
+                        in: oldLayout,
+                        sheet: document.doc,
+                        at: docPoint,
+                        thinEnabled: configuration.viewOptions.thin
+                    )
+                }
 
-            // Choose which cell to anchor and (for zoom-in) enter under cursor
-            var anchorPath: CellPath? = nil
-            if let hitPos, hitPos.w == 1, hitPos.h == 1,
-               let g = document.doc.cell(at: hitPos.grid)?.grid {
-                let hitCellPath = hitPos.grid + [hitPos.y * g.cols + hitPos.x]
-                let hitCell = document.doc.cell(at: hitCellPath)
-                let hitCanZoomIn = (hitCell?.grid != nil) || (hitPos.grid.count > oldView.count)
-                if configuration.hoverZoom || dir < 0 || hitCanZoomIn || document.doc.selection == nil {
-                    anchorPath = hitCellPath
-                    if dir > 0 && (configuration.hoverZoom || hitCanZoomIn) && document.doc.selection != hitPos {
-                        document.choose(hitPos)
+                if let pos {
+                    let key: CellPath
+                    if let deepestCell = TreeSheetsLayout.hitTestCell(in: oldLayout, at: docPoint),
+                       deepestCell.path != oldLayout.path {
+                        key = deepestCell.path
+                    } else if pos.w > 0 && pos.h > 0, let g = document.doc.cell(at: pos.grid)?.grid {
+                        key = pos.grid + [pos.y * g.cols + pos.x]
+                    } else {
+                        key = pos.grid
+                    }
+                    if let anchorBox = TreeSheetsLayout.box(for: key, in: oldLayout) {
+                        let fx = anchorBox.w > 0.0 ? (Double(docPoint.x) - anchorBox.x) / anchorBox.w : 0.0
+                        let fy = anchorBox.h > 0.0 ? (Double(docPoint.y) - anchorBox.y) / anchorBox.h : 0.0
+                        anchorFraction = (key, fx, fy)
+                    }
+                    if document.doc.selection != pos {
+                        document.choose(pos)
+                        lastObservedSelection = document.doc.selection
+                        lastReconciledSelection = document.doc.selection
                     }
                 }
-            }
-            if anchorPath == nil {
-                anchorPath = document.onePath ?? document.doc.selection?.grid
-            }
-
-            var anchorFraction: (path: CellPath, fx: Double, fy: Double)? = nil
-            if let ap = anchorPath,
-               let anchorBox = TreeSheetsLayout.box(for: ap, in: oldLayout) {
-                let fx = anchorBox.w > 0.0 ? (Double(docPoint.x) - anchorBox.x) / anchorBox.w : 0.5
-                let fy = anchorBox.h > 0.0 ? (Double(docPoint.y) - anchorBox.y) / anchorBox.h : 0.5
-                anchorFraction = (ap, fx, fy)
             }
 
             guard document.zoom(dir) else {
@@ -778,58 +814,73 @@ public final class CanvasInteractionController {
             }
             anyZoomed = true
 
+            lastReconciledSelection = document.doc.selection
             let newLayout = currentLayout()
             let metrics = cameraMetrics(for: newLayout)
             currentViewportKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
             lastObservedViewPath = document.doc.view
             lastObservedSelection = document.doc.selection
 
-            // Anchor the hovered/zoomed cell's relative `(fx, fy)` right under `viewPoint`
-            var resolvedAnchorDocPoint: CGPoint? = nil
-            if let af = anchorFraction,
-               let newBox = TreeSheetsLayout.box(for: af.path, in: newLayout) {
-                resolvedAnchorDocPoint = CGPoint(
-                    x: newBox.x + af.fx * newBox.w,
-                    y: newBox.y + af.fy * newBox.h
-                )
-            } else if dir < 0, !oldView.isEmpty,
-                      let oldViewBox = TreeSheetsLayout.box(for: oldView, in: newLayout) {
-                resolvedAnchorDocPoint = CGPoint(x: oldViewBox.frame.midX, y: oldViewBox.frame.midY)
-            }
+            if configuration.hoverZoom {
+                var resolvedAnchorDocPoint: CGPoint? = nil
+                if let af = anchorFraction,
+                   let newBox = TreeSheetsLayout.box(for: af.path, in: newLayout) {
+                    resolvedAnchorDocPoint = CGPoint(
+                        x: newBox.x + af.fx * newBox.w,
+                        y: newBox.y + af.fy * newBox.h
+                    )
+                } else if dir < 0, !oldView.isEmpty,
+                          let oldViewBox = TreeSheetsLayout.box(for: oldView, in: newLayout) {
+                    resolvedAnchorDocPoint = CGPoint(x: oldViewBox.frame.midX, y: oldViewBox.frame.midY)
+                }
 
-            if let anchorDoc = resolvedAnchorDocPoint {
-                let desiredPanX = Double(viewPoint.x) - Double(anchorDoc.x) * metrics.zoom
-                let desiredPanY = Double(viewPoint.y) - Double(anchorDoc.y) * metrics.zoom
-                let desiredScrollX = metrics.baseOriginX - desiredPanX
-                let desiredScrollY = metrics.baseOriginY - desiredPanY
-                scrollX = min(metrics.maxScrollX, max(0.0, desiredScrollX))
-                scrollY = min(metrics.maxScrollY, max(0.0, desiredScrollY))
-                overscrollX = scrollX - desiredScrollX
-                overscrollY = scrollY - desiredScrollY
+                if let anchorDoc = resolvedAnchorDocPoint {
+                    let desiredPanX = Double(viewPoint.x) - Double(anchorDoc.x) * metrics.zoom
+                    let desiredPanY = Double(viewPoint.y) - Double(anchorDoc.y) * metrics.zoom
+                    let desiredScrollX = metrics.baseOriginX - desiredPanX
+                    let desiredScrollY = metrics.baseOriginY - desiredPanY
+                    scrollX = min(metrics.maxScrollX, max(0.0, desiredScrollX))
+                    scrollY = min(metrics.maxScrollY, max(0.0, desiredScrollY))
+                    overscrollX = scrollX - desiredScrollX
+                    overscrollY = scrollY - desiredScrollY
+                    lastStepAnchored = true
+                } else {
+                    overscrollX = 0.0
+                    overscrollY = 0.0
+                    lastStepAnchored = false
+                }
             } else {
-                restoreViewportState(for: currentViewportKey)
+                overscrollX = 0.0
+                overscrollY = 0.0
+                lastStepAnchored = false
             }
 
             recomputeTargetCamera(clampScroll: true)
-
-            if animated {
-                let scaleFactor = dir > 0 ? 0.78 : 1.28
-                let startZoom = max(0.05, min(64.0, targetCamera.zoom * scaleFactor))
-                let ratio = startZoom / max(1e-6, targetCamera.zoom)
-                let cx = Double(viewPoint.x)
-                let cy = Double(viewPoint.y)
-                let startCam = CanvasCamera(
-                    panX: cx - (cx - targetCamera.panX) * ratio,
-                    panY: cy - (cy - targetCamera.panY) * ratio,
-                    zoom: startZoom
-                )
-                beginCameraTransition(from: startCam, to: targetCamera)
-            } else {
-                stopCameraAnimationImmediately()
-            }
         }
 
-        return anyZoomed
+        guard anyZoomed else { return false }
+
+        if !lastStepAnchored {
+            revealSelection(animated: false)
+        }
+
+        if animated {
+            let scaleFactor = dir > 0 ? 0.78 : 1.28
+            let startZoom = max(0.05, min(64.0, targetCamera.zoom * scaleFactor))
+            let ratio = startZoom / max(1e-6, targetCamera.zoom)
+            let cx = Double(viewPoint.x)
+            let cy = Double(viewPoint.y)
+            let startCam = CanvasCamera(
+                panX: cx - (cx - targetCamera.panX) * ratio,
+                panY: cy - (cy - targetCamera.panY) * ratio,
+                zoom: startZoom
+            )
+            beginCameraTransition(from: startCam, to: targetCamera)
+        } else {
+            stopCameraAnimationImmediately()
+        }
+
+        return true
     }
 
     // MARK: - Trackpad Pinch & Scroll Wheel Gestures
@@ -866,7 +917,9 @@ public final class CanvasInteractionController {
         deltaY: Double,
         hasPreciseDeltas: Bool,
         modifiers: NSEvent.ModifierFlags,
-        at viewPoint: CGPoint
+        at viewPoint: CGPoint,
+        deltaMode: Int? = nil,
+        animated: Bool = true
     ) -> CanvasWheelOutcome {
         guard !isResizingPhoto else { return .none }
         let cmd = modifiers.contains(.command) || modifiers.contains(.control)
@@ -874,25 +927,52 @@ public final class CanvasInteractionController {
         let shift = modifiers.contains(.shift)
         // macOS HID swaps vertical mouse-wheel deltas into horizontal deltaX when Shift is held.
         let effectiveActionDeltaY = (shift && deltaY == 0.0) ? deltaX : deltaY
+        let resolvedMode = deltaMode ?? (hasPreciseDeltas ? 0 : 1)
 
-        // Plain two-finger trackpad scroll / wheel pan when modifiers match pan mode
+        // Plain two-finger trackpad scroll / wheel pan when modifiers match pan mode (`canvas-gestures.ts:68-78`)
         if effectiveActionDeltaY == 0.0 || (!opt && !shift && cmd == configuration.zoomWheel) {
-            let factor = hasPreciseDeltas ? 1.0 : 16.0
-            let panDX = deltaX * factor
-            let panDY = deltaY * factor
+            let factorX: Double
+            let factorY: Double
+            switch resolvedMode {
+            case 1:
+                factorX = 16.0
+                factorY = 16.0
+            case 2:
+                factorX = max(1.0, Double(viewportSize.width))
+                factorY = max(1.0, Double(viewportSize.height))
+            default:
+                factorX = 1.0
+                factorY = 1.0
+            }
+            let panDX = deltaX * factorX
+            let panDY = deltaY * factorY
             guard panDX != 0.0 || panDY != 0.0 else { return .none }
             panBy(screenDeltaX: panDX, screenDeltaY: panDY)
             updateHover(at: viewPoint)
             return .panned
         }
 
-        let unit: Double = hasPreciseDeltas ? 36.0 : 3.0
+        let unit: Double
+        switch resolvedMode {
+        case 1:
+            unit = 3.0
+        case 2:
+            unit = 1.0
+        default:
+            unit = (effectiveActionDeltaY != 0.0 && effectiveActionDeltaY.truncatingRemainder(dividingBy: 120.0) == 0.0) ? 120.0 : 100.0
+        }
         wheelTicks += effectiveActionDeltaY / unit
         let eps = wheelTicks >= 0 ? 1e-9 : -1e-9
         let steps = Int((wheelTicks + eps).rounded(.towardZero))
         guard steps != 0 else { return .none }
         wheelTicks -= Double(steps)
 
+        if cmd && opt && shift {
+            let nextBaseSize = max(10.0, min(20.0, configuration.viewOptions.baseSize + Double(steps)))
+            configuration.viewOptions.baseSize = nextBaseSize
+            recomputeTargetCamera(clampScroll: true)
+            return .adjustedFontSize(steps)
+        }
         if opt {
             document.resize(.width, steps: steps, recursive: !cmd, wheel: true)
             recomputeTargetCamera(clampScroll: true)
@@ -903,7 +983,28 @@ public final class CanvasInteractionController {
             recomputeTargetCamera(clampScroll: true)
             return .resizedText
         }
-        return zoomSteps(at: viewPoint, steps: steps, animated: true) ? .zoomed : .none
+        return zoomSteps(at: viewPoint, steps: steps, animated: animated) ? .zoomed : .none
+    }
+
+    /// Convenience adapter for DOM/Web-convention wheel deltas (`deltaY < 0` zooms in, `deltaX > 0` scrolls right, `canvas-gestures.ts` parity).
+    public func handleDOMWheel(
+        deltaX: Double = 0.0,
+        deltaY: Double,
+        deltaMode: Int = 0,
+        modifiers: NSEvent.ModifierFlags = [],
+        at viewPoint: CGPoint,
+        animated: Bool = false
+    ) -> CanvasWheelOutcome {
+        let effectiveDeltaX = (modifiers.contains(.shift) && deltaY != 0.0 && deltaX == 0.0) ? 0.0 : -deltaX
+        return handleScrollWheel(
+            deltaX: effectiveDeltaX,
+            deltaY: -deltaY,
+            hasPreciseDeltas: deltaMode == 0,
+            modifiers: modifiers,
+            at: viewPoint,
+            deltaMode: deltaMode,
+            animated: animated
+        )
     }
 
     public func handleModifierFlagsChanged(_ flags: NSEvent.ModifierFlags) -> Bool {
@@ -1145,6 +1246,19 @@ public final class CanvasInteractionController {
         guard nextHover != hoveredPath else { return false }
         hoveredPath = nextHover
         return true
+    }
+
+    /// Returns the hovered cell's note text for native AppKit tooltip display (`Drawing.tsx` `<title>{cell.note}</title>` parity).
+    public func tooltip(at viewPoint: CGPoint) -> String? {
+        let layoutRoot = currentLayout()
+        let docPoint = presentedCamera.screenToDocument(viewPoint)
+        guard let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint),
+              hitBox.path != layoutRoot.path,
+              !hitBox.tiny,
+              !hitBox.cell.note.isEmpty else {
+            return nil
+        }
+        return hitBox.cell.note
     }
 
     public func cursor(at viewPoint: CGPoint, isSpacePressed: Bool) -> NSCursor {
@@ -1459,6 +1573,7 @@ public final class CanvasInteractionController {
             if !cmd && !opt && hitFoldBadge(in: box, at: docPoint) {
                 document.choose(cellSel)
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 var unfoldedPaths: [CellPath] = []
                 if shift {
                     document.doc.cell(at: box.path)?.walk(prefix: box.path) { c, p in
@@ -1479,14 +1594,18 @@ public final class CanvasInteractionController {
             if !cmd && !opt && !shift && hitCheckbox(in: box, at: docPoint) {
                 document.choose(cellSel)
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 var opts = makeEditCommandOptions(recursive: false)
                 _ = try? TreeSheetsEditCommands.execute("CHECKCLICK", on: document, options: &opts)
+                lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 return .toggledCheckbox
             }
 
             if !cmd && !opt && !shift && hitNoteTriangle(in: box, isRoot: false, at: docPoint) {
                 document.choose(cellSel)
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 return .requestedCommand("EDITNOTE")
             }
 
@@ -1495,11 +1614,13 @@ public final class CanvasInteractionController {
                 if cmd {
                     document.choose(cellSel)
                     lastObservedSelection = document.doc.selection
+                    lastReconciledSelection = document.doc.selection
                     return openHyperlink(link)
                 }
                 // Plain click on link: select cell now, open link on pointer up if not dragged
                 document.choose(cellSel)
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 activeDrag = .cellDrag(
                     CellDragSession(
                         start: cellSel,
@@ -1515,20 +1636,29 @@ public final class CanvasInteractionController {
             }
         }
 
-        let pos = TreeSheetsLayout.hitTestSelection(
-            in: layoutRoot,
-            sheet: document.doc,
-            at: docPoint,
-            thinEnabled: configuration.viewOptions.thin
-        )
+        let pos: GridSelection?
+        if let box = hitBox,
+           box.path != layoutRoot.path,
+           TreeSheetsLayout.pictureFrame(in: box)?.contains(docPoint) == true {
+            pos = document.doc.selectionFor(path: box.path)
+        } else {
+            pos = TreeSheetsLayout.hitTestSelection(
+                in: layoutRoot,
+                sheet: document.doc,
+                at: docPoint,
+                thinEnabled: configuration.viewOptions.thin
+            )
+        }
 
         guard let pos else {
             document.choose(nil)
             lastObservedSelection = nil
+            lastReconciledSelection = nil
             return .changedSelection
         }
 
         let prevPrimary = before.last
+        let wasAlreadySelected = (prevPrimary == pos)
         foldSelectionHistory = [
             foldSelectionHistory.last ?? nil,
             (cmd && prevPrimary != nil && prevPrimary!.w * prevPrimary!.h > 1 && document.doc.insideSelection(inner: pos, outer: prevPrimary))
@@ -1562,6 +1692,23 @@ public final class CanvasInteractionController {
             document.choose(pos)
         }
         lastObservedSelection = document.doc.selection
+        lastReconciledSelection = document.doc.selection
+
+        var clickCaretUTF16: Int? = nil
+        if wasAlreadySelected,
+           !shift,
+           (kind == .range || (kind == .move && before.count == 1)),
+           let one = document.one,
+           let onePath = document.onePath,
+           let oneBox = TreeSheetsLayout.box(for: onePath, in: layoutRoot),
+           TreeSheetsLayout.pictureFrame(in: oneBox)?.contains(docPoint) != true {
+            let scalarIdx = TreeSheetsLayout.characterScalarIndex(
+                in: oneBox,
+                at: docPoint,
+                options: configuration.viewOptions
+            )
+            clickCaretUTF16 = TreeSheetsTextNavigation.utf16Offset(in: one.text, fromScalar: scalarIdx)
+        }
 
         let dragStart = (shift && document.anchor != nil) ? document.anchor! : pos
         activeDrag = .cellDrag(
@@ -1571,7 +1718,7 @@ public final class CanvasInteractionController {
                 kind: kind,
                 moved: false,
                 before: before,
-                clickCaretUTF16: nil,
+                clickCaretUTF16: clickCaretUTF16,
                 pendingLink: nil
             )
         )
@@ -1587,22 +1734,55 @@ public final class CanvasInteractionController {
         shift: Bool
     ) -> CanvasPointerDownOutcome {
         guard !opt else { return .none }
+        if hitSelectionKnob(in: layoutRoot, at: docPoint) {
+            return .none
+        }
+        let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint)
+        if let box = hitBox, box.path != layoutRoot.path {
+            if hitFoldBadge(in: box, at: docPoint)
+                || hitCheckbox(in: box, at: docPoint)
+                || hitNoteTriangle(in: box, isRoot: false, at: docPoint)
+                || TreeSheetsLayout.hitTestLink(in: box, at: docPoint, options: configuration.viewOptions) != nil {
+                return .none
+            }
+            if !cmd && TreeSheetsLayout.pictureFrame(in: box)?.contains(docPoint) == true {
+                activeDrag = .none
+                stopEdgeAutoScroll()
+                return .none
+            }
+        }
+
         activeDrag = .none
         stopEdgeAutoScroll()
 
-        guard let pos = TreeSheetsLayout.hitTestSelection(
-            in: layoutRoot,
-            sheet: document.doc,
-            at: docPoint,
-            thinEnabled: configuration.viewOptions.thin
-        ),
-        let g = document.doc.cell(at: pos.grid)?.grid else {
+        let pos: GridSelection?
+        if let box = hitBox,
+           box.path != layoutRoot.path,
+           TreeSheetsLayout.pictureFrame(in: box)?.contains(docPoint) == true {
+            pos = document.doc.selectionFor(path: box.path)
+        } else {
+            pos = TreeSheetsLayout.hitTestSelection(
+                in: layoutRoot,
+                sheet: document.doc,
+                at: docPoint,
+                thinEnabled: configuration.viewOptions.thin
+            )
+        }
+
+        guard let pos,
+              let g = document.doc.cell(at: pos.grid)?.grid else {
             return .none
         }
 
         if cmd {
-            let group = foldSelectionHistory.compactMap { $0 }.first {
+            var group = foldSelectionHistory.compactMap { $0 }.first {
                 document.doc.insideSelection(inner: pos, outer: $0)
+            }
+            if group == nil,
+               let currentSel = document.doc.selection,
+               currentSel.w * currentSel.h > 1,
+               document.doc.insideSelection(inner: pos, outer: currentSel) {
+                group = currentSel
             }
             let targetPath: CellPath
             if pos.w > 0 && pos.h > 0 && g.cells[pos.y * g.cols + pos.x].grid != nil {
@@ -1613,6 +1793,7 @@ public final class CanvasInteractionController {
             if group != nil || (!targetPath.isEmpty && targetPath != document.doc.view) {
                 document.choose(group ?? document.doc.selectionFor(path: targetPath))
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 let cmdID: String
                 if !shift {
                     cmdID = "FOLD"
@@ -1622,6 +1803,8 @@ public final class CanvasInteractionController {
                 }
                 var opts = makeEditCommandOptions(recursive: shift)
                 _ = try? TreeSheetsEditCommands.execute(cmdID, on: document, options: &opts)
+                lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 return .changedSelection
             }
         }
@@ -1630,6 +1813,7 @@ public final class CanvasInteractionController {
         if pos.w == 0 || pos.h == 0 {
             document.choose(GridSelection(grid: pos.grid, x: 0, y: 0, w: g.cols, h: g.rows))
             lastObservedSelection = document.doc.selection
+            lastReconciledSelection = document.doc.selection
             return .changedSelection
         }
 
@@ -1641,12 +1825,34 @@ public final class CanvasInteractionController {
                 at: docPoint,
                 options: configuration.viewOptions
             )
-            let utf16Offset = TreeSheetsTextNavigation.utf16Offset(in: one.text, fromScalar: scalarIdx)
-            document.begin(.offset(utf16Offset))
+            let scalars = Array(one.text.unicodeScalars)
+            let index = max(0, min(scalars.count, scalarIdx))
+            var left = index
+            var right = min(index + 1, scalars.count)
+            let isAlnum: (Unicode.Scalar) -> Bool = { scalar in
+                switch scalar.properties.generalCategory {
+                case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+                     .decimalNumber, .letterNumber, .otherNumber:
+                    return true
+                default:
+                    return false
+                }
+            }
+            if index < scalars.count && isAlnum(scalars[index]) {
+                while left > 0 && isAlnum(scalars[left - 1]) { left -= 1 }
+                while right < scalars.count && isAlnum(scalars[right]) { right += 1 }
+            }
+            let startUTF16 = TreeSheetsTextNavigation.utf16Offset(in: scalars, fromScalar: left)
+            let endUTF16 = TreeSheetsTextNavigation.utf16Offset(in: scalars, fromScalar: right)
+            document.begin(.offset(startUTF16))
+            document.editing?.caret.end = endUTF16
             lastObservedSelection = document.doc.selection
+            lastReconciledSelection = document.doc.selection
             return .updatedInlineCaret
         }
 
+        lastObservedSelection = document.doc.selection
+        lastReconciledSelection = document.doc.selection
         return .changedSelection
     }
 
@@ -1764,12 +1970,13 @@ public final class CanvasInteractionController {
                     lastEdgeScrollTimestamp = 0.0
                 }
                 edgeAutoScrollPoint = viewPoint
+                let clampedPt = clampedEdgeViewPoint(viewPoint)
+                updateCellDragTarget(session: &session, at: clampedPt)
             } else {
                 stopEdgeAutoScroll()
+                updateCellDragTarget(session: &session, at: viewPoint)
             }
 
-            let clampedPt = clampedEdgeViewPoint(viewPoint)
-            updateCellDragTarget(session: &session, at: clampedPt)
             activeDrag = .cellDrag(session)
             return true
         }
@@ -1861,11 +2068,16 @@ public final class CanvasInteractionController {
                 }
                 return .finishedFoldPeek(mutated: true)
             }
+            if let sel = document.doc.selection, document.doc.within(sel.grid, ancestor: peek.rootPath) {
+                document.choose(document.doc.selectionFor(path: peek.rootPath))
+                lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
+            }
             return .finishedFoldPeek(mutated: false)
 
         case .cellDrag(let session):
             dragIndicator = nil
-            let effectivePt = session.moved ? clampedEdgeViewPoint(viewPoint) : viewPoint
+            let effectivePt = (session.moved && isNearViewportEdge(viewPoint)) ? clampedEdgeViewPoint(viewPoint) : viewPoint
             let layoutRoot = currentLayout()
             let docPoint = presentedCamera.screenToDocument(effectivePt)
             let pos = TreeSheetsLayout.hitTestSelection(
@@ -1889,6 +2101,7 @@ public final class CanvasInteractionController {
             if session.kind == .move && (!session.moved || pos == session.start) {
                 document.toggleSelection(session.start, previous: session.before)
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 if let caret = session.clickCaretUTF16,
                    session.before.count == 1,
                    session.before[0] == session.start {
@@ -1912,6 +2125,7 @@ public final class CanvasInteractionController {
                 )) ?? false
                 hoveredPath = nil
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
                 recomputeTargetCamera(clampScroll: true)
                 return .committedCellDrag(mutated: mutated)
             }
@@ -1954,6 +2168,11 @@ public final class CanvasInteractionController {
             for p in peek.unfoldedPaths {
                 document.doc.root.modifyCell(at: p) { $0.grid?.folded = true }
             }
+            if let sel = document.doc.selection, document.doc.within(sel.grid, ancestor: peek.rootPath) {
+                document.choose(document.doc.selectionFor(path: peek.rootPath))
+                lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
+            }
             return true
 
         case .cellDrag(let session):
@@ -1962,6 +2181,7 @@ public final class CanvasInteractionController {
                 document.choose(session.before.last)
                 document.extraSelections = session.before.isEmpty ? [] : Array(session.before.dropLast())
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
             }
             return true
         }
@@ -1988,6 +2208,7 @@ public final class CanvasInteractionController {
                 }
                 document.merge(session.start, pos)
                 lastObservedSelection = document.doc.selection
+                lastReconciledSelection = document.doc.selection
             }
 
         case .move, .copy:
@@ -2023,17 +2244,33 @@ public final class CanvasInteractionController {
         let inset = Self.edgeStripInset
         let px = Double(viewPoint.x)
         let py = Double(viewPoint.y)
-        return px < inset || px > vpW - inset || py < inset || py > vpH - inset
+        return px < inset || px > vpW - (inset + 1.0) || py < inset || py > vpH - (inset + 1.0)
     }
 
     private func clampedEdgeViewPoint(_ viewPoint: CGPoint) -> CGPoint {
         let vpW = Double(viewportSize.width)
         let vpH = Double(viewportSize.height)
         let inset = Self.edgeStripInset
-        return CGPoint(
-            x: max(inset, min(vpW - inset, Double(viewPoint.x))),
-            y: max(inset, min(vpH - inset, Double(viewPoint.y)))
-        )
+        var x = max(inset, min(vpW - (inset + 1.0), Double(viewPoint.x)))
+        var y = max(inset, min(vpH - (inset + 1.0), Double(viewPoint.y)))
+
+        // When unscaled (`zoom == 1`), clamp inside the visible sheet cells (`Canvas.tsx:397-406` parity)
+        // so dragging into outer viewport whitespace on a narrow centered sheet still hits valid cells.
+        let cam = presentedCamera
+        if abs(cam.zoom - 1.0) < 1e-4 {
+            let layoutRoot = currentLayout()
+            if let firstChild = layoutRoot.children.first, let lastChild = layoutRoot.children.last {
+                let p1 = cam.documentToScreen(CGPoint(x: firstChild.x + 3.0, y: firstChild.y + 3.0))
+                let p2 = cam.documentToScreen(CGPoint(x: lastChild.x + lastChild.w - 3.0, y: lastChild.y + lastChild.h - 3.0))
+                let x1 = Double(p1.x)
+                let x2 = Double(p2.x)
+                let y1 = Double(p1.y)
+                let y2 = Double(p2.y)
+                if x1 <= x2 { x = max(x1, min(x2, x)) }
+                if y1 <= y2 { y = max(y1, min(y2, y)) }
+            }
+        }
+        return CGPoint(x: x, y: y)
     }
 
     private func performEdgeAutoScrollStep(cursorViewPoint: CGPoint, dt: Double) -> Bool {
@@ -2047,8 +2284,8 @@ public final class CanvasInteractionController {
         let px = Double(cursorViewPoint.x)
         let py = Double(cursorViewPoint.y)
 
-        let rawDX: Double = (px < inset) ? (px - inset) : max(0.0, px - (vpW - inset))
-        let rawDY: Double = (py < inset) ? (py - inset) : max(0.0, py - (vpH - inset))
+        let rawDX: Double = (px < inset) ? (px - inset) : max(0.0, px - (vpW - (inset + 1.0)))
+        let rawDY: Double = (py < inset) ? (py - inset) : max(0.0, py - (vpH - (inset + 1.0)))
         guard rawDX != 0.0 || rawDY != 0.0 else {
             stopEdgeAutoScroll()
             return false
@@ -2083,11 +2320,13 @@ public final class CanvasInteractionController {
     // MARK: - EditCommandOptions Helper (with Soft-Wrapped Visual Lines R032/R033)
 
     public func makeEditCommandOptions(recursive: Bool = false) -> EditCommandOptions {
-        let layoutRoot = currentLayout()
-        let editPath = document.onePath
-        let visualLinesClosure: () -> [WrappedLine]? = {
-            guard let editPath,
-                  let box = TreeSheetsLayout.box(for: editPath, in: layoutRoot),
+        let visualLinesClosure: () -> [WrappedLine]? = { [weak self] in
+            guard let self,
+                  let editPath = self.document.onePath else {
+                return nil
+            }
+            let layoutRoot = self.currentLayout()
+            guard let box = TreeSheetsLayout.box(for: editPath, in: layoutRoot),
                   !box.lines.isEmpty else {
                 return nil
             }
@@ -2097,6 +2336,7 @@ public final class CanvasInteractionController {
             zoomTiny: { [weak self] in
                 guard let self else { return }
                 self.document.zoomTiny(options: self.configuration.viewOptions)
+                self.lastReconciledSelection = self.document.doc.selection
             },
             visualLines: visualLinesClosure,
             shrink: configuration.viewOptions.shrink,
