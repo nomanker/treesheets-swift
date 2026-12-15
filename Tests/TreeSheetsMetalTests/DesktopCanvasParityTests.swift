@@ -2042,19 +2042,43 @@ final class DesktopCanvasParityTests: XCTestCase {
         XCTAssertFalse(view.controller.isResizingPhoto)
 
         // 2. Clicking the empty 1x1 child cell directly below the selected photo must select `[2, 0, 1, 0, 0, 0]`
-        //    (must NOT be stolen by the photo's bottom resize handle!).
+        //    (must NOT be stolen by the photo's bottom resize handle!), AND `buildRenderScene` must reflect the new
+        //    selection IMMEDIATELY on Click #1 even though `document.revision` did not change!
+        let layoutCountBeforeClicks = view.controller.layoutComputationCount
+        let revisionBeforeClicks = doc.revision
         sendMouseClick(to: view, atDocumentPoint: CGPoint(x: childBelowBox.frame.midX, y: childBelowBox.frame.midY))
         XCTAssertEqual(doc.onePath, [2, 0, 1, 0, 0, 0], "Clicking child cell immediately below selected image must select that child cell")
+        XCTAssertEqual(doc.revision, revisionBeforeClicks, "Selection click must not mutate document.revision")
+        XCTAssertEqual(
+            view.controller.buildRenderScene(caretVisible: true).sheet.selection,
+            doc.doc.selection,
+            "Rendered Metal scene MUST immediately show new selection on Click #1 (never stale cachedDisplaySheet!)"
+        )
 
-        // 3. Re-select the photo cell, then click sibling `(3)` and right-column `(9)` — both must switch selection immediately!
+        // 3. Re-select the photo cell, then click sibling `(3)` and right-column `(9)` — both must switch selection AND rendered scene on Click #1!
         sendMouseClick(to: view, atDocumentPoint: CGPoint(x: photoRect.midX, y: photoRect.midY))
         XCTAssertEqual(doc.onePath, [2, 0, 1, 0, 0])
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
 
+        let beforeClickStep3Image = try view.renderOffscreenImage()
         sendMouseClick(to: view, atDocumentPoint: CGPoint(x: step3Box.frame.midX, y: step3Box.frame.midY))
         XCTAssertEqual(doc.onePath, [2, 0, 2], "Clicking step (3) after selecting photo cell must select step (3)")
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
+        let afterClickStep3Image = try view.renderOffscreenImage()
+
+        // Pixel-verify that the Metal GPU output actually changed on Click #1 (black selection frame moved onto step (3)!)
+        let bufBefore = PixelBuffer(cgImage: beforeClickStep3Image)
+        let bufAfter = PixelBuffer(cgImage: afterClickStep3Image)
+        XCTAssertNotEqual(bufBefore.bytes, bufAfter.bytes, "Single click on step (3) must immediately update rendered Metal frame pixels")
 
         sendMouseClick(to: view, atDocumentPoint: CGPoint(x: step9Box.frame.midX, y: step9Box.frame.midY))
         XCTAssertEqual(doc.onePath, [2, 1, 0], "Clicking step (9) in right column must select step (9)")
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
+        XCTAssertEqual(
+            view.controller.layoutComputationCount,
+            layoutCountBeforeClicks,
+            "Pure selection clicks should preserve O(1) layout cache hits while rendering live selection"
+        )
 
         // 4. Spacebar in grid mode must NEVER lock clicks into pan mode even if window resigns key without `keyUp(49)`!
         //    Instead, Spacebar enters inline edit with `" "` (1:1 with `TreeSheets TS` `main.tsx:100`), and clicking another cell works cleanly.
@@ -2101,30 +2125,41 @@ final class DesktopCanvasParityTests: XCTestCase {
         sendMouseClick(to: view, atDocumentPoint: CGPoint(x: grandParentBox.x + 20.0, y: grandParentBox.y + 8.0))
         XCTAssertEqual(doc.onePath, [2, 0, 1])
 
-        // 7. Full Up -> Down round-trip parity in `[2, 0]` (1x8 grid) with real macOS arrow NSEvents (`[.numericPad, .function]`)
+        // 7. Full Up -> Down round-trip parity in `[2, 0]` (1x8 grid) with real macOS arrow NSEvents (`[.numericPad, .function]`),
+        //    asserting BOTH model selection AND `buildRenderScene().sheet.selection` update on every single Up/Down keypress!
         doc.choose(GridSelection(grid: [2, 0], x: 0, y: 2, w: 1, h: 1)) // step (3)
         let arrowMods: NSEvent.ModifierFlags = [.numericPad, .function]
         sendKeyDown(to: view, characters: "\u{F700}", keyCode: 126, modifiers: arrowMods) // Up -> thin line above row 2
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 2, w: 1, h: 0))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
         sendKeyDown(to: view, characters: "\u{F700}", keyCode: 126, modifiers: arrowMods) // Up -> row 1
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 1, w: 1, h: 1))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
         sendKeyDown(to: view, characters: "\u{F700}", keyCode: 126, modifiers: arrowMods) // Up -> thin line above row 1
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 1, w: 1, h: 0))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
         sendKeyDown(to: view, characters: "\u{F700}", keyCode: 126, modifiers: arrowMods) // Up -> row 0 (step 2)
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 0, w: 1, h: 1))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
 
         // Now move straight back Down all the way to row 2 (step 3) and row 3 (step 4)!
         sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> thin line below row 0
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 1, w: 1, h: 0))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
         sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> row 1
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 1, w: 1, h: 1))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
         sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> thin line below row 1
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 2, w: 1, h: 0))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
         sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> row 2 (step 3)
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 2, w: 1, h: 1))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
         sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> thin line below row 2
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 3, w: 1, h: 0))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
         sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> row 3 (step 4)
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 3, w: 1, h: 1))
+        XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
     }
 }

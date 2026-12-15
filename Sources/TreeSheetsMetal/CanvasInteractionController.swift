@@ -391,7 +391,12 @@ public final class CanvasInteractionController {
 
     public func currentDisplaySheet() -> Sheet {
         _ = currentLayout()
-        return cachedDisplaySheet ?? document.doc
+        if imeState != nil, var composed = cachedDisplaySheet {
+            composed.selection = document.doc.selection
+            composed.view = document.doc.view
+            return composed
+        }
+        return document.doc
     }
 
     @discardableResult
@@ -438,7 +443,7 @@ public final class CanvasInteractionController {
         layoutComputationCount += 1
         cachedLayoutKey = key
         cachedLayoutRoot = computed
-        cachedDisplaySheet = displaySheet
+        cachedDisplaySheet = (imeState != nil) ? displaySheet : nil
         return computed
     }
 
@@ -487,7 +492,7 @@ public final class CanvasInteractionController {
 
     public func buildRenderScene(caretVisible: Bool) -> CanvasRenderScene {
         let layoutRoot = currentLayout()
-        let displaySheet = cachedDisplaySheet ?? document.doc
+        let displaySheet = currentDisplaySheet()
 
         let effectiveExtras: [GridSelection]
         if case .cellDrag(let drag) = activeDrag, drag.kind == .move, !drag.moved {
@@ -1667,6 +1672,9 @@ public final class CanvasInteractionController {
                 for p in unfoldedPaths {
                     document.doc.root.modifyCell(at: p) { $0.grid?.folded = false }
                 }
+                if !unfoldedPaths.isEmpty {
+                    cachedLayoutKey = nil
+                }
                 activeDrag = .foldPeek(
                     FoldPeekSession(rootPath: box.path, unfoldedPaths: unfoldedPaths, startTime: timestamp)
                 )
@@ -2238,6 +2246,9 @@ public final class CanvasInteractionController {
             for p in peek.unfoldedPaths {
                 document.doc.root.modifyCell(at: p) { $0.grid?.folded = true }
             }
+            if !peek.unfoldedPaths.isEmpty {
+                cachedLayoutKey = nil
+            }
             if timestamp - peek.startTime < 0.5 && !peek.unfoldedPaths.isEmpty {
                 document.change {
                     for p in peek.unfoldedPaths {
@@ -2345,6 +2356,9 @@ public final class CanvasInteractionController {
             activeDrag = .none
             for p in peek.unfoldedPaths {
                 document.doc.root.modifyCell(at: p) { $0.grid?.folded = true }
+            }
+            if !peek.unfoldedPaths.isEmpty {
+                cachedLayoutKey = nil
             }
             if let sel = document.doc.selection, document.doc.within(sel.grid, ancestor: peek.rootPath) {
                 document.choose(document.doc.selectionFor(path: peek.rootPath))
