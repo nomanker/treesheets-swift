@@ -1013,8 +1013,7 @@ final class LobsterScriptEngine {
 
         case "SetPassword":
             let pw = stringArg(args, 0) ?? ""
-            let prot = pw.isEmpty ? nil : try TreeSheetsEncryption.deriveProtection(password: pw)
-            d.setProtection(prot)
+            try workbench.setDocumentPassword(pw, for: d)
             return true
 
         case "NewDocument":
@@ -1123,9 +1122,7 @@ final class LobsterScriptEngine {
                 filter: d.filtered,
                 formulaResults: evalResults
             )
-            let box = currentPath.isEmpty
-                ? layoutRoot
-                : TreeSheetsLayout.box(for: currentPath, in: layoutRoot)
+            let box = TreeSheetsLayout.box(for: currentPath, in: layoutRoot)
             guard let box else {
                 return (method == "ScreenRect") ? [[0, 0], [0, 0]] : false
             }
@@ -1441,7 +1438,7 @@ final class AgentSocketServer {
             case "command":
                 let name = (req["name"] as? String) ?? ""
                 let args = (req["args"] as? [String: Any]) ?? [:]
-                resultValue = try executeAutomationCommand(name: name, args: args)
+                resultValue = try await executeAutomationCommand(name: name, args: args)
 
             default:
                 throw TreeSheetsError.scriptError("unknown command")
@@ -1481,20 +1478,30 @@ final class AgentSocketServer {
         return nil
     }
 
-    private func executeAutomationCommand(name: String, args: [String: Any]) throws -> [String: Any] {
+    private func executeAutomationCommand(name: String, args: [String: Any]) async throws -> [String: Any] {
         var inspectedPath = Self.parseCellPath(args["path"])
 
         switch name {
-        case "getState":
+        case "getState", "inspect":
             break
+
+        case "newDocument":
+            let cols = (args["cols"] as? NSNumber)?.intValue ?? 10
+            let rows = (args["rows"] as? NSNumber)?.intValue ?? 10
+            inspectedPath = nil
+            _ = workbench.createNewDocument(cols: cols, rows: rows)
 
         case "checkMaintenance":
             workbench.handlePeriodicMaintenance()
 
         case "checkAutoSaveRecovery":
-            workbench.performAutoSaveRecoveryCheck(forceInactive: true)
+            let forceInactive = (args["forceInactive"] as? Bool) ?? true
+            workbench.performAutoSaveRecoveryCheck(forceInactive: forceInactive)
 
-        case "open":
+        case "checkAutoReload":
+            workbench.performAutoReloadCheck()
+
+        case "open", "openFile":
             guard let filePath = args["path"] as? String, !filePath.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing file path.")
             }
@@ -1508,7 +1515,7 @@ final class AgentSocketServer {
             }
             _ = try workbench.openExample(named: exName)
 
-        case "save":
+        case "save", "saveFile":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
@@ -1527,7 +1534,7 @@ final class AgentSocketServer {
             _ = doc.zoom(dir, fromRoot: fromRoot)
             workbench.bumpRevision(persistSession: true)
 
-        case "select":
+        case "select", "selectCell":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
@@ -1543,7 +1550,7 @@ final class AgentSocketServer {
             }
             workbench.bumpRevision()
 
-        case "editText":
+        case "editText", "setCellText":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
@@ -1617,7 +1624,7 @@ final class AgentSocketServer {
             doc.resizePictureInView(toPixelWidth: targetWidth)
             workbench.bumpRevision()
 
-        case "exportPNG", "exportPDF", "exportHTML":
+        case "exportPNG", "exportPDF", "exportHTML", "exportFile", "exportDocument":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
@@ -1630,6 +1637,8 @@ final class AgentSocketServer {
                 cmdID = "EXPIMAGE"
             } else if name == "exportPDF" {
                 cmdID = "EXPPDF"
+            } else if name == "exportFile" || name == "exportDocument" {
+                cmdID = (args["format"] as? String) ?? (args["commandID"] as? String) ?? "EXPHTMLTE"
             } else {
                 cmdID = (args["mode"] as? String) ?? "EXPHTMLTE"
             }
@@ -1644,8 +1653,7 @@ final class AgentSocketServer {
                 throw TreeSheetsError.scriptError("No document open.")
             }
             let pw = (args["password"] as? String) ?? ""
-            let prot = pw.isEmpty ? nil : try TreeSheetsEncryption.deriveProtection(password: pw)
-            doc.setProtection(prot)
+            try workbench.setDocumentPassword(pw, for: doc)
             workbench.bumpRevision()
 
         case "getMenus":
@@ -1775,6 +1783,24 @@ final class AgentSocketServer {
                 _ = workbench.closeDocument(docToClose, scriptedResponse: response)
             }
 
+        case "beginEdit":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let path = inspectedPath, !path.isEmpty {
+                doc.reveal(path)
+            }
+            if doc.editing == nil {
+                doc.begin(.end)
+            }
+            let maxLen = doc.one?.text.unicodeScalars.count ?? 0
+            if let cPos = (args["caret"] as? NSNumber)?.intValue {
+                let lo = max(0, min(maxLen, cPos))
+                let hi = max(lo, min(maxLen, (args["caretEnd"] as? NSNumber)?.intValue ?? lo))
+                doc.editing?.caret = Caret(start: lo, end: hi, backward: false)
+            }
+            workbench.bumpRevision()
+
         case "setInlineEdit":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
@@ -1880,6 +1906,266 @@ final class AgentSocketServer {
             let recursive = (args["recursive"] as? Bool) ?? false
             workbench.runCommand(cmdID, recursive: recursive)
 
+        case "resolveReloadConflict":
+            let reloadFromDisk: Bool
+            if let b = args["reloadFromDisk"] as? Bool {
+                reloadFromDisk = b
+            } else if let choice = (args["choice"] as? String)?.lowercased() {
+                reloadFromDisk = (choice == "yes" || choice == "reload")
+            } else {
+                reloadFromDisk = false
+            }
+            workbench.resolveActiveReloadConflict(reloadFromDisk: reloadFromDisk)
+
+        case "submitEncryptedPassword":
+            let pw = (args["password"] as? String) ?? ""
+            guard case .openEncryptedPassword(let fileURL, let data, let isReload) = workbench.activeDialog else {
+                throw TreeSheetsError.scriptError("No encrypted password prompt is active.")
+            }
+            try workbench.completeEncryptedOpen(fileURL: fileURL, encryptedData: data, password: pw, isReload: isReload)
+
+        case "dismissDialog":
+            if case .openEncryptedPassword(let fileURL, let data, let isReload) = workbench.activeDialog, isReload {
+                workbench.cancelEncryptedReload(fileURL: fileURL, encryptedData: data)
+            } else {
+                workbench.activeDialog = nil
+                workbench.bumpRevision()
+            }
+
+        case "beginSaveAs":
+            guard workbench.beginPendingSaveAs() else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+
+        case "completeSaveAs":
+            guard let destPath = args["path"] as? String, !destPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing Save As target path.")
+            }
+            inspectedPath = nil
+            guard workbench.completePendingSaveAs(to: URL(fileURLWithPath: destPath)) else {
+                throw TreeSheetsError.corruptedFile("No pending Save As snapshot or save failed.")
+            }
+
+        case "saveSelectedImages":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            guard let outPath = args["path"] as? String, !outPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing destination image path.")
+            }
+            let written = try workbench.saveSelectedPicturesToDisk(in: doc, destinationURL: URL(fileURLWithPath: outPath))
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["savedImageFiles"] = written.map(\.lastPathComponent)
+            state["savedImagePaths"] = written.map(\.path)
+            return state
+
+        case "resampleImages":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let width = (args["width"] as? NSNumber)?.intValue {
+                try workbench.resampleSelectedImages(in: doc, targetWidth: width)
+            } else if let pct = (args["percent"] as? NSNumber)?.doubleValue {
+                try workbench.resampleSelectedImages(in: doc, percent: pct)
+            }
+            workbench.syncLinkedViews(from: doc)
+            workbench.bumpRevision()
+
+        case "filterDateRange":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let fromStr = (args["from"] as? String) ?? ""
+            let toStr = (args["to"] as? String) ?? ""
+            let tzID = args["timeZone"] as? String
+            let tz = tzID.flatMap { TimeZone(identifier: $0) } ?? .current
+            let fOpts = FilterOptions(
+                union: workbench.settings.filterUnion,
+                showSubgrids: workbench.settings.filterShowSubgrids,
+                showRows: workbench.settings.filterShowRows
+            )
+            do {
+                try doc.applyFilter(
+                    .dateRange(from: fromStr, to: toStr, timeZone: tz),
+                    options: fOpts,
+                    variables: workbench.variables(for: doc)
+                )
+            } catch {
+                workbench.statusMessage = workbench.localization.tr(error.localizedDescription)
+            }
+            workbench.bumpRevision()
+
+        case "filterByTag":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let tag = (args["tag"] as? String) ?? ""
+            let fOpts = FilterOptions(
+                union: workbench.settings.filterUnion,
+                showSubgrids: workbench.settings.filterShowSubgrids,
+                showRows: workbench.settings.filterShowRows
+            )
+            do {
+                try doc.applyFilter(.tag(tag), options: fOpts, variables: workbench.variables(for: doc))
+            } catch {
+                workbench.statusMessage = workbench.localization.tr(error.localizedDescription)
+            }
+            workbench.bumpRevision()
+
+        case "editNote":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let note = (args["note"] as? String) ?? ""
+            try doc.setNote(note)
+            workbench.syncLinkedViews(from: doc)
+            workbench.bumpRevision()
+
+        case "editHyperlink":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let target = (args["target"] as? String) ?? ""
+            let isInternal = (args["internal"] as? Bool) ?? false
+            try doc.applyHyperlink(target: target, internalLink: isInternal)
+            workbench.syncLinkedViews(from: doc)
+            workbench.bumpRevision()
+
+        case "tabBarKey":
+            let key = (args["key"] as? String) ?? ""
+            switch key {
+            case "ArrowLeft", "LEFT":
+                workbench.selectNeighborTabInActiveGroup(delta: -1)
+            case "ArrowRight", "RIGHT":
+                workbench.selectNeighborTabInActiveGroup(delta: 1)
+            case "Home", "HOME":
+                workbench.selectNeighborTabInActiveGroup(delta: Int.min)
+            case "End", "END":
+                workbench.selectNeighborTabInActiveGroup(delta: Int.max)
+            default:
+                break
+            }
+            inspectedPath = nil
+
+        case "importFile":
+            guard let filePath = args["path"] as? String, !filePath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing import file path.")
+            }
+            inspectedPath = nil
+            let cmdID = args["commandID"] as? String
+            _ = try workbench.importExchangeFile(at: URL(fileURLWithPath: filePath), commandID: cmdID)
+
+        case "addExtraSelection":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let gridPath = Self.parseCellPath(args["grid"]) ?? []
+            let x = (args["x"] as? NSNumber)?.intValue ?? 0
+            let y = (args["y"] as? NSNumber)?.intValue ?? 0
+            let w = (args["w"] as? NSNumber)?.intValue ?? 1
+            let h = (args["h"] as? NSNumber)?.intValue ?? 1
+            doc.extraSelections.append(GridSelection(grid: gridPath, x: x, y: y, w: w, h: h))
+            workbench.bumpRevision()
+
+        case "configurePasteboard":
+            let mode = (args["mode"] as? String) ?? "simulated"
+            if mode == "live" {
+                workbench.pasteboard = LiveNSPasteboardAdapter()
+            } else {
+                let sim = (workbench.pasteboard as? SimulatedPasteboardAdapter) ?? SimulatedPasteboardAdapter()
+                if let behRaw = args["behavior"] as? String,
+                   let beh = SimulatedPasteboardAdapter.WriteBehavior(rawValue: behRaw) {
+                    sim.behavior = beh
+                }
+                if args["clearExternal"] as? Bool == true {
+                    sim.setExternalContent()
+                } else if let extPNGPath = args["externalPNGPath"] as? String,
+                          let pngBytes = try? Data(contentsOf: URL(fileURLWithPath: extPNGPath)) {
+                    let extText = args["externalText"] as? String
+                    sim.setExternalContent(string: extText, imageData: pngBytes)
+                } else if let b64 = args["externalPNGBase64"] as? String,
+                          let pngBytes = Data(base64Encoded: b64) {
+                    let extText = args["externalText"] as? String
+                    sim.setExternalContent(string: extText, imageData: pngBytes)
+                } else if let extText = args["externalText"] as? String {
+                    sim.setExternalContent(string: extText)
+                }
+                workbench.pasteboard = sim
+            }
+
+        case "testAsyncPictureSelectionRace":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            guard let imgPath = args["imagePath"] as? String,
+                  let imgBytes = try? Data(contentsOf: URL(fileURLWithPath: imgPath)) else {
+                throw TreeSheetsError.invalidDimensions("Missing readable imagePath.")
+            }
+            let initialPath = Self.parseCellPath(args["initialPath"]) ?? [0]
+            let switchToPath = Self.parseCellPath(args["switchToPath"]) ?? [1]
+            doc.reveal(initialPath)
+            try await workbench.insertPictureAsync(on: doc) {
+                doc.reveal(switchToPath)
+                return imgBytes
+            }
+            inspectedPath = initialPath
+
+        case "testConcurrentOpens":
+            guard let filePath = args["path"] as? String, !filePath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing file path.")
+            }
+            inspectedPath = nil
+            let targetURL = URL(fileURLWithPath: filePath)
+            let symlinkAlias = args["aliasPath"] as? String
+            _ = try workbench.openDocument(at: targetURL)
+            if let symlinkAlias, !symlinkAlias.isEmpty {
+                _ = try workbench.openDocument(at: URL(fileURLWithPath: symlinkAlias))
+            } else {
+                _ = try workbench.openDocument(at: targetURL)
+            }
+
+        case "testLanguageRaceAndFallback":
+            // 1. R055: Start a slow async load for `zh_CN`, immediately switch to `en`, let slow load finish -> must remain `en` & `&File`!
+            let loc = workbench.localization
+            let slowTask = Task { @MainActor in
+                try? await loc.setLanguageAsync("zh-Hans") { _ in
+                    try await Task.sleep(nanoseconds: 40_000_000)
+                    if let moURL = AppResources.translationMOFileURL(for: "zh_CN"),
+                       let data = try? Data(contentsOf: moURL) {
+                        return data
+                    }
+                    return Data()
+                }
+            }
+            try await Task.sleep(nanoseconds: 5_000_000)
+            try loc.trySetLanguage("en")
+            await slowTask.value
+            let afterRaceLang = loc.resolvedCatalog
+            let afterRaceFileLabel = loc.tr("&File")
+
+            // 2. R056: Missing/404 translation catalog (`fr_FR` with failing loader) leaves BOTH `resolvedCatalog` and labels in `"en"`!
+            var missingThrew = false
+            do {
+                try loc.trySetLanguage("fr_FR") { _ in
+                    throw NSError(domain: "Test404", code: 404, userInfo: [NSLocalizedDescriptionKey: "404 Not Found"])
+                }
+            } catch {
+                missingThrew = true
+            }
+            let afterMissingLang = loc.resolvedCatalog
+            let afterMissingFileLabel = loc.tr("&File")
+
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["languageAudit"] = [
+                "zhHantHKCode": AppLocalization.resolveCatalogCode(preference: "zh-Hant-HK"),
+                "afterRaceLang": afterRaceLang,
+                "afterRaceFileLabel": afterRaceFileLabel,
+                "missingThrew": missingThrew,
+                "afterMissingLang": afterMissingLang,
+                "afterMissingFileLabel": afterMissingFileLabel
+            ] as [String: Any]
+            return state
+
         default:
             // Treat `name` directly as a workbench command ID (e.g. "ZOOMIN", "ZOOMOUT", "ENTERCELL_JUMPTOEND", "SAVE")
             let recursive = (args["recursive"] as? Bool) ?? false
@@ -1893,8 +2179,8 @@ final class AgentSocketServer {
         if let byID = workbench.documents.first(where: { $0.id == identifierOrPath }) {
             return byID
         }
-        let stdPath = URL(fileURLWithPath: identifierOrPath).standardizedFileURL.path
-        if let byPath = workbench.documents.first(where: { $0.fileURL?.standardizedFileURL.path == stdPath }) {
+        let targetCanonical = WorkbenchState.canonicalFileURL(URL(fileURLWithPath: identifierOrPath)).path
+        if let byPath = workbench.documents.first(where: { $0.fileURL.map { WorkbenchState.canonicalFileURL($0).path } == targetCanonical }) {
             return byPath
         }
         return workbench.documents.first(where: { $0.name == identifierOrPath || $0.name == (identifierOrPath as NSString).lastPathComponent })
@@ -1927,10 +2213,23 @@ final class AgentSocketServer {
         var targetText = ""
         var targetDisplay = ""
         var targetNote = ""
+        var targetImageIndex = -1
+        var targetStyle = 0
+        var targetLinks: [[String: Any]] = []
         if let p = targetPath, let c = doc.doc.cell(at: p) {
             targetText = c.text
             targetDisplay = evaluated[p] ?? c.text
             targetNote = c.note
+            targetImageIndex = c.image
+            targetStyle = Int(c.style)
+            targetLinks = c.links.map {
+                [
+                    "start": $0.start,
+                    "length": $0.length,
+                    "target": $0.target,
+                    "internal": $0.internalLink
+                ]
+            }
             if let pm = workbench.photoMetrics(in: doc, at: p) {
                 photoDict = [
                     "path": p,
@@ -1942,6 +2241,33 @@ final class AgentSocketServer {
                 ] as [String: Any]
             }
         }
+
+        let activeDialogDict: Any = {
+            guard let dlg = workbench.activeDialog else { return NSNull() }
+            var info: [String: Any] = [
+                "id": dlg.id,
+                "kind": dlg.kindName,
+                "title": dlg.accessibilityTitle(using: workbench.localization)
+            ]
+            switch dlg {
+            case .dirtyReloadConflict(let docID, let url):
+                info["documentID"] = docID
+                info["filePath"] = url.path
+            case .openEncryptedPassword(let url, _, let isReload):
+                info["filePath"] = url.path
+                info["isReload"] = isReload
+            case .editHyperlink(let initTarget, let initInternal):
+                info["initialTarget"] = initTarget
+                info["initialInternal"] = initInternal
+            case .editNote(let initNote):
+                info["initialNote"] = initNote
+            default:
+                break
+            }
+            return info
+        }()
+
+        let simPasteboard = workbench.pasteboard as? SimulatedPasteboardAdapter
 
         let crumbs = TreeSheetsLayout.breadcrumbs(for: doc.doc, formulaResults: evaluated)
         let editingCaretDict: Any = {
@@ -2014,6 +2340,19 @@ final class AgentSocketServer {
             "globalHotKeyRegistered": workbench.globalHotKeyController.isRegistered,
             "findMode": workbench.findMode?.rawValue ?? NSNull(),
             "inspectorOpen": workbench.inspectorOpen,
+            "inspectorPicker": workbench.activeInspectorPicker?.rawValue ?? NSNull(),
+            "activeDialog": activeDialogDict,
+            "pendingSaveAs": workbench.hasPendingSaveAs,
+            "filteredPaths": (doc.filtered ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
+            "baseSize": workbench.settings.viewOptions.baseSize,
+            "tags": doc.doc.tags.map(\.name),
+            "imageCount": doc.doc.images.count,
+            "cellImage": targetImageIndex,
+            "cellStyle": targetStyle,
+            "cellLinks": targetLinks,
+            "checkedBOLD": workbench.isCommandChecked("BOLD"),
+            "pasteboardText": simPasteboard?.storedString ?? NSNull(),
+            "pasteboardHTML": simPasteboard?.storedHTML ?? NSNull(),
             "printPreviewOpen": workbench.showPrintPreview,
             "preferences": prefsDict,
             "shortcuts": workbench.settings.shortcuts,

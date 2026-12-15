@@ -1232,6 +1232,22 @@ public final class SheetDocument {
         }
     }
 
+    /// Returns the explicit `TextLink` covering the current caret or text selection (`workbench.ts:1426-1429`, `R067`),
+    /// or `nil` when no link span covers the caret.
+    public func explicitLinkAtCaret() -> TextLink? {
+        guard let c = one else { return nil }
+        let range = TreeSheetsEditCommands.textRange(in: self)
+        let caretScalar: Int
+        if let range {
+            caretScalar = range.0
+        } else if let editState = editing {
+            caretScalar = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: editState.caret.start)
+        } else {
+            caretScalar = 0
+        }
+        return c.links.first { $0.start <= caretScalar && caretScalar < $0.start + $0.length }
+    }
+
     /// Resolves the link target at the current text caret (or first link when not editing) (`R092`).
     public func linkAtCaret(
         forceCellText: Bool = false,

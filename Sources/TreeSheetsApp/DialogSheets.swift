@@ -44,6 +44,8 @@ struct WorkbenchDialogSheetView: View {
         }
         .padding(20)
         .frame(minWidth: minDialogWidth)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(dialog.accessibilityTitle(using: localization))
         .onAppear {
             initializeFields()
         }
@@ -61,8 +63,12 @@ struct WorkbenchDialogSheetView: View {
         }
     }
 
-    private func closeSheet() {
+    private func closeSheet(wasCancelled: Bool = false) {
         stopRecordingKeystroke()
+        if wasCancelled, case .openEncryptedPassword(let fileURL, let data, let isReload) = dialog, isReload {
+            workbench.cancelEncryptedReload(fileURL: fileURL, encryptedData: data)
+            return
+        }
         workbench.activeDialog = nil
         workbench.focusActiveCanvas()
     }
@@ -175,7 +181,7 @@ struct WorkbenchDialogSheetView: View {
                     closeSheet()
                 }
                 Spacer()
-                Button(localization.tr("Cancel"), role: .cancel) { closeSheet() }
+                Button(localization.tr("Cancel"), role: .cancel) { closeSheet(wasCancelled: true) }
                 Button(localization.tr("Apply")) {
                     do {
                         try workbench.activeDocument?.applyHyperlink(target: textFieldInput, internalLink: internalLinkToggle)
@@ -475,7 +481,7 @@ struct WorkbenchDialogSheetView: View {
                 }
                 Spacer()
                 Button(localization.tr("Cancel"), role: .cancel) {
-                    closeSheet()
+                    closeSheet(wasCancelled: true)
                 }
                 Button(localization.tr("Apply")) {
                     workbench.setCustomShortcut(commandID: shortcutCommandID, shortcut: shortcutKeyInput)
@@ -601,7 +607,7 @@ struct WorkbenchDialogSheetView: View {
         HStack {
             Spacer()
             Button(localization.tr("Cancel"), role: .cancel) {
-                closeSheet()
+                closeSheet(wasCancelled: true)
             }
             Button(primaryTitle) {
                 onPrimary()
@@ -654,8 +660,7 @@ struct WorkbenchDialogSheetView: View {
         }
         guard let doc = workbench.activeDocument else { closeSheet(); return }
         do {
-            let prot = passwordInput.isEmpty ? nil : try TreeSheetsEncryption.deriveProtection(password: passwordInput)
-            doc.setProtection(prot)
+            try workbench.setDocumentPassword(passwordInput, for: doc)
             workbench.bumpRevision()
             closeSheet()
         } catch {

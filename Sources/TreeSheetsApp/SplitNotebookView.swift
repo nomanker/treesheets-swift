@@ -617,6 +617,8 @@ private struct TabChipView: View {
                     .padding(.vertical, 3)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(titleText)
+            .accessibilityAddTraits(isSelectedInGroup ? .isSelected : [])
             .onKeyPress(.leftArrow) {
                 onSelectNeighbor(-1)
                 return .handled

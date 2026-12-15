@@ -303,8 +303,8 @@ public enum TreeSheetsHTML {
             )
             if pic.levels != nil || viewScale != pic.scale || (inline && viewScale != 1.0) {
                 let (w, h) = TreeSheetsPictures.pixels(pic)
-                let dispW = max(1, Int(floor(Double(w) / viewScale + 0.5)))
-                let dispH = max(1, Int(floor(Double(h) / viewScale + 0.5)))
+                let dispW = max(1, Int((Double(w) / viewScale).rounded(.toNearestOrAwayFromZero)))
+                let dispH = max(1, Int((Double(h) / viewScale).rounded(.toNearestOrAwayFromZero)))
                 return "<img src=\"\(src)\" width=\"\(dispW)\" height=\"\(dispH)\" />"
             }
             if inline {
@@ -317,8 +317,8 @@ public enum TreeSheetsHTML {
         func renderText(_ c: Cell, cellPath: CellPath) -> String {
             let value = results[cellPath] ?? c.text
             let chars = Array(value.unicodeScalars)
-            // Formula display results must not inherit expression runs/links (`R078`).
-            let useRichSpans = (value == c.text) && !(c.type == 6 && results[cellPath] != nil)
+            // Formula display results must not inherit expression runs/links (`R078`, `html.ts:105,133`).
+            let useRichSpans = (value == c.text)
 
             func styled(from: Int, to: Int) -> String {
                 let clampedFrom = max(0, min(chars.count, from))
@@ -473,9 +473,14 @@ public enum TreeSheetsHTML {
                 return flatFn(g.cells[linearIdx], cellPath + [linearIdx])
             }
 
-            let cols = (left..<min(g.cols, left + w)).filter { x in
+            let startX = max(0, min(g.cols, left))
+            let endX = max(startX, min(g.cols, left + max(0, w)))
+            let startY = max(0, min(g.rows, top))
+            let endY = max(startY, min(g.rows, top + max(0, h)))
+
+            let cols = (startX..<endX).filter { x in
                 guard flatFn != nil else { return true }
-                return (top..<min(g.rows, top + h)).contains { y in
+                return (startY..<endY).contains { y in
                     !isHidden(y * g.cols + x)
                 }
             }
@@ -487,7 +492,7 @@ public enum TreeSheetsHTML {
                 out.append("\(pad)<ul style=\"font-size: \(fontSize)pt;\">\n")
             }
 
-            for y in top..<min(g.rows, top + h) {
+            for y in startY..<endY {
                 if flatFn != nil && cols.allSatisfy({ isHidden(y * g.cols + $0) }) {
                     continue
                 }

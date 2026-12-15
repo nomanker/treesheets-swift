@@ -14,7 +14,6 @@ struct FormatInspectorView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
 
-    @State private var expandedAppearancePicker: InspectorAppearancePickerKind? = nil
     @State private var formulaDraft: String = ""
     @FocusState private var formulaFocused: Bool
 
@@ -255,13 +254,11 @@ struct FormatInspectorView: View {
         }
         .onAppear {
             syncDrafts()
-            consumeRequestedPickerIfNeeded()
         }
         .onChange(of: workbench.revisionToken) { _, _ in
             if !formulaFocused {
                 syncDrafts()
             }
-            consumeRequestedPickerIfNeeded()
         }
         .onChange(of: workbench.activeDocumentID) { _, _ in
             syncDrafts()
@@ -281,9 +278,9 @@ struct FormatInspectorView: View {
     // MARK: - Two-Stage Escape & Formula Commit (`FormatInspector.tsx` lines 41–47, 149–151, 178–191)
 
     private func handleEscapeKey() {
-        if expandedAppearancePicker != nil {
+        if workbench.activeInspectorPicker != nil {
             // Stage 1: Close ONLY the open swatch popover first!
-            expandedAppearancePicker = nil
+            workbench.activeInspectorPicker = nil
             return
         }
         if formulaFocused {
@@ -294,13 +291,6 @@ struct FormatInspectorView: View {
         }
         // Stage 2: Close the Format Inspector and restore keyboard focus to the active MetalCanvasView!
         workbench.closeInspector()
-    }
-
-    private func consumeRequestedPickerIfNeeded() {
-        if let requested = workbench.requestedInspectorPicker {
-            expandedAppearancePicker = requested
-            workbench.requestedInspectorPicker = nil
-        }
     }
 
     private func syncDrafts() {
@@ -420,7 +410,13 @@ struct FormatInspectorView: View {
 
     @ViewBuilder
     private func appearanceContent(doc: SheetDocument?, one: Cell?, hasSelection: Bool) -> some View {
-        let tagColors = (doc != nil && one != nil) ? doc!.doc.tagColors(for: one!.text) : nil
+        let oneDisplay: String = {
+            if let doc, let p = doc.onePath {
+                return doc.cellDisplayText(at: p, variables: workbench.variables(for: doc))
+            }
+            return one?.text ?? ""
+        }()
+        let tagColors = (doc != nil && one != nil) ? doc!.doc.tagColors(for: oneDisplay) : nil
         let fillNative = tagColors?.background ?? one?.background ?? workbench.settings.cellColor
         let textNative = tagColors?.foreground ?? one?.color ?? workbench.settings.textColor
         let borderNative = (doc?.doc.selection != nil ? doc?.grid?.border : nil) ?? workbench.settings.borderColor
@@ -435,14 +431,14 @@ struct FormatInspectorView: View {
                 symbolPickerButton(title: localization.tr("Symbol"), iconName: currentIconName, disabled: !hasSelection)
             }
 
-            if let activeKind = expandedAppearancePicker, hasSelection {
+            if let activeKind = workbench.activeInspectorPicker, hasSelection {
                 if activeKind == .symbol {
                     let cols = Array(repeating: GridItem(.flexible(minimum: 22), spacing: 3), count: 8)
                     ScrollView(.vertical, showsIndicators: true) {
                         LazyVGrid(columns: cols, spacing: 3) {
                             ForEach(icons, id: \.self) { iconName in
                                 Button {
-                                    expandedAppearancePicker = nil
+                                    workbench.activeInspectorPicker = nil
                                     workbench.insertSymbolIcon(named: iconName)
                                     workbench.focusActiveCanvas()
                                 } label: {
@@ -495,7 +491,7 @@ struct FormatInspectorView: View {
                                             workbench.settings.customColor = native
                                             let recursive = NSEvent.modifierFlags.contains(.shift)
                                             workbench.applyColor(native, target: colorTarget, recursive: recursive)
-                                            expandedAppearancePicker = nil
+                                            workbench.activeInspectorPicker = nil
                                             workbench.focusActiveCanvas()
                                         }
                                     ),
@@ -509,7 +505,7 @@ struct FormatInspectorView: View {
                                     Button {
                                         let recursive = NSEvent.modifierFlags.contains(.shift)
                                         workbench.applyColor(nativeCol, target: colorTarget, recursive: recursive)
-                                        expandedAppearancePicker = nil
+                                        workbench.activeInspectorPicker = nil
                                         workbench.focusActiveCanvas()
                                     } label: {
                                         RoundedRectangle(cornerRadius: 3)
@@ -547,9 +543,9 @@ struct FormatInspectorView: View {
         color: UInt32,
         disabled: Bool
     ) -> some View {
-        let isExpanded = (expandedAppearancePicker == kind)
-        return SwatchButtonContainer(isExpanded: isExpanded, disabled: disabled) {
-            expandedAppearancePicker = isExpanded ? nil : kind
+        let isExpanded = (workbench.activeInspectorPicker == kind)
+        return SwatchButtonContainer(title: title, isExpanded: isExpanded, disabled: disabled) {
+            workbench.activeInspectorPicker = isExpanded ? nil : kind
         } content: {
             RoundedRectangle(cornerRadius: 4)
                 .fill(Self.swiftUIColor(from: color))
@@ -569,9 +565,9 @@ struct FormatInspectorView: View {
         iconName: String,
         disabled: Bool
     ) -> some View {
-        let isExpanded = (expandedAppearancePicker == .symbol)
-        return SwatchButtonContainer(isExpanded: isExpanded, disabled: disabled) {
-            expandedAppearancePicker = isExpanded ? nil : .symbol
+        let isExpanded = (workbench.activeInspectorPicker == .symbol)
+        return SwatchButtonContainer(title: title, isExpanded: isExpanded, disabled: disabled) {
+            workbench.activeInspectorPicker = isExpanded ? nil : .symbol
         } content: {
             if let iconImg = AppResources.nuvolaNSImage(named: iconName) {
                 Image(nsImage: iconImg)
@@ -607,6 +603,7 @@ struct FormatInspectorView: View {
 }
 
 private struct SwatchButtonContainer<Content: View>: View {
+    let title: String
     let isExpanded: Bool
     let disabled: Bool
     let action: () -> Void
@@ -639,6 +636,8 @@ private struct SwatchButtonContainer<Content: View>: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.4 : 1.0)
+        .accessibilityLabel(title)
+        .accessibilityValue(isExpanded ? "expanded" : "collapsed")
         .onHover { hovered = $0 }
     }
 }

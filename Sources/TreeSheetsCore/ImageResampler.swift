@@ -148,6 +148,9 @@ public enum TreeSheetsImageResampler {
         guard currentWidth >= 1, currentHeight >= 1, targetWidth >= 1 else {
             throw TreeSheetsError.invalidDimensions("Invalid image dimensions.")
         }
+        if targetWidth == currentWidth {
+            return (width: currentWidth, height: currentHeight)
+        }
         let factor = Double(targetWidth) / Double(currentWidth)
         let nextHeight = max(1, Int((Double(currentHeight) * factor).rounded(.towardZero)))
         return (width: targetWidth, height: nextHeight)
