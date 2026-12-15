@@ -36,27 +36,110 @@ public enum TreeSheetsFormulas {
         "SUM", "MIN", "MAX", "AVG", "AVERAGE", "MEDIAN", "COUNT"
     ]
 
-    /// Formats a number matching `numText()` in `formulas.ts` (`R009`).
+    private struct U128 {
+        var hi: UInt64
+        var lo: UInt64
+
+        static let zero = U128(hi: 0, lo: 0)
+        var isZero: Bool { hi == 0 && lo == 0 }
+
+        static func multiply(_ a: UInt64, _ b: UInt64) -> U128 {
+            let (hi, lo) = a.multipliedFullWidth(by: b)
+            return U128(hi: hi, lo: lo)
+        }
+
+        func adding(_ other: UInt64) -> U128 {
+            let (newLo, overflow) = lo.addingReportingOverflow(other)
+            return U128(hi: hi &+ (overflow ? 1 : 0), lo: newLo)
+        }
+
+        func shiftedLeft(_ shift: Int) -> U128 {
+            if shift <= 0 { return self }
+            if shift >= 128 { return .zero }
+            if shift >= 64 { return U128(hi: lo << (shift - 64), lo: 0) }
+            return U128(hi: (hi << shift) | (lo >> (64 - shift)), lo: lo << shift)
+        }
+
+        func shiftedRight(_ shift: Int) -> U128 {
+            if shift <= 0 { return self }
+            if shift >= 128 { return .zero }
+            if shift >= 64 { return U128(hi: 0, lo: hi >> (shift - 64)) }
+            return U128(hi: hi >> shift, lo: (lo >> shift) | (hi << (64 - shift)))
+        }
+
+        func hasBit(_ bitIndex: Int) -> Bool {
+            if bitIndex < 0 || bitIndex >= 128 { return false }
+            if bitIndex < 64 { return ((lo >> bitIndex) & 1) == 1 }
+            return ((hi >> (bitIndex - 64)) & 1) == 1
+        }
+
+        mutating func divideBy10() -> UInt8 {
+            let (qHi, remHi) = hi.quotientAndRemainder(dividingBy: 10)
+            let (qLo, remLo) = UInt64(10).dividingFullWidth((high: remHi, low: lo))
+            self.hi = qHi
+            self.lo = qLo
+            return UInt8(remLo)
+        }
+    }
+
+    /// Formats a number matching ECMAScript `numText()` in `formulas.ts` (`R009`).
     public static func numText(_ n: Double) -> String {
         if n.isNaN { return "nan" }
         if !n.isFinite { return n > 0 ? "infinity" : "-infinity" }
         if n == 0 { return "0" }
-        if abs(n) >= 1e21 {
+        let x = abs(n)
+        if x >= 1e21 {
             return String(n).lowercased()
         }
-        var formatted = String(format: "%.10f", locale: Locale(identifier: "en_US_POSIX"), n)
-        if formatted.contains(".") {
-            while formatted.hasSuffix("0") {
-                formatted.removeLast()
+        let expBits = x.exponentBitPattern
+        let sigBits = x.significandBitPattern
+        let mantissa: UInt64
+        let binaryExp: Int
+        if expBits == 0 {
+            mantissa = sigBits
+            binaryExp = 1 - 1023 - 52
+        } else {
+            mantissa = (UInt64(1) << 52) | sigBits
+            binaryExp = Int(expBits) - 1023 - 52
+        }
+        let p = U128.multiply(mantissa, 9_765_625) // 5^10
+        let shift = binaryExp + 10
+        let scaled: U128
+        if shift >= 0 {
+            scaled = p.shiftedLeft(shift)
+        } else {
+            let k = -shift
+            var q = p.shiftedRight(k)
+            if p.hasBit(k - 1) {
+                q = q.adding(1)
             }
-            if formatted.hasSuffix(".") {
-                formatted.removeLast()
+            scaled = q
+        }
+        var tmp = scaled
+        var revDigits: [UInt8] = []
+        revDigits.reserveCapacity(32)
+        for _ in 0..<10 {
+            revDigits.append(0x30 + tmp.divideBy10())
+        }
+        revDigits.append(0x2e) // "."
+        if tmp.isZero {
+            revDigits.append(0x30)
+        } else {
+            while !tmp.isZero {
+                revDigits.append(0x30 + tmp.divideBy10())
             }
         }
-        if formatted.isEmpty || formatted == "-0" {
-            return "0"
+        if n < 0 {
+            revDigits.append(0x2d) // "-"
         }
-        return formatted
+        var bytes = Array(revDigits.reversed())
+        while bytes.last == 0x30 {
+            bytes.removeLast()
+        }
+        if bytes.last == 0x2e {
+            bytes.removeLast()
+        }
+        return bytes.isEmpty ? "0" : String(decoding: bytes, as: UTF8.self)
     }
 
     public static func trimJSWhitespace(_ s: String) -> String {
@@ -488,9 +571,10 @@ public enum TreeSheetsFormulas {
             func parseRange() throws -> (Int, Int) {
                 let startStr = readDigits()
                 if !eat("-") {
-                    guard !startStr.isEmpty, let s = Int(startStr) else {
+                    guard !startStr.isEmpty else {
                         throw FormulaFailure()
                     }
+                    let s = Int(startStr) ?? Int.max
                     return (s, s)
                 }
                 let startVal = startStr.isEmpty ? 0 : (Int(startStr) ?? Int.max)
@@ -696,7 +780,7 @@ public enum TreeSheetsFormulas {
                     default: // SUBSTITUTE
                         let target = try asString(args[1])
                         let replacement = try asString(args[2])
-                        return .string(target.isEmpty ? s : s.replacingOccurrences(of: target, with: replacement))
+                        return .string(target.isEmpty ? s : s.replacingOccurrences(of: target, with: replacement, options: .literal))
                     }
                 }
 

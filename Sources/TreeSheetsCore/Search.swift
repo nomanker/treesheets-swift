@@ -15,7 +15,7 @@ public enum TreeSheetsSearch {
     public static func matches(text: String, term: String, caseSensitive: Bool) -> Bool {
         guard !term.isEmpty else { return false }
         if caseSensitive {
-            return text.contains(term)
+            return text.range(of: term, options: .literal) != nil
         }
         let escaped = NSRegularExpression.escapedPattern(for: term)
         guard let regex = try? NSRegularExpression(pattern: escaped, options: [.caseInsensitive]) else {

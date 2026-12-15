@@ -181,6 +181,9 @@ public indirect enum TabLayout: Codable, Hashable, Sendable {
         if targetGroup.tabs.contains(newTabId) && targetGroup.tabs.count == 1 {
             return self
         }
+        let anchorTabId = (targetTabId == newTabId)
+            ? (targetGroup.tabs.first(where: { $0 != newTabId }) ?? targetTabId)
+            : targetTabId
         let base: TabLayout
         if group(containing: newTabId) != nil {
             guard let stripped = closeTab(newTabId) else {
@@ -190,7 +193,7 @@ public indirect enum TabLayout: Codable, Hashable, Sendable {
         } else {
             base = self
         }
-        guard let refreshedTargetGroup = base.group(containing: targetTabId) else {
+        guard let refreshedTargetGroup = base.group(containing: anchorTabId) else {
             return self
         }
         let inserted = TabLayout.singleGroup(newTabId)
@@ -201,7 +204,7 @@ public indirect enum TabLayout: Codable, Hashable, Sendable {
             first: leading ? inserted : existing,
             second: leading ? existing : inserted
         )
-        return base.replacingGroup(containing: targetTabId, with: splitNode) ?? splitNode
+        return base.replacingGroup(containing: anchorTabId, with: splitNode) ?? splitNode
     }
 
     /// Moves `id` relative to `target` (tab reorder or pane split), matching `moveTab` in `tab-layout.ts`.
@@ -227,10 +230,14 @@ public indirect enum TabLayout: Codable, Hashable, Sendable {
             }
         }
 
+        let anchorTabId = (id == target)
+            ? (targetGroup.tabs.first(where: { $0 != id }) ?? target)
+            : target
+
         guard let rest = closeTab(id) else {
             return .singleGroup(id)
         }
-        guard var updatedTargetGroup = rest.group(containing: target) else {
+        guard var updatedTargetGroup = rest.group(containing: anchorTabId) else {
             return self
         }
 
@@ -244,7 +251,7 @@ public indirect enum TabLayout: Codable, Hashable, Sendable {
             }
             updatedTargetGroup.tabs.insert(id, at: min(insertIdx, updatedTargetGroup.tabs.count))
             updatedTargetGroup.selected = id
-            return rest.replacingGroup(containing: target, with: .group(updatedTargetGroup)) ?? rest
+            return rest.replacingGroup(containing: anchorTabId, with: .group(updatedTargetGroup)) ?? rest
         }
 
         let inserted = TabLayout.singleGroup(id)
@@ -257,7 +264,7 @@ public indirect enum TabLayout: Codable, Hashable, Sendable {
             first: leading ? inserted : existing,
             second: leading ? existing : inserted
         )
-        return rest.replacingGroup(containing: target, with: splitNode) ?? splitNode
+        return rest.replacingGroup(containing: anchorTabId, with: splitNode) ?? splitNode
     }
 
     /// Selects `id` within its owning `TabGroup`.

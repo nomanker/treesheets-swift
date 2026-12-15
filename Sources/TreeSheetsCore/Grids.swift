@@ -1046,6 +1046,69 @@ public enum TreeSheetsGrids {
         selection s: GridSelection,
         descending: Bool,
         gridPath: CellPath? = nil,
+        evaluated: [CellPath: String]? = nil,
+        filtered: inout Set<CellPath>?,
+        tracker: inout CellPathTracker
+    ) {
+        guard s.h > 1, g.cols > 0 else { return }
+        let baseGridPath = gridPath ?? s.grid
+        let maxH = min(s.h, g.rows - s.y)
+        guard maxH > 1 else { return }
+
+        let rowLabels: [[String]] = (0..<maxH).map { i in
+            let y = s.y + i
+            return (0..<g.cols).map { x in
+                let idx = y * g.cols + x
+                let raw = evaluated?[baseGridPath + [idx]] ?? g.cells[idx].text
+                return raw.lowercased()
+            }
+        }
+
+        var rowOrder = Array(0..<maxH)
+        rowOrder.sort { a, b in
+            for j in 0..<g.cols {
+                let x = (j + max(0, s.x)) % g.cols
+                let l = rowLabels[a][x]
+                let r = rowLabels[b][x]
+                if l != r {
+                    return descending ? (l > r) : (l < r)
+                }
+            }
+            return false
+        }
+
+        let originalRows: [[Cell]] = (0..<maxH).map { i in
+            let y = s.y + i
+            return Array(g.cells[(y * g.cols)..<((y + 1) * g.cols)])
+        }
+
+        var indexPermutation: [Int: Int] = [:]
+        for (newOffset, oldOffset) in rowOrder.enumerated() {
+            let newY = s.y + newOffset
+            let oldY = s.y + oldOffset
+            for x in 0..<g.cols {
+                g.cells[newY * g.cols + x] = originalRows[oldOffset][x]
+                if oldY != newY {
+                    indexPermutation[oldY * g.cols + x] = newY * g.cols + x
+                }
+            }
+        }
+
+        if !indexPermutation.isEmpty {
+            tracker.didPermuteIndices(in: baseGridPath, oldToNew: indexPermutation)
+            if filtered != nil {
+                var filterTracker = CellPathTracker(trackedSet: filtered)
+                filterTracker.didPermuteIndices(in: baseGridPath, oldToNew: indexPermutation)
+                filtered = filterTracker.trackedSet
+            }
+        }
+    }
+
+    public static func sortGrid(
+        _ g: inout Grid,
+        selection s: GridSelection,
+        descending: Bool,
+        gridPath: CellPath? = nil,
         evaluated: [CellPath: String]? = nil
     ) {
         var noFilter: Set<CellPath>? = nil

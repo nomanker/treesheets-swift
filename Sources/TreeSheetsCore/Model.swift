@@ -409,6 +409,65 @@ public struct PrintSettings: Hashable, Codable, Sendable {
     }
 }
 
+public struct PrintPage: Hashable, Codable, Sendable {
+    public var width: Double
+    public var height: Double
+    public var svg: String
+
+    public init(width: Double, height: Double, svg: String) {
+        self.width = width
+        self.height = height
+        self.svg = svg
+    }
+}
+
+public enum TreeSheetsPrinting {
+    private static func formatNumber(_ value: Double) -> String {
+        if value.rounded(.towardZero) == value, abs(value) < 1e15 {
+            return String(Int64(value))
+        }
+        return String(value)
+    }
+
+    /// Computes page geometry and centered `<svg>` wrapper matching `printPage()` in `printing.ts`.
+    public static func printPage(
+        svg: String,
+        width w: Double,
+        height h: Double,
+        settings: PrintSettings? = nil
+    ) throws -> PrintPage {
+        var width = w
+        var height = h
+        var scale = 1.0
+        if let settings {
+            let paper = settings.paper.sizeInPoints
+            width = settings.landscape ? Double(paper.height) : Double(paper.width)
+            height = settings.landscape ? Double(paper.width) : Double(paper.height)
+            let margin = (settings.marginMM * 72.0) / 25.4
+            if !margin.isFinite || margin < 0 || 2.0 * margin >= min(width, height) {
+                throw TreeSheetsError.invalidDimensions("The margins must leave space on the page.")
+            }
+            scale = settings.scaleWidthPixels != 0
+                ? (width - 2.0 * margin) / settings.scaleWidthPixels
+                : min((width - 2.0 * margin) / w, (height - 2.0 * margin) / h)
+        }
+        let x = (width - scale * w) / 2.0
+        let y = (height - scale * h) / 2.0
+        let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \(formatNumber(width)) \(formatNumber(height))\"><g transform=\"translate(\(formatNumber(x)) \(formatNumber(y))) scale(\(formatNumber(scale)))\">\(svg)</g></svg>"
+        return PrintPage(width: width, height: height, svg: drawing)
+    }
+
+    /// Wraps a `PrintPage` in the self-contained print document HTML matching `printHTML()` in `printing.ts`.
+    public static func printHTML(_ page: PrintPage) throws -> String {
+        guard page.width.isFinite, page.height.isFinite, page.width > 0, page.height > 0 else {
+            throw TreeSheetsError.invalidDimensions("Invalid page dimensions.")
+        }
+        let wStr = formatNumber(page.width)
+        let hStr = formatNumber(page.height)
+        return "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src &apos;none&apos;; img-src data: https: http:; style-src &apos;unsafe-inline&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;\"><style>@page{size:\(wStr)pt \(hStr)pt;margin:0}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:white}body>svg{display:block;width:100%;height:100%}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@media print{html,body{width:\(wStr)pt;height:\(hStr)pt}}</style></head><body>\(page.svg)</body></html>"
+    }
+}
+
 // MARK: - Layout Types (Shared Contract between LayoutEngine, MetalRenderer, VectorPDFRenderer & Canvas)
 
 public struct ViewOptions: Hashable, Codable, Sendable {

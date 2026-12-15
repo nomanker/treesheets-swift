@@ -16,9 +16,18 @@ final class LobsterScriptEngine {
     private var currentPath: CellPath = []
     private var cursorDocumentID: String? = nil
     private var selectedDocumentID: String? = nil
-    private var drawnState: (documentID: String, cell: Cell, path: CellPath)? = nil
+    private var drawnState: (documentID: String, path: CellPath)? = nil
     private var scriptClipboard: (cell: Cell, width: Int, images: [TreeSheetsCore.Picture])? = nil
+    private var queuedUserFileNames: [String] = []
     private var agentResult: String = ""
+
+    func queueUserFileName(_ path: String) {
+        queuedUserFileNames.append(path)
+    }
+
+    func clearQueuedUserFileNames() {
+        queuedUserFileNames.removeAll()
+    }
 
     /// Pre-script rollback snapshot per touched `SheetDocument` (`R002`).
     private struct PreScriptSnapshot {
@@ -310,9 +319,8 @@ final class LobsterScriptEngine {
         }
     }
 
-    private func mutateGrid(_ d: SheetDocument, targetCellSnapshot: Cell, _ action: (SheetDocument) throws -> Void) rethrows {
+    private func mutateGrid(_ d: SheetDocument, _ action: (SheetDocument, inout CellPathTracker) throws -> Void) rethrows {
         let oldSelection = d.doc.selection
-        let oldSelectedGrid = d.grid
         let oldView = d.doc.view
 
         var viewCoords: [(Int, Int)] = []
@@ -322,15 +330,28 @@ final class LobsterScriptEngine {
             viewCoords.append((idx % g.cols, idx / g.cols))
             owner = g.cells[idx]
         }
-        let lastDrawn = (drawnState?.documentID == d.id)
-            ? drawnState!
-            : (documentID: d.id, cell: owner, path: oldView)
+        let lastDrawnPath: CellPath = (drawnState?.documentID == d.id)
+            ? drawnState!.path
+            : oldView
 
-        try mutateDocument(d, action)
+        var tracker = CellPathTracker()
+        tracker["cursor"] = currentPath
+        tracker["selectionGrid"] = oldSelection?.grid
+        tracker["drawn"] = lastDrawnPath
 
-        currentPath = Self.findPath(in: d.doc.root, preferred: currentPath) { $0 == targetCellSnapshot } ?? []
-        if let sel = oldSelection, let selGrid = oldSelectedGrid, d.doc.selection == sel {
-            if let parentPath = Self.findPath(in: d.doc.root, preferred: sel.grid, where: { $0.grid == selGrid }),
+        try mutateDocument(d) { doc in
+            try action(doc, &tracker)
+        }
+
+        if let mappedCursor = tracker["cursor"], d.doc.cell(at: mappedCursor) != nil {
+            currentPath = mappedCursor
+        } else {
+            currentPath = []
+        }
+
+        if let sel = oldSelection, d.doc.selection == sel {
+            if let parentPath = tracker["selectionGrid"],
+               let selGrid = d.doc.cell(at: parentPath)?.grid,
                sel.x + sel.w <= selGrid.cols,
                sel.y + sel.h <= selGrid.rows {
                 var updatedSel = sel
@@ -344,7 +365,11 @@ final class LobsterScriptEngine {
         if oldView != d.doc.view {
             drawnState = nil
         } else if !viewCoords.isEmpty {
-            drawnState = lastDrawn
+            if let mappedDrawn = tracker["drawn"], d.doc.cell(at: mappedDrawn) != nil {
+                drawnState = (documentID: d.id, path: mappedDrawn)
+            } else {
+                drawnState = nil
+            }
             var newView: CellPath = []
             var cur = d.doc.root
             for (vx, vy) in viewCoords {
@@ -357,19 +382,6 @@ final class LobsterScriptEngine {
             }
             d.doc.view = newView
         }
-    }
-
-    private static func findPath(in root: Cell, preferred: CellPath, where predicate: (Cell) -> Bool) -> CellPath? {
-        if let candidate = root.cell(at: preferred), predicate(candidate) {
-            return preferred
-        }
-        var found: CellPath? = nil
-        root.walk { cell, path in
-            if found == nil && predicate(cell) {
-                found = path
-            }
-        }
-        return found
     }
 
     /// Converts a UTF-8 byte offset inside `text` to a Unicode scalar offset (`pointAtByte` in `script-api.ts`).
@@ -468,11 +480,23 @@ final class LobsterScriptEngine {
             return Bundle.main.executablePath ?? CommandLine.arguments.first ?? ""
         case "GetDataPath", "GetDocPath":
             let rel = stringArg(args, 0) ?? ""
-            if let root = AppResources.assetRoots().first {
+            let roots = AppResources.assetRoots()
+            if !rel.isEmpty {
+                for root in roots {
+                    let candidate = root.appendingPathComponent(rel).standardizedFileURL
+                    if FileManager.default.fileExists(atPath: candidate.path) {
+                        return candidate.path
+                    }
+                }
+            }
+            if let root = roots.first {
                 return root.appendingPathComponent(rel).standardizedFileURL.path
             }
             return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(rel).path
         case "GetFileNameFromUser":
+            if !queuedUserFileNames.isEmpty {
+                return queuedUserFileNames.removeFirst()
+            }
             guard !workbench.launchConfig.headless else { return "" }
             let isSave = boolArg(args, 0)
             if isSave {
@@ -539,8 +563,8 @@ final class LobsterScriptEngine {
 
         switch method {
         case "GoToView":
-            if let drawn = drawnState, drawn.documentID == d.id {
-                currentPath = Self.findPath(in: d.doc.root, preferred: drawn.path, where: { $0 == drawn.cell }) ?? d.doc.view
+            if let drawn = drawnState, drawn.documentID == d.id, d.doc.cell(at: drawn.path) != nil {
+                currentPath = drawn.path
             } else {
                 currentPath = d.doc.view
             }
@@ -709,16 +733,20 @@ final class LobsterScriptEngine {
                 let colWidth = (parentGrid != nil && currentCol < parentGrid!.widths.count)
                     ? parentGrid!.widths[currentCol]
                     : workbench.settings.defaultColumnWidth
-                try mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+                let targetGridPath = currentPath
+                let oldCols = g.cols
+                let axis: GridAxis = isColumn ? .column : .row
+                try mutateGrid(d) { doc, tracker in
                     var updated = g
                     try TreeSheetsGrids.insert(
                         in: &updated,
-                        axis: isColumn ? .column : .row,
+                        axis: axis,
                         index: x,
                         count: count,
                         colWidth: colWidth
                     )
-                    doc.doc.root.modifyCell(at: currentPath) { $0.grid = updated }
+                    doc.doc.root.modifyCell(at: targetGridPath) { $0.grid = updated }
+                    tracker.didInsert(in: targetGridPath, axis: axis, index: x, count: count, oldCols: oldCols)
                 }
             }
             return nil
@@ -726,9 +754,9 @@ final class LobsterScriptEngine {
         case "Delete":
             if inCurrentGridRange() && (w * h) > 0 {
                 let targetPath = currentPath
-                try mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+                try mutateGrid(d) { doc, tracker in
                     doc.choose(GridSelection(grid: targetPath, x: x, y: y, w: w, h: h))
-                    _ = try TreeSheetsGrids.removeCells(in: &doc.doc)
+                    _ = try TreeSheetsGrids.removeCells(in: &doc.doc, tracker: &tracker)
                     doc.choose(nil)
                     _ = doc.zoom(-1, fromRoot: true)
                 }
@@ -740,7 +768,7 @@ final class LobsterScriptEngine {
                 return false
             }
             let evalResults = d.evaluatedFormulas(variables: workbench.variables(for: d))
-            mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+            mutateGrid(d) { doc, tracker in
                 var updated = g
                 var nextFilter = doc.filtered
                 TreeSheetsGrids.sortGrid(
@@ -749,7 +777,8 @@ final class LobsterScriptEngine {
                     descending: flag,
                     gridPath: sel.grid,
                     evaluated: evalResults,
-                    filtered: &nextFilter
+                    filtered: &nextFilter,
+                    tracker: &tracker
                 )
                 doc.doc.root.modifyCell(at: sel.grid) { $0.grid = updated }
                 doc.filtered = nextFilter
@@ -951,7 +980,7 @@ final class LobsterScriptEngine {
             var matches: [[Int]] = []
             currentCell.walk(prefix: currentPath) { child, p in
                 let hay = ignoreCase ? displayText(of: child, at: p).lowercased() : displayText(of: child, at: p)
-                if needle.isEmpty || hay.contains(needle) {
+                if needle.isEmpty || hay.range(of: needle, options: .literal) != nil {
                     matches.append(p)
                 }
             }
@@ -1069,10 +1098,10 @@ final class LobsterScriptEngine {
             return nil
 
         case "PasteIntoCurrent":
-            guard let clip = scriptClipboard, let pg = parentGrid else { return false }
+            guard let clip = scriptClipboard, parentGrid != nil else { return false }
             var sourceCopy = clip.cell
-            let slot = d.doc.selectionFor(path: currentPath)
-            try mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+            var slot = d.doc.selectionFor(path: currentPath)
+            try mutateGrid(d) { doc, tracker in
                 func remapImages(_ cell: inout Cell) {
                     if cell.image >= 0 && cell.image < clip.images.count {
                         cell.image = TreeSheetsPictures.pictureIndex(in: &doc.doc, picture: clip.images[cell.image])
@@ -1084,9 +1113,17 @@ final class LobsterScriptEngine {
                     }
                 }
                 remapImages(&sourceCopy)
-                _ = try TreeSheetsGrids.pasteCell(in: &doc.doc, source: sourceCopy, selection: slot, width: clip.width)
+                _ = try TreeSheetsGrids.pasteCell(
+                    in: &doc.doc,
+                    source: sourceCopy,
+                    selection: &slot,
+                    width: clip.width,
+                    tracker: &tracker
+                )
             }
-            currentPath = slot.grid + [slot.y * pg.cols + slot.x]
+            if let updatedParentGrid = d.doc.cell(at: slot.grid)?.grid {
+                currentPath = slot.grid + [slot.y * updatedParentGrid.cols + slot.x]
+            }
             return true
 
         case "GetSubtreeText":
@@ -1096,10 +1133,9 @@ final class LobsterScriptEngine {
         case "Evaluate":
             var value = ""
             let targetPath = currentPath
-            mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+            mutateGrid(d) { doc, _ in
                 let currentVars = workbench.variables(for: doc)
                 let evalResult = TreeSheetsProgram.evaluate(in: &doc.doc, previous: currentVars, rootPath: targetPath)
-                workbench.setVariables(evalResult.vars, for: doc)
                 if let resCell = evalResult.result {
                     value = TreeSheetsExchange.subtreeText(resCell, format: x)
                 }
@@ -1431,9 +1467,17 @@ final class AgentSocketServer {
                 resultValue = "pong"
 
             case "eval":
-                let file = (req["file"] as? String) ?? "agent.lobster"
+                let rawFile = (req["file"] as? String) ?? "agent.lobster"
                 let code = (req["code"] as? String) ?? ""
-                resultValue = try await workbench.lobsterEngine.runScript(file: file, code: code)
+                let resolvedFile: String
+                if code.isEmpty,
+                   !FileManager.default.fileExists(atPath: rawFile),
+                   let bundledURL = AppResources.bundledScriptURL(named: rawFile) {
+                    resolvedFile = bundledURL.path
+                } else {
+                    resolvedFile = rawFile
+                }
+                resultValue = try await workbench.lobsterEngine.runScript(file: resolvedFile, code: code)
 
             case "command":
                 let name = (req["name"] as? String) ?? ""
@@ -1484,6 +1528,35 @@ final class AgentSocketServer {
         switch name {
         case "getState", "inspect":
             break
+
+        case "queueFileDialog", "setScriptFileName":
+            if (args["clear"] as? Bool) == true {
+                workbench.lobsterEngine.clearQueuedUserFileNames()
+            }
+            if let path = args["path"] as? String {
+                workbench.lobsterEngine.queueUserFileName(path)
+            }
+            if let paths = args["paths"] as? [String] {
+                for p in paths {
+                    workbench.lobsterEngine.queueUserFileName(p)
+                }
+            }
+
+        case "runBundledScript":
+            guard let scriptName = (args["name"] as? String), !scriptName.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing bundled script name.")
+            }
+            guard let scriptURL = AppResources.bundledScriptURL(named: scriptName) else {
+                throw TreeSheetsError.scriptError("Bundled script not found: \(scriptName)")
+            }
+            if let dialogPath = args["dialogPath"] as? String {
+                workbench.lobsterEngine.queueUserFileName(dialogPath)
+            }
+            let scriptCode = try String(contentsOf: scriptURL, encoding: .utf8)
+            let scriptRes = try await workbench.lobsterEngine.runScript(file: scriptURL.path, code: scriptCode)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["scriptResult"] = scriptRes
+            return state
 
         case "newDocument":
             let cols = (args["cols"] as? NSNumber)?.intValue ?? 10

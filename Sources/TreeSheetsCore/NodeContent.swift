@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 public enum TreeSheetsNodeContent {
@@ -59,18 +60,20 @@ public enum TreeSheetsNodeContent {
     public static func remapReferences(_ source: String, mapping: (String, String) -> String?) -> String {
         var openFence = ""
         var output = ""
-        var idx = source.startIndex
-        while idx < source.endIndex {
-            if source[idx] == "\r" || source[idx] == "\n" {
-                output.append(source[idx])
-                idx = source.index(after: idx)
+        let scalars = source.unicodeScalars
+        var idx = scalars.startIndex
+        while idx < scalars.endIndex {
+            let sc = scalars[idx]
+            if sc == "\r" || sc == "\n" {
+                output.unicodeScalars.append(sc)
+                idx = scalars.index(after: idx)
                 continue
             }
             var lineEnd = idx
-            while lineEnd < source.endIndex && source[lineEnd] != "\r" && source[lineEnd] != "\n" {
-                lineEnd = source.index(after: lineEnd)
+            while lineEnd < scalars.endIndex && scalars[lineEnd] != "\r" && scalars[lineEnd] != "\n" {
+                lineEnd = scalars.index(after: lineEnd)
             }
-            let line = String(source[idx..<lineEnd])
+            let line = String(scalars[idx..<lineEnd])
             let ref = openFence.isEmpty ? matchReference(line) : nil
             openFence = updateFence(line: line, open: openFence)
             if let ref, let mapped = mapping(ref.id, ref.kind),
@@ -175,12 +178,12 @@ public enum TreeSheetsNodeContent {
         }
         var separator = 0
         func divider(_ n: Int) -> String { "\n<!-- treesheets-ts:body/\(n) -->\n" }
-        while cell.note.contains(divider(separator)) {
+        while cell.note.range(of: divider(separator), options: .literal) != nil {
             separator += 1
         }
         var parts: [String] = []
         if let id = cell.nodeId {
-            let escaped = id.replacingOccurrences(of: "\"", with: "\\\"")
+            let escaped = id.replacingOccurrences(of: "\"", with: "\\\"", options: .literal)
             parts.append("\"id\":\"\(escaped)\"")
         }
         if cell.markdown != nil {
@@ -190,11 +193,26 @@ public enum TreeSheetsNodeContent {
         return prefix + json + " -->\n" + cell.note + (cell.markdown.map { divider(separator) + $0 } ?? "")
     }
 
+    private static func safeNonNegativeInteger(_ value: Any) -> Int? {
+        guard let num = value as? NSNumber,
+              CFGetTypeID(num) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        let d = num.doubleValue
+        guard d.isFinite,
+              d >= 0,
+              d <= 9_007_199_254_740_991, // Number.MAX_SAFE_INTEGER
+              d.rounded(.towardZero) == d else {
+            return nil
+        }
+        return Int(exactly: num.int64Value)
+    }
+
     public static func decodeNote(into cell: inout Cell, rawNote: String) {
         cell.note = rawNote
         guard rawNote.hasPrefix(prefix) else { return }
         let searchStart = rawNote.index(rawNote.startIndex, offsetBy: prefix.count)
-        guard let endRange = rawNote.range(of: " -->\n", range: searchStart..<rawNote.endIndex) else { return }
+        guard let endRange = rawNote.range(of: " -->\n", options: .literal, range: searchStart..<rawNote.endIndex) else { return }
         let jsonSlice = String(rawNote[searchStart..<endRange.lowerBound])
         guard let jsonData = jsonSlice.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] else {
@@ -204,9 +222,9 @@ public enum TreeSheetsNodeContent {
             guard let idStr = idVal as? String, isValidUUID(idStr) else { return }
             let content = String(rawNote[endRange.upperBound...])
             if let bodyVal = obj["body"] {
-                guard let sep = bodyVal as? Int, sep >= 0 else { return }
+                guard let sep = safeNonNegativeInteger(bodyVal) else { return }
                 let div = "\n<!-- treesheets-ts:body/\(sep) -->\n"
-                guard let divRange = content.range(of: div) else { return }
+                guard let divRange = content.range(of: div, options: .literal) else { return }
                 cell.note = String(content[..<divRange.lowerBound])
                 cell.markdown = String(content[divRange.upperBound...])
             } else {
@@ -214,10 +232,10 @@ public enum TreeSheetsNodeContent {
             }
             cell.nodeId = idStr
         } else if let bodyVal = obj["body"] {
-            guard let sep = bodyVal as? Int, sep >= 0 else { return }
+            guard let sep = safeNonNegativeInteger(bodyVal) else { return }
             let content = String(rawNote[endRange.upperBound...])
             let div = "\n<!-- treesheets-ts:body/\(sep) -->\n"
-            guard let divRange = content.range(of: div) else { return }
+            guard let divRange = content.range(of: div, options: .literal) else { return }
             cell.note = String(content[..<divRange.lowerBound])
             cell.markdown = String(content[divRange.upperBound...])
         } else {
