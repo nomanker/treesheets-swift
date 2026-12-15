@@ -28,36 +28,46 @@ struct FindBarView: View {
                         ToolIconView(icon: .find, size: 15)
                             .foregroundStyle(WorkbenchPalette.secondary)
 
-                        TextField(
-                            localization.tr("Find in document"),
-                            text: Binding(
-                                get: { workbench.settings.viewOptions.search },
-                                set: { next in
-                                    workbench.settings.viewOptions.search = next
-                                    workbench.bumpRevision()
-                                }
+                        ZStack(alignment: .leading) {
+                            if !hasQuery {
+                                Text(localization.tr("Find in document"))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(WorkbenchPalette.secondary.opacity(0.68))
+                                    .lineLimit(1)
+                                    .allowsHitTesting(false)
+                            }
+
+                            TextField(
+                                "",
+                                text: Binding(
+                                    get: { workbench.settings.viewOptions.search },
+                                    set: { next in
+                                        workbench.settings.viewOptions.search = next
+                                        workbench.bumpRevision()
+                                    }
+                                )
                             )
-                        )
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .foregroundStyle(WorkbenchPalette.text)
-                        .focused($focusedField, equals: .search)
-                        .onKeyPress(keys: [.return]) { press in
-                            let reverse = press.modifiers.contains(.shift) || NSEvent.modifierFlags.contains(.shift)
-                            workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
-                            return .handled
-                        }
-                        .onKeyPress(.escape) {
-                            workbench.closeFindBar()
-                            return .handled
-                        }
-                        .onSubmit {
-                            let reverse = (NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
-                                || NSEvent.modifierFlags.contains(.shift)
-                            workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundStyle(WorkbenchPalette.text)
+                            .focused($focusedField, equals: .search)
+                            .onKeyPress(keys: [.return]) { press in
+                                let reverse = press.modifiers.contains(.shift) || NSEvent.modifierFlags.contains(.shift)
+                                workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
+                                return .handled
+                            }
+                            .onKeyPress(.escape) {
+                                workbench.closeFindBar()
+                                return .handled
+                            }
+                            .onSubmit {
+                                let reverse = (NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
+                                    || NSEvent.modifierFlags.contains(.shift)
+                                workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
+                            }
                         }
 
-                        if hasQuery {
+                        if hasQuery && focusedField == .search {
                             Button {
                                 workbench.runCommand("CLEARSEARCH")
                                 focusedField = .search
@@ -130,32 +140,42 @@ struct FindBarView: View {
                 if isReplacing {
                     HStack(spacing: rowGap) {
                         HStack(spacing: 6) {
-                            TextField(
-                                localization.tr("Replace with"),
-                                text: Binding(
-                                    get: { workbench.replaceText },
-                                    set: { next in
-                                        workbench.replaceText = next
-                                    }
+                            ZStack(alignment: .leading) {
+                                if workbench.replaceText.isEmpty {
+                                    Text(localization.tr("Replace with"))
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(WorkbenchPalette.secondary.opacity(0.68))
+                                        .lineLimit(1)
+                                        .allowsHitTesting(false)
+                                }
+
+                                TextField(
+                                    "",
+                                    text: Binding(
+                                        get: { workbench.replaceText },
+                                        set: { next in
+                                            workbench.replaceText = next
+                                        }
+                                    )
                                 )
-                            )
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13))
-                            .foregroundStyle(WorkbenchPalette.text)
-                            .focused($focusedField, equals: .replace)
-                            .onKeyPress(.return) {
-                                workbench.runCommand("REPLACEONCEJ")
-                                return .handled
-                            }
-                            .onKeyPress(.escape) {
-                                workbench.closeFindBar()
-                                return .handled
-                            }
-                            .onSubmit {
-                                workbench.runCommand("REPLACEONCEJ")
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13))
+                                .foregroundStyle(WorkbenchPalette.text)
+                                .focused($focusedField, equals: .replace)
+                                .onKeyPress(.return) {
+                                    workbench.runCommand("REPLACEONCEJ")
+                                    return .handled
+                                }
+                                .onKeyPress(.escape) {
+                                    workbench.closeFindBar()
+                                    return .handled
+                                }
+                                .onSubmit {
+                                    workbench.runCommand("REPLACEONCEJ")
+                                }
                             }
 
-                            if !workbench.replaceText.isEmpty {
+                            if !workbench.replaceText.isEmpty && focusedField == .replace {
                                 Button {
                                     workbench.runCommand("CLEARREPLACE")
                                     focusedField = .replace

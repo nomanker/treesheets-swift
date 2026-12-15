@@ -18,54 +18,72 @@ struct MainWindowView: View {
             let windowWidth = max(320, geo.size.width)
             let overlayInspector = (windowWidth <= 720)
 
-            VStack(spacing: 0) {
-                if workbench.settings.showToolbar {
-                    ToolbarView(
-                        workbench: workbench,
-                        localization: localization,
-                        windowWidth: windowWidth
-                    )
-                }
+            ZStack {
+                VStack(spacing: 0) {
+                    if workbench.settings.showToolbar {
+                        ToolbarView(
+                            workbench: workbench,
+                            localization: localization,
+                            windowWidth: windowWidth
+                        )
+                    }
 
-                if workbench.findMode != nil {
-                    FindBarView(
-                        workbench: workbench,
-                        localization: localization,
-                        windowWidth: windowWidth
-                    )
-                }
+                    if workbench.findMode != nil {
+                        FindBarView(
+                            workbench: workbench,
+                            localization: localization,
+                            windowWidth: windowWidth
+                        )
+                    }
 
-                // Workspace (`style.css` lines 87, 155–157)
-                ZStack(alignment: .trailing) {
-                    HStack(spacing: 0) {
-                        SplitNotebookView(workbench: workbench, localization: localization)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // Workspace (`style.css` lines 87, 155–157)
+                    ZStack(alignment: .trailing) {
+                        HStack(spacing: 0) {
+                            SplitNotebookView(workbench: workbench, localization: localization)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        if workbench.inspectorOpen && !overlayInspector {
+                            if workbench.inspectorOpen && !overlayInspector {
+                                FormatInspectorView(workbench: workbench, localization: localization)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if workbench.inspectorOpen && overlayInspector {
                             FormatInspectorView(workbench: workbench, localization: localization)
+                                .frame(maxWidth: min(253, windowWidth * 0.85))
+                                .shadow(color: Color.black.opacity(0.14), radius: 11, x: -2, y: 4)
+                                .zIndex(5)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if workbench.inspectorOpen && overlayInspector {
-                        FormatInspectorView(workbench: workbench, localization: localization)
-                            .frame(maxWidth: min(253, windowWidth * 0.85))
-                            .shadow(color: Color.black.opacity(0.22), radius: 11, x: -2, y: 4)
-                            .zIndex(5)
+                    if workbench.settings.showStatusBar {
+                        StatusBarView(
+                            workbench: workbench,
+                            localization: localization,
+                            windowWidth: windowWidth
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(WorkbenchPalette.chrome)
 
-                if workbench.settings.showStatusBar {
-                    StatusBarView(
-                        workbench: workbench,
-                        localization: localization,
-                        windowWidth: windowWidth
-                    )
+                // In-window `<dialog class="print-preview">` modal + `#0005` backdrop (`style.css` lines 534–582)
+                if workbench.showPrintPreview {
+                    ZStack {
+                        Color.black.opacity(0.333)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+
+                        PrintPreviewSheetView(
+                            workbench: workbench,
+                            localization: localization,
+                            windowSize: geo.size
+                        )
+                    }
+                    .zIndex(20)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(WorkbenchPalette.chrome)
         }
         .frame(minWidth: 380, minHeight: 360)
         .sheet(
@@ -78,17 +96,6 @@ struct MainWindowView: View {
                 workbench: workbench,
                 localization: localization,
                 dialog: dialog
-            )
-        }
-        .sheet(
-            isPresented: $workbench.showPrintPreview,
-            onDismiss: {
-                workbench.focusActiveCanvas()
-            }
-        ) {
-            PrintPreviewSheetView(
-                workbench: workbench,
-                localization: localization
             )
         }
     }
