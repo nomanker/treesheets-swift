@@ -66,6 +66,15 @@ Supervisor cadence: **Every 30 minutes** (`*/30 * * * *`), merging verified bran
   - `Return`/`Enter` -> `ENTERCELL` (commits & advances down onto thin line when editing), `⌘+Return` -> `PROGRESSCELL`, `⌥+Return` -> `ENTERCELL_JUMPTOSTART`, `F2` -> `ENTERCELL_JUMPTOEND`, `F9` -> `WRAP`, `F10`/`⌘F10` -> `FOLD`.
   - Cross-checked 80+ step `NSEvent` sequence step-by-step against `treesheet` via `tsx` (`120/120` XCTests passing, `0` warnings).
 
+## Wave 10 — Localized Canvas Context Menu, `⌘ + Right-Click` Quick Tag Popup, Double/Triple-Click Word-Snap Drag & AppKit Field Transitions (COMPLETED — `8be7dc8`)
+- [x] **1:1 Canvas Right-Click & `⌘ + Right-Click` Quick Tag Popup Menu (`Canvas.tsx:682-691`, `workbench.ts:836-849`, `tscanvas.h:244`)**:
+  - Disambiguated standard macOS secondary click (`Right-Click` & trackpad `Control + Left-Click`) from Quick Tag Popup (`⌘ + Right-Click`, `⌘ + Control + Left-Click`, physical `⌃ + Right-Click`).
+  - Wired `AppMenuController.buildCanvasContextMenu(tagPopup:)` with 100% localized `Edit` / Quick Tag items across `zh_CN`, `zh_TW`, and all 20 bundled `.mo` locales, live `.on`/`.mixed`/`.off` checkmarks, dynamic submenus, and multi-selection preservation.
+- [x] **Mouse & Inline Editing Micro-Interactions (`selection.h:91-101`, `Canvas.tsx:610-618`)**:
+  - Double-click word selection + drag-after-double-click whole-word boundary snapping, triple-click full-cell selection, in-place caret update preserving uncommitted `editing.changed` (`R001`), and empty-margin click clearing selection while preserving `MetalCanvasView` `firstResponder`.
+- [x] **AppKit `WorkbenchTextField` Keyboard & IME Transitions (`FindBarView`, `FormatInspectorView`)**:
+  - Protected active Chinese/Japanese IME composition (`!hasMarkedText()`), clean `Shift+Enter` (`SEARCHPREV`), `Tab`/`Shift+Tab` field cycling, `#formula` draft revert on `Escape`/`Tab` vs commit (`=expr` -> `type = 6`) on `Enter` (`123/123` XCTests passing, `0` warnings).
+
 ## Wave 5 — Visual Side-by-Side Pixel Audit, Dark Mode Polish & 120Hz Large-Sheet Benchmarks (COMPLETED — `1e070c9`)
 - [x] Exact upstream `v2.24.14` root canvas layout dimensions (`tutorial.cts` `729×1921`, `tutorial-zh.cts` `877×1617`, `todo_calendar.cts` `650×703`) and natural-size Vector PDF dimensions (`< 0.25pt` delta vs upstream `wxPdfDC`), Retina 1pt hairline border snapping, luminance-aware CJK/Emoji glyph gamma, and 0-extra-pass GPU shader Dark/Inverted mode preserving natural photos & Color Emojis.
 - [x] Profiled and optimized 58,221-cell 6-level nested sheet: **33.4ms** Release layout (**10.1× faster**) and **3.99–4.93ms** 2560×1600 Retina interactive frame time (120Hz ProMotion), plus 2,640+ CJK multi-page `GlyphAtlas` stress test.
