@@ -131,26 +131,70 @@ public enum TreeSheetsExchange {
         }.joined(separator: "\n")
     }
 
-    // MARK: - Indented Text Outline Import & Export (R008)
+    // MARK: - Indented Text Outline Import & Export (R008, upstream/src/system.h:861-896)
 
-    public static func indented(data: Data) throws -> Grid {
-        try indented(decodeTextData(data))
+    /// Exact C++ `System::CountCol` (`upstream/src/system.h:861-865`):
+    /// counts leading ASCII space (`' '`) and tab (`'\t'`) indentation characters.
+    public static func countLeadingIndent(_ line: String) -> Int {
+        var col = 0
+        for scalar in line.unicodeScalars {
+            if scalar == " " || scalar == "\t" {
+                col += 1
+            } else {
+                break
+            }
+        }
+        return col
     }
 
-    public static func indented(_ source: String) throws -> Grid {
+    public static func indented(
+        data: Data,
+        maxDepth: Int = TreeSheetsConstants.maxDepth,
+        clampDepth: Bool = false
+    ) throws -> Grid {
+        try indented(decodeTextData(data), maxDepth: maxDepth, clampDepth: clampDepth)
+    }
+
+    /// Parses an indented text outline into a nested grid, matching C++ `System::FillRows`
+    /// (`upstream/src/system.h:875-896`). When `clampDepth` is `true`, lines indented deeper
+    /// than `maxDepth` become sibling rows at the deepest allowed level; when `false`, exceeding
+    /// `maxDepth` throws `TreeSheetsError.invalidDimensions`.
+    public static func indented(
+        _ source: String,
+        maxDepth: Int = TreeSheetsConstants.maxDepth,
+        clampDepth: Bool = false
+    ) throws -> Grid {
+        let limitDepth = max(1, maxDepth)
         let normalized = source
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.components(separatedBy: "\n")
+        let rawLines = normalized.components(separatedBy: "\n")
 
-        // Build outline as an explicit tree before materializing value-type `Cell`s.
+        // Collect non-empty lines with exact C++ `CountCol` (`' '` and `'\t'`) + `FilterControls`.
+        var parsedLines: [(col: Int, text: String)] = []
+        parsedLines.reserveCapacity(rawLines.count)
+        for line in rawLines {
+            let scalars = Array(line.unicodeScalars)
+            var col = 0
+            while col < scalars.count && (scalars[col] == " " || scalars[col] == "\t") {
+                col += 1
+            }
+            if col >= scalars.count { continue }
+            let remainder = TreeSheetsTextNavigation.string(from: scalars[col..<scalars.count])
+            parsedLines.append((col: col, text: TreeSheetsRichText.filterControls(remainder)))
+        }
+
+        guard let firstLine = parsedLines.first else {
+            return try Grid(cols: 1, rows: 1)
+        }
+
+        // Build outline as an explicit tree iteratively (safe against deep nesting stack overflow)
+        // mirroring `System::FillRows` (`upstream/src/system.h:875-896`).
         final class OutlineNode {
-            let indent: Int
             var cell: Cell
             var children: [OutlineNode] = []
 
-            init(indent: Int, cell: Cell) {
-                self.indent = indent
+            init(cell: Cell) {
                 self.cell = cell
             }
 
@@ -165,36 +209,40 @@ public enum TreeSheetsExchange {
             }
         }
 
-        let rootNode = OutlineNode(indent: -1, cell: Cell())
-        var stack: [OutlineNode] = [rootNode]
+        struct FillFrame {
+            let owner: OutlineNode
+            let column: Int
+            let depth: Int // depth of `owner`; children of `owner` have `depth + 1`
+        }
 
-        for line in lines {
-            let trimmed = TreeSheetsFormulas.trimJSWhitespace(line)
-            if trimmed.isEmpty { continue }
+        let rootNode = OutlineNode(cell: Cell())
+        var frames: [FillFrame] = [FillFrame(owner: rootNode, column: firstLine.col, depth: 0)]
 
-            var leadingIndent = 0
-            for scalar in line.unicodeScalars {
-                if scalar == "\t" {
-                    leadingIndent += 4
-                } else if TreeSheetsTextNavigation.isJSWhitespace(scalar) {
-                    leadingIndent += 1
+        for entry in parsedLines {
+            while frames.count > 1 && entry.col < frames[frames.count - 1].column {
+                frames.removeLast()
+            }
+            let top = frames[frames.count - 1]
+            if entry.col > top.column, let lastChild = top.owner.children.last {
+                let childDepth = top.depth + 1
+                if childDepth < limitDepth {
+                    frames.append(FillFrame(owner: lastChild, column: entry.col, depth: childDepth))
+                    var nestedCell = Cell(inheritingStyleFrom: lastChild.cell)
+                    nestedCell.text = entry.text
+                    lastChild.children.append(OutlineNode(cell: nestedCell))
+                } else if clampDepth {
+                    // `upstream/src/system.h:881-883`: lines beyond `g_max_depth` become sibling rows at that level.
+                    var siblingCell = Cell(inheritingStyleFrom: top.owner.cell)
+                    siblingCell.text = entry.text
+                    top.owner.children.append(OutlineNode(cell: siblingCell))
                 } else {
-                    break
+                    throw TreeSheetsError.invalidDimensions("Grid nesting is too deep.")
                 }
+            } else {
+                var siblingCell = Cell(inheritingStyleFrom: top.owner.cell)
+                siblingCell.text = entry.text
+                top.owner.children.append(OutlineNode(cell: siblingCell))
             }
-
-            while stack.count > 1 && stack[stack.count - 1].indent >= leadingIndent {
-                stack.removeLast()
-            }
-            if stack.count >= TreeSheetsConstants.maxDepth {
-                throw TreeSheetsError.invalidDimensions("Grid nesting is too deep.")
-            }
-            let parent = stack[stack.count - 1]
-            var childCell = Cell(inheritingStyleFrom: parent.cell)
-            childCell.text = cleanTreeSheetsText(trimmed)
-            let childNode = OutlineNode(indent: leadingIndent, cell: childCell)
-            parent.children.append(childNode)
-            stack.append(childNode)
         }
 
         let materializedRoot = try rootNode.materialize()

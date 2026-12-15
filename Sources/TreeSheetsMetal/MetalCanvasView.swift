@@ -2853,7 +2853,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         defaultJPEG: Bool = false
     ) -> TreeSheetsCore.Picture? {
         guard imageData.count >= 4 else { return nil }
-        let scale = (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
+        let scale = TreeSheetsPictures.imageScale(rawScale)
         let b0 = imageData[imageData.startIndex]
         let b1 = imageData[imageData.startIndex + 1]
         if b0 == 0x89 && b1 == 0x50 {

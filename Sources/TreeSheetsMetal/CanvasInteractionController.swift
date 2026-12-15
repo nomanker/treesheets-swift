@@ -1767,7 +1767,10 @@ public final class CanvasInteractionController {
             }
 
             if !cmd && !opt && !shift && hitCheckbox(in: box, at: docPoint) {
-                document.choose(cellSel)
+                // `upstream/src/document.h:1536-1541`: keep editing the cell if it is the one being edited.
+                if document.editing == nil || document.doc.selection != cellSel {
+                    document.choose(cellSel)
+                }
                 lastObservedSelection = document.doc.selection
                 lastReconciledSelection = document.doc.selection
                 var opts = makeEditCommandOptions(recursive: false)

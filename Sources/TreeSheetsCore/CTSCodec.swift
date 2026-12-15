@@ -503,7 +503,7 @@ public enum TreeSheetsCTS {
             remappedImageIds[i] = newIndex
             orderedImages.append((i, newIndex))
             out.u8(image.format.asciiByte)
-            try out.extended(image.scale)
+            try out.extended(TreeSheetsPictures.imageScale(image.scale))
             out.i64(Int64(image.bytes.count))
             out.raw(image.bytes)
         }

@@ -850,7 +850,20 @@ public enum TreeSheetsGrids {
         try pasteBlock(in: &doc, source: source, mode: mode, tracker: &tracker)
     }
 
-    /// Pastes plain/TSV/indented text into `d` (`R006`, `R040`).
+    /// Exact C++ `System::IsTSV` (`upstream/src/system.h:868-873`):
+    /// tab-separated text (unlike tab-indented outlines) contains a `'\t'` *after* a line's leading
+    /// `' '` / `'\t'` indentation (`System::CountCol`).
+    public static func isTSV(_ lines: [String]) -> Bool {
+        for line in lines {
+            let col = TreeSheetsExchange.countLeadingIndent(line)
+            if line.unicodeScalars.dropFirst(col).contains("\t") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Pastes plain/TSV/indented text into `d` (`R006`, `R040`, `upstream/src/document.h:4233-4236, 4284-4305`).
     public static func pasteText(in d: SheetDocument, input: String, forceTable: Bool = false) throws {
         let normalized = input
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -858,19 +871,20 @@ public enum TreeSheetsGrids {
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
         guard !lines.isEmpty else { return }
 
-        let hasTabAfterTrimStart = lines.contains { line in
-            let trimmedStart = line.drop(while: { $0.unicodeScalars.allSatisfy(TreeSheetsTextNavigation.isJSWhitespace) })
-            return trimmedStart.contains("\t")
-        }
-        let allStartWithTab = lines.allSatisfy { $0.hasPrefix("\t") }
-        let tabular = forceTable || ((d.editing == nil || lines.count > 1) && (hasTabAfterTrimStart || allStartWithTab))
+        // Multi-line tab-indented outlines (e.g. `"\tChild 1\n\t\tGrandchild 1"`) have NO tab after leading
+        // indentation and must be parsed as indented outlines (`System::IsTSV`), never flat TSV tables.
+        // Single-line leading-tab TSV (e.g. `"\tTotal"` when not inline-editing) preserves R006 empty first column.
+        let singleLineLeadingTab = lines.count == 1 && lines[0].hasPrefix("\t")
+        let tabular = forceTable || ((d.editing == nil || lines.count > 1) && (isTSV(lines) || singleLineLeadingTab))
 
         if lines.count == 1 && !tabular {
-            let text = cleanTreeSheetsText(lines[0])
+            let text = TreeSheetsRichText.filterControls(lines[0])
             if let editState = d.editing, let one = d.one {
                 let utf16 = Array(one.text.utf16)
-                let cStart = max(0, min(utf16.count, editState.caret.start))
-                let cEnd = max(cStart, min(utf16.count, editState.caret.end))
+                let rawLo = min(editState.caret.start, editState.caret.end)
+                let rawHi = max(editState.caret.start, editState.caret.end)
+                let cStart = max(0, min(utf16.count, rawLo))
+                let cEnd = max(cStart, min(utf16.count, rawHi))
                 let prefix = String(utf16CodeUnits: Array(utf16[0..<cStart]), count: cStart)
                 let suffix = String(utf16CodeUnits: Array(utf16[cEnd..<utf16.count]), count: utf16.count - cEnd)
                 d.edit(prefix + text + suffix)
@@ -878,6 +892,7 @@ public enum TreeSheetsGrids {
                 if var updatedEdit = d.editing {
                     updatedEdit.caret.start = nextPos
                     updatedEdit.caret.end = nextPos
+                    updatedEdit.caret.backward = false
                     d.editing = updatedEdit
                 }
                 return
@@ -920,7 +935,7 @@ public enum TreeSheetsGrids {
 
         let sourceGrid = tabular
             ? try TreeSheetsExchange.delimited(input, separator: "\t")
-            : try TreeSheetsExchange.indented(lines.joined(separator: "\n"))
+            : try TreeSheetsExchange.indented(lines.joined(separator: "\n"), clampDepth: true)
 
         try d.change {
             guard var s = d.doc.selection else {

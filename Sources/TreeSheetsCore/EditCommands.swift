@@ -70,6 +70,8 @@ public enum TreeSheetsEditCommands {
             || id == "LASTBORDCOLOR"
             || id == "TAGADD"
             || id == "TAGREMOVE"
+            || id == "TOGGLECHECK"
+            || id == "CHECKCLICK"
             || id.hasPrefix("tag:")
     }
 
@@ -168,6 +170,9 @@ public enum TreeSheetsEditCommands {
         }
 
         guard var s = d.doc.selection, let g = d.grid else {
+            if id == "TOGGLECHECK" || id == "CHECKCLICK" || id == "TAGADD" || id == "TAGREMOVE" || id.hasPrefix("tag:") {
+                throw TreeSheetsError.missingSelection
+            }
             return false
         }
         let c = d.one
@@ -179,18 +184,8 @@ public enum TreeSheetsEditCommands {
         // Quick Tag application (`tag:<name>`, `workbench.ts:839` & `upstream/src/document.h:4853-4868`)
         if id.hasPrefix("tag:") {
             let tagText = String(id.dropFirst(4))
-            d.finish()
-            let targets = d.multiSelectedCellPaths(recursive: false)
-            guard !targets.isEmpty else {
-                throw TreeSheetsError.missingSelection
-            }
-            d.change {
-                for entry in targets {
-                    d.doc.root.modifyCell(at: entry.path) { cell in
-                        TreeSheetsRichText.updateText(&cell, next: tagText)
-                    }
-                }
-            }
+            try d.applyTag(tagText)
+            options.message("")
             return true
         }
 
@@ -639,25 +634,58 @@ public enum TreeSheetsEditCommands {
             }
 
         case "TOGGLECHECK", "CHECKCLICK":
-            let group = d.doc.selectedCells(recursive: false)
+            // Exact C++ `Document::ToggleCheck(bool click)` (`upstream/src/document.h:4819-4851`):
+            // - Supports single, multi-cell rectangular, and scattered `extraSelections`.
+            // - Returns `NoSel()` (`missingSelection`) on missing/thin selections.
+            // - Keeps inline text editing active (`d.editing != nil`), shifting caret offsets by `shift`
+            //   (`+2`, `-2`, `-1`, or `0`), clamped to `>= 0`, while preserving rich-text `runs`/`links`.
+            let targetPaths = d.multiSelectedCellPaths(recursive: false)
+            guard !targetPaths.isEmpty else {
+                throw TreeSheetsError.missingSelection
+            }
             let isBox: (Cell) -> Bool = { cell in
                 cell.text.hasPrefix("☐") || cell.text.hasPrefix("☑")
             }
-            let all = !group.isEmpty && group.allSatisfy(isBox)
-            let checked = !group.isEmpty && group.allSatisfy { $0.text.hasPrefix("☑") }
-            try d.apply { k in
-                if !all {
-                    if !isBox(k) {
-                        TreeSheetsRichText.replaceText(&k, start: 0, length: 0, inserted: "☐ ")
-                    }
-                } else if checked && id != "CHECKCLICK" {
-                    let scalars = Array(k.text.unicodeScalars)
-                    let removeLen = (scalars.count > 1 && scalars[1] == " ") ? 2 : 1
-                    TreeSheetsRichText.replaceText(&k, start: 0, length: removeLen, inserted: "")
-                } else {
-                    TreeSheetsRichText.replaceText(&k, start: 0, length: 1, inserted: checked ? "☐" : "☑")
-                }
+            let allBoxes = targetPaths.allSatisfy { entry in
+                d.doc.cell(at: entry.path).map(isBox) ?? false
             }
+            let allTicked = targetPaths.allSatisfy { entry in
+                d.doc.cell(at: entry.path)?.text.hasPrefix("☑") == true
+            }
+            let click = (id == "CHECKCLICK")
+            let wasEditing = (d.editing != nil)
+            let editingPath = wasEditing ? d.onePath : nil
+            d.change({
+                for entry in targetPaths {
+                    var shift = 0
+                    var newUTF16Len = 0
+                    d.doc.root.modifyCell(at: entry.path) { k in
+                        if !allBoxes {
+                            if isBox(k) {
+                                newUTF16Len = k.text.utf16.count
+                                return
+                            }
+                            TreeSheetsRichText.replaceText(&k, start: 0, length: 0, inserted: "☐ ")
+                            shift = 2
+                        } else if allTicked && !click {
+                            let scalars = Array(k.text.unicodeScalars)
+                            let removeLen = (scalars.count > 1 && scalars[1] == " ") ? 2 : 1
+                            TreeSheetsRichText.replaceText(&k, start: 0, length: removeLen, inserted: "")
+                            shift = -removeLen
+                        } else {
+                            TreeSheetsRichText.replaceText(&k, start: 0, length: 1, inserted: allTicked ? "☐" : "☑")
+                            shift = 0
+                        }
+                        newUTF16Len = k.text.utf16.count
+                    }
+                    if wasEditing, entry.path == editingPath, var currentEdit = d.editing {
+                        currentEdit.caret.start = min(newUTF16Len, max(0, currentEdit.caret.start + shift))
+                        currentEdit.caret.end = min(newUTF16Len, max(0, currentEdit.caret.end + shift))
+                        d.editing = currentEdit
+                    }
+                }
+            }, finishEditing: !wasEditing)
+            options.message("")
 
         case "SPLITCELL":
             // `upstream/src/document.h:3985-4021`: only works in cell text edit mode.
@@ -960,7 +988,7 @@ public enum TreeSheetsEditCommands {
             // `upstream/src/document.h:3774-3787`: ignore empty cells and avoid recording no-op undo snapshots.
             let targetPaths = d.multiSelectedCellPaths(recursive: false)
             guard !targetPaths.isEmpty else {
-                throw TreeSheetsError.invalidDimensions("No cells selected.")
+                throw TreeSheetsError.missingSelection
             }
             var nextTags = d.doc.tags
             var mutated = false
@@ -991,6 +1019,7 @@ public enum TreeSheetsEditCommands {
                     d.doc.tags = nextTags
                 }
             }
+            options.message("")
 
         case "IMAGER":
             try d.apply { $0.image = -1 }

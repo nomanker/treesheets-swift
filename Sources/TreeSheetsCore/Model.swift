@@ -8,6 +8,9 @@ public enum TreeSheetsConstants {
     public static let ctsVersion: UInt8 = 31
     public static let maxCells: Int = 4 * 1024 * 1024
     public static let maxDepth: Int = 500
+    /// Original C++ image scale bounds (`upstream/src/main.cpp:22-23`, `system.h:900`).
+    public static let minImageScale: Double = 1.0 / 16.0
+    public static let maxImageScale: Double = 100.0
     public static let defaultRootBackground: UInt32 = 0xccdce2
     public static let defaultCellBackground: UInt32 = 0xffffff
     public static let defaultGridBorder: UInt32 = 0xa0a0a0
@@ -296,26 +299,68 @@ public enum PictureFormat: Character, Hashable, Codable, Sendable {
 }
 
 public struct PictureLevels: Hashable, Codable, Sendable {
-    public var base: Double
+    public var base: Double {
+        didSet {
+            let clamped = TreeSheetsPictures.imageScale(base)
+            if base != clamped || !base.isFinite {
+                base = clamped
+            }
+        }
+    }
     public var scales: [Int: Double]
 
     public init(base: Double, scales: [Int: Double] = [:]) {
-        self.base = base
+        self.base = TreeSheetsPictures.imageScale(base)
         self.scales = scales
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case base
+        case scales
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawBase = try container.decode(Double.self, forKey: .base)
+        self.base = TreeSheetsPictures.imageScale(rawBase)
+        self.scales = try container.decode([Int: Double].self, forKey: .scales)
     }
 }
 
 public struct Picture: Hashable, Codable, Sendable {
     public var format: PictureFormat
-    public var scale: Double
+    public var scale: Double {
+        didSet {
+            let clamped = TreeSheetsPictures.imageScale(scale)
+            if scale != clamped || !scale.isFinite {
+                scale = clamped
+            }
+        }
+    }
     public var bytes: Data
     public var levels: PictureLevels?
 
     public init(format: PictureFormat, scale: Double = 1.0, bytes: Data, levels: PictureLevels? = nil) {
         self.format = format
-        self.scale = scale
+        self.scale = TreeSheetsPictures.imageScale(scale)
         self.bytes = bytes
         self.levels = levels
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case format
+        case scale
+        case bytes
+        case levels
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.format = try container.decode(PictureFormat.self, forKey: .format)
+        let rawScale = try container.decode(Double.self, forKey: .scale)
+        self.scale = TreeSheetsPictures.imageScale(rawScale)
+        self.bytes = try container.decode(Data.self, forKey: .bytes)
+        self.levels = try container.decodeIfPresent(PictureLevels.self, forKey: .levels)
     }
 }
 

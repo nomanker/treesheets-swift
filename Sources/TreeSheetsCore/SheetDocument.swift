@@ -413,9 +413,13 @@ public final class SheetDocument {
     /// Executes `fn` as an atomic undoable transaction (`R002`).
     /// If `fn` throws, all partial changes to `doc`, `filtered`, `editing`, and `revision` are rolled back
     /// while preserving prior undo/redo history.
-    public func change(_ fn: () throws -> Void, extendUndo: Bool = false) rethrows {
+    /// Pass `finishEditing: false` for operations like `ToggleCheck` (`upstream/src/document.h:4819-4851`)
+    /// that mutate the cell in place while keeping inline text editing active.
+    public func change(_ fn: () throws -> Void, extendUndo: Bool = false, finishEditing: Bool = true) rethrows {
         let savedCaret = editing
-        finish()
+        if finishEditing {
+            finish()
+        }
         let before = makeSnapshot(caret: savedCaret)
         let beforeFilter = filtered
         let beforeFilterRaw = filteredRaw
@@ -1038,6 +1042,31 @@ public final class SheetDocument {
             return verticalAlignmentMenuState(for: UInt8(vIndex)) == .on
         }
         return false
+    }
+
+    /// Applies a tag text to all selected cells (including scattered `extraSelections`),
+    /// matching C++ `Document::TagSet` (`upstream/src/document.h:4853-4870`):
+    /// - Returns `NoSel()` (`missingSelection`) when no non-thin cells are selected.
+    /// - Records one atomic undo step, exits inline editing, replaces text via `SetText` semantics
+    ///   (control filtering + clearing stale `runs`/`links`), updates `edited`, and syncs formula `type`.
+    public func applyTag(_ tagText: String) throws {
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard !targets.isEmpty else {
+            throw TreeSheetsError.missingSelection
+        }
+        let cleaned = TreeSheetsRichText.filterControls(tagText)
+        let now = Self.nowMillis()
+        change {
+            for entry in targets {
+                doc.root.modifyCell(at: entry.path) { cell in
+                    cell.text = cleaned
+                    cell.runs = []
+                    cell.links = []
+                    cell.type = Self.editedType(for: cell)
+                    cell.edited = now
+                }
+            }
+        }
     }
 
     public func setColor(target: ColorTarget, color: UInt32, recursive: Bool = false) {

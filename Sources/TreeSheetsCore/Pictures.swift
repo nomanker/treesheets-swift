@@ -17,16 +17,19 @@ public enum TreeSheetsPictures {
     }
 
     public static func pictureIndex(in sheet: inout Sheet, picture: Picture) -> Int {
-        let candidateName = pictureName(picture)
+        // `upstream/src/system.h:898-912` (`AddImageToList`): always clamp display scale before deduplicating/storing.
+        var normalized = picture
+        normalized.scale = imageScale(picture.scale)
+        let candidateName = pictureName(normalized)
         if let idx = sheet.images.firstIndex(where: { existing in
-            existing.format == picture.format
-                && existing.scale == picture.scale
-                && existing.levels == picture.levels
-                && (existing.bytes == picture.bytes || pictureName(existing) == candidateName)
+            existing.format == normalized.format
+                && imageScale(existing.scale) == normalized.scale
+                && existing.levels == normalized.levels
+                && (existing.bytes == normalized.bytes || pictureName(existing) == candidateName)
         }) {
             return idx
         }
-        sheet.images.append(picture)
+        sheet.images.append(normalized)
         return sheet.images.count - 1
     }
 
@@ -77,7 +80,7 @@ public enum TreeSheetsPictures {
 
     public static func imageScale(_ value: Double) -> Double {
         guard value.isFinite else { return 1.0 }
-        return min(100.0, max(1.0 / 16.0, value))
+        return min(TreeSheetsConstants.maxImageScale, max(TreeSheetsConstants.minImageScale, value))
     }
 
     public static func scaledPicture(_ pic: Picture, percent: Double) -> Picture {
@@ -101,10 +104,10 @@ public enum TreeSheetsPictures {
     /// Computes effective image display scale divisor at `pathDepth` relative to `viewDepth` (`displayedSize = pixels / scale`).
     public static func pictureViewScale(_ pic: Picture, pathDepth: Int, viewDepth: Int) -> Double {
         let level = max(0, pathDepth - viewDepth)
-        if let chosen = pic.levels?.scales[level] {
-            return chosen
+        if let chosen = pic.levels?.scales[level], chosen.isFinite, chosen > 0 {
+            return max(TreeSheetsConstants.minImageScale, chosen)
         }
-        let base = pic.levels?.base ?? pic.scale
+        let base = imageScale(pic.levels?.base ?? pic.scale)
         if pathDepth <= 1 && viewDepth == 0 {
             return base
         }

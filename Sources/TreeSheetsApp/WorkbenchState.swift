@@ -3019,7 +3019,7 @@ final class WorkbenchState: ObservableObject {
             sheet = try TreeSheetsExchange.fromXML(data: data, includeAttributes: cmd == "IMPXMLA")
         } else if cmd == "IMPTXTI" || (cmd.isEmpty && fileExtension == "txt") {
             var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
-            s.root.grid = try TreeSheetsExchange.indented(data: data)
+            s.root.grid = try TreeSheetsExchange.indented(data: data, clampDepth: true)
             sheet = s
         } else {
             let sep: Character
@@ -3515,7 +3515,7 @@ final class WorkbenchState: ObservableObject {
         scale rawScale: Double = 1.0,
         applyDefaultImageFormat: Bool = false
     ) throws -> TreeSheetsCore.Picture {
-        let scale = (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
+        let scale = TreeSheetsPictures.imageScale(rawScale)
         let bytes = [UInt8](imageBytes)
         let isPNG = bytes.count >= 8 && bytes.prefix(8).elementsEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
         let isJPEG = bytes.count >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff
@@ -3994,18 +3994,8 @@ final class WorkbenchState: ObservableObject {
     }
 
     func applyTagToSelection(_ tagText: String, in doc: SheetDocument) throws {
-        doc.finish()
-        let targets = doc.multiSelectedCellPaths(recursive: false)
-        guard !targets.isEmpty else {
-            throw TreeSheetsError.missingSelection
-        }
-        doc.change {
-            for entry in targets {
-                doc.doc.root.modifyCell(at: entry.path) { cell in
-                    TreeSheetsRichText.updateText(&cell, next: tagText)
-                }
-            }
-        }
+        try doc.applyTag(tagText)
+        statusMessage = ""
     }
 
     private func resolveTemplateURL(_ pathOrName: String) -> URL? {
@@ -4576,6 +4566,9 @@ final class WorkbenchState: ObservableObject {
             saveSession()
             return
         case "TAGSET":
+            guard !doc.multiSelectedCellPaths(recursive: false).isEmpty else {
+                throw TreeSheetsError.missingSelection
+            }
             let tagNames = doc.doc.tags.map(\.name)
             guard !tagNames.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("No tags.")
