@@ -19,8 +19,27 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let visualSuiteDir = WindowSnapshotRenderer.parseOutputDirectory() {
+            NSApp.setActivationPolicy(.accessory)
+            do {
+                try WindowSnapshotRenderer.renderVisualSuite(to: visualSuiteDir)
+                Darwin.exit(0)
+            } catch {
+                let msg = "error: --render-visual-suite failed: \(error.localizedDescription)\n"
+                FileHandle.standardError.write(Data(msg.utf8))
+                Darwin.exit(1)
+            }
+        }
+
         let config = LaunchConfiguration.parse()
+        let hadSavedPreferences = FileManager.default.isReadableFile(
+            atPath: config.userDataDirectory.appendingPathComponent("preferences.json").path
+        )
         let wb = WorkbenchState(launchConfig: config)
+        if !hadSavedPreferences {
+            // Match `treesheet/src/ui/workbench.ts` line 66 (`bottomTabs: true`) on fresh profiles while honoring persisted user preferences.
+            wb.settings.bottomTabs = true
+        }
         self.workbench = wb
 
         if config.headless {

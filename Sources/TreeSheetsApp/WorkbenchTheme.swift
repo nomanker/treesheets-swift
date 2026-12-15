@@ -47,13 +47,19 @@ enum WorkbenchPalette {
     /// `--tint` (`#e0edfa` light / `#263f5b` dark)
     static var tint: Color { Color(nsColor: tintNS) }
 
+    /// `#8889` / `#8887` swatch & palette chip border (`style.css` lines 133, 141)
+    static let swatchBorder = Color(.sRGB, red: Double(0x88) / 255.0, green: Double(0x88) / 255.0, blue: Double(0x88) / 255.0, opacity: 0.55)
+    static let pickerCellBorder = Color(.sRGB, red: Double(0x88) / 255.0, green: Double(0x88) / 255.0, blue: Double(0x88) / 255.0, opacity: 0.47)
+
     /// `#247ac3` split-drop preview border & tab insertion indicator (`style.css` lines 311–354)
     static let dropBorder = Color(.sRGB, red: Double(0x24) / 255.0, green: Double(0x7a) / 255.0, blue: Double(0xc3) / 255.0, opacity: 1.0)
     static let dropFill = Color(.sRGB, red: Double(0x24) / 255.0, green: Double(0x7a) / 255.0, blue: Double(0xc3) / 255.0, opacity: 0.11)
     static let primaryActionBlue = Color(.sRGB, red: Double(0x21) / 255.0, green: Double(0x66) / 255.0, blue: Double(0xa9) / 255.0, opacity: 1.0)
+    static let dialogPrimaryBlue = Color(.sRGB, red: Double(0x1a) / 255.0, green: Double(0x70) / 255.0, blue: Double(0xdd) / 255.0, opacity: 1.0)
+    static let dialogPrimaryBorder = Color(.sRGB, red: Double(0x0d) / 255.0, green: Double(0x60) / 255.0, blue: Double(0xc4) / 255.0, opacity: 1.0)
 }
 
-// MARK: - 1:1 Vector Tool Icons (`Toolbar.tsx` & `FormatInspector.tsx`)
+// MARK: - 1:1 Vector Tool Icons (`Toolbar.tsx` 24×24 Outlines & `images/material/toolbar/*.svg` 16×16 Masks)
 
 enum WorkbenchIconKind: Hashable {
     case outline
@@ -94,336 +100,404 @@ struct ToolIconView: View {
 
     var body: some View {
         Canvas { ctx, canvasSize in
-            let scale = min(canvasSize.width, canvasSize.height) / 24.0
-            let strokeStyle = StrokeStyle(lineWidth: 1.65 * scale, lineCap: .round, lineJoin: .round)
+            let span = min(canvasSize.width, canvasSize.height)
+            let scale24 = span / 24.0
+            let scale16 = span / 16.0
+            let stroke24 = StrokeStyle(lineWidth: 1.65 * scale24, lineCap: .round, lineJoin: .round)
             let shading = GraphicsContext.Shading.foreground
 
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: x * scale, y: y * scale)
+            func pt24(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: x * scale24, y: y * scale24)
             }
 
-            func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
-                CGRect(x: x * scale, y: y * scale, width: w * scale, height: h * scale)
+            func rect24(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+                CGRect(x: x * scale24, y: y * scale24, width: w * scale24, height: h * scale24)
+            }
+
+            func pt16(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: x * scale16, y: y * scale16)
+            }
+
+            func rect16(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+                CGRect(x: x * scale16, y: y * scale16, width: w * scale16, height: h * scale16)
             }
 
             switch icon {
+            // MARK: 24×24 `Toolbar.tsx` Outline SVG Icons (`strokeWidth="1.65"`)
             case .outline:
                 var p = Path()
-                p.addRoundedRect(in: rect(3, 3, 18, 18), cornerSize: CGSize(width: 3.5 * scale, height: 3.5 * scale))
-                p.move(to: pt(10, 3))
-                p.addLine(to: pt(10, 21))
-                p.move(to: pt(10, 11))
-                p.addLine(to: pt(21, 11))
-                p.move(to: pt(15, 11))
-                p.addLine(to: pt(15, 21))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRoundedRect(in: rect24(3, 3, 18, 18), cornerSize: CGSize(width: 3.5 * scale24, height: 3.5 * scale24))
+                p.move(to: pt24(10, 3))
+                p.addLine(to: pt24(10, 21))
+                p.move(to: pt24(10, 11))
+                p.addLine(to: pt24(21, 11))
+                p.move(to: pt24(15, 11))
+                p.addLine(to: pt24(15, 21))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .folder:
+                // Exact `Toolbar.tsx` line 8:
+                // M3 7V5.5A1.5 1.5 0 0 1 4.5 4H9l2 2h8.5A1.5 1.5 0 0 1 21 7.5V9
+                // M3 8.5h17.4a1 1 0 0 1 1 1.2l-2 9a1.6 1.6 0 0 1-1.5 1.3H5a1.6 1.6 0 0 1-1.6-1.5L2.4 9.6A1 1 0 0 1 3.4 8.5Z
                 var p = Path()
-                p.move(to: pt(3, 7))
-                p.addLine(to: pt(3, 5.5))
-                p.addQuadCurve(to: pt(4.5, 4), control: pt(3, 4))
-                p.addLine(to: pt(9, 4))
-                p.addLine(to: pt(11, 6))
-                p.addLine(to: pt(19.5, 6))
-                p.addQuadCurve(to: pt(21, 7.5), control: pt(21, 6))
-                p.addLine(to: pt(21, 9))
-                p.addRoundedRect(in: rect(2.8, 8.8, 18.0, 10.7), cornerSize: CGSize(width: 1.6 * scale, height: 1.6 * scale))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt24(3, 7))
+                p.addLine(to: pt24(3, 5.5))
+                p.addArc(center: pt24(4.5, 5.5), radius: 1.5 * scale24, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+                p.addLine(to: pt24(9, 4))
+                p.addLine(to: pt24(11, 6))
+                p.addLine(to: pt24(19.5, 6))
+                p.addArc(center: pt24(19.5, 7.5), radius: 1.5 * scale24, startAngle: .degrees(270), endAngle: .degrees(360), clockwise: false)
+                p.addLine(to: pt24(21, 9))
+
+                p.move(to: pt24(3.4, 8.5))
+                p.addLine(to: pt24(20.4, 8.5))
+                p.addQuadCurve(to: pt24(21.4, 9.7), control: pt24(21.45, 8.5))
+                p.addLine(to: pt24(19.4, 18.7))
+                p.addQuadCurve(to: pt24(17.9, 20.0), control: pt24(19.1, 20.0))
+                p.addLine(to: pt24(5.0, 20.0))
+                p.addQuadCurve(to: pt24(3.4, 18.5), control: pt24(3.6, 20.0))
+                p.addLine(to: pt24(2.4, 9.6))
+                p.addQuadCurve(to: pt24(3.4, 8.5), control: pt24(2.35, 8.5))
+                p.closeSubpath()
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .save:
                 var p = Path()
-                p.move(to: pt(12, 3))
-                p.addLine(to: pt(12, 14))
-                p.move(to: pt(8, 10))
-                p.addLine(to: pt(12, 14))
-                p.addLine(to: pt(16, 10))
-                p.move(to: pt(4, 15))
-                p.addLine(to: pt(4, 18.5))
-                p.addQuadCurve(to: pt(5.5, 20), control: pt(4, 20))
-                p.addLine(to: pt(18.5, 20))
-                p.addQuadCurve(to: pt(20, 18.5), control: pt(20, 20))
-                p.addLine(to: pt(20, 15))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt24(12, 3))
+                p.addLine(to: pt24(12, 14))
+                p.move(to: pt24(8, 10))
+                p.addLine(to: pt24(12, 14))
+                p.addLine(to: pt24(16, 10))
+                p.move(to: pt24(4, 15))
+                p.addLine(to: pt24(4, 18.5))
+                p.addArc(center: pt24(5.5, 18.5), radius: 1.5 * scale24, startAngle: .degrees(180), endAngle: .degrees(90), clockwise: true)
+                p.addLine(to: pt24(18.5, 20))
+                p.addArc(center: pt24(18.5, 18.5), radius: 1.5 * scale24, startAngle: .degrees(90), endAngle: .degrees(0), clockwise: true)
+                p.addLine(to: pt24(20, 15))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .undo:
                 var p = Path()
-                p.move(to: pt(8, 5))
-                p.addLine(to: pt(3, 10))
-                p.addLine(to: pt(8, 15))
-                p.move(to: pt(3.5, 10))
-                p.addLine(to: pt(15, 10))
-                p.addArc(center: pt(15, 15.5), radius: 5.5 * scale, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt24(8, 5))
+                p.addLine(to: pt24(3, 10))
+                p.addLine(to: pt24(8, 15))
+                p.move(to: pt24(3.5, 10))
+                p.addLine(to: pt24(15, 10))
+                p.addArc(center: pt24(15, 15.5), radius: 5.5 * scale24, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .redo:
                 var p = Path()
-                p.move(to: pt(16, 5))
-                p.addLine(to: pt(21, 10))
-                p.addLine(to: pt(16, 15))
-                p.move(to: pt(20.5, 10))
-                p.addLine(to: pt(9, 10))
-                p.addArc(center: pt(9, 15.5), radius: 5.5 * scale, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: true)
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt24(16, 5))
+                p.addLine(to: pt24(21, 10))
+                p.addLine(to: pt24(16, 15))
+                p.move(to: pt24(20.5, 10))
+                p.addLine(to: pt24(9, 10))
+                p.addArc(center: pt24(9, 15.5), radius: 5.5 * scale24, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: true)
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .zoomout:
                 var p = Path()
-                p.addEllipse(in: rect(3.5, 3.5, 14, 14))
-                p.move(to: pt(16, 16))
-                p.addLine(to: pt(21, 21))
-                p.move(to: pt(7.5, 10.5))
-                p.addLine(to: pt(13.5, 10.5))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addEllipse(in: rect24(3.5, 3.5, 14, 14))
+                p.move(to: pt24(16, 16))
+                p.addLine(to: pt24(21, 21))
+                p.move(to: pt24(7.5, 10.5))
+                p.addLine(to: pt24(13.5, 10.5))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .zoomin:
                 var p = Path()
-                p.addEllipse(in: rect(3.5, 3.5, 14, 14))
-                p.move(to: pt(16, 16))
-                p.addLine(to: pt(21, 21))
-                p.move(to: pt(7.5, 10.5))
-                p.addLine(to: pt(13.5, 10.5))
-                p.move(to: pt(10.5, 7.5))
-                p.addLine(to: pt(10.5, 13.5))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addEllipse(in: rect24(3.5, 3.5, 14, 14))
+                p.move(to: pt24(16, 16))
+                p.addLine(to: pt24(21, 21))
+                p.move(to: pt24(7.5, 10.5))
+                p.addLine(to: pt24(13.5, 10.5))
+                p.move(to: pt24(10.5, 7.5))
+                p.addLine(to: pt24(10.5, 13.5))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .grid:
                 var p = Path()
-                p.addRoundedRect(in: rect(3, 4, 18, 16), cornerSize: CGSize(width: 2.5 * scale, height: 2.5 * scale))
-                p.move(to: pt(3, 10))
-                p.addLine(to: pt(21, 10))
-                p.move(to: pt(10, 10))
-                p.addLine(to: pt(10, 20))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRoundedRect(in: rect24(3, 4, 18, 16), cornerSize: CGSize(width: 2.5 * scale24, height: 2.5 * scale24))
+                p.move(to: pt24(3, 10))
+                p.addLine(to: pt24(21, 10))
+                p.move(to: pt24(10, 10))
+                p.addLine(to: pt24(10, 20))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .photo:
                 var p = Path()
-                p.addRoundedRect(in: rect(3, 4, 18, 16), cornerSize: CGSize(width: 2.5 * scale, height: 2.5 * scale))
-                p.addEllipse(in: rect(6.8, 7.8, 2.4, 2.4))
-                p.move(to: pt(4, 18))
-                p.addLine(to: pt(9, 13))
-                p.addLine(to: pt(12, 16))
-                p.addLine(to: pt(16, 10))
-                p.addLine(to: pt(21, 16))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRoundedRect(in: rect24(3, 4, 18, 16), cornerSize: CGSize(width: 2.5 * scale24, height: 2.5 * scale24))
+                p.addEllipse(in: rect24(6.8, 7.8, 2.4, 2.4))
+                p.move(to: pt24(4, 18))
+                p.addLine(to: pt24(9, 13))
+                p.addLine(to: pt24(12, 16))
+                p.addLine(to: pt24(16, 10))
+                p.addLine(to: pt24(21, 16))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .find:
                 var p = Path()
-                p.addEllipse(in: rect(3.4, 3.4, 14.2, 14.2))
-                p.move(to: pt(16, 16))
-                p.addLine(to: pt(21, 21))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addEllipse(in: rect24(3.4, 3.4, 14.2, 14.2))
+                p.move(to: pt24(16, 16))
+                p.addLine(to: pt24(21, 21))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .format:
                 var p = Path()
-                p.addRoundedRect(in: rect(3, 4, 18, 16), cornerSize: CGSize(width: 3 * scale, height: 3 * scale))
-                p.move(to: pt(14, 4))
-                p.addLine(to: pt(14, 20))
-                p.move(to: pt(16.5, 9))
-                p.addLine(to: pt(18.5, 9))
-                p.move(to: pt(16.5, 12))
-                p.addLine(to: pt(18.5, 12))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRoundedRect(in: rect24(3, 4, 18, 16), cornerSize: CGSize(width: 3 * scale24, height: 3 * scale24))
+                p.move(to: pt24(14, 4))
+                p.addLine(to: pt24(14, 20))
+                p.move(to: pt24(16.5, 9))
+                p.addLine(to: pt24(18.5, 9))
+                p.move(to: pt24(16.5, 12))
+                p.addLine(to: pt24(18.5, 12))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .more:
                 for cx in [5.0, 12.0, 19.0] {
-                    let dot = Path(ellipseIn: rect(cx - 1.6, 10.4, 3.2, 3.2))
+                    let dot = Path(ellipseIn: rect24(cx - 1.6, 10.4, 3.2, 3.2))
                     ctx.fill(dot, with: shading)
                 }
 
             case .next:
                 var p = Path()
-                p.move(to: pt(9, 5))
-                p.addLine(to: pt(16, 12))
-                p.addLine(to: pt(9, 19))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt24(9, 5))
+                p.addLine(to: pt24(16, 12))
+                p.addLine(to: pt24(9, 19))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .prev:
                 var p = Path()
-                p.move(to: pt(15, 5))
-                p.addLine(to: pt(8, 12))
-                p.addLine(to: pt(15, 19))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt24(15, 5))
+                p.addLine(to: pt24(8, 12))
+                p.addLine(to: pt24(15, 19))
+                ctx.stroke(p, with: shading, style: stroke24)
 
             case .close:
                 var p = Path()
-                p.move(to: pt(6, 6))
-                p.addLine(to: pt(18, 18))
-                p.move(to: pt(18, 6))
-                p.addLine(to: pt(6, 18))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt24(6, 6))
+                p.addLine(to: pt24(18, 18))
+                p.move(to: pt24(18, 6))
+                p.addLine(to: pt24(6, 18))
+                ctx.stroke(p, with: shading, style: stroke24)
 
+            // MARK: 16×16 `images/material/toolbar/*.svg` Exact Vector Icons
             case .bold:
+                // M3.5 2H8.5A2.5 2.5 0 0 1 8.5 7A3.5 3.5 0 0 1 9 14H3.5Z
+                // M5.5 3.7V5.5H8.3A0.9 0.9 0 0 0 8.3 3.7Z
+                // M5.5 8.7V12.3H8.7A1.8 1.8 0 0 0 8.7 8.7Z
                 var p = Path()
-                p.move(to: pt(7, 5))
-                p.addLine(to: pt(13.5, 5))
-                p.addArc(center: pt(13.5, 8.5), radius: 3.5 * scale, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
-                p.addLine(to: pt(7, 12))
-                p.move(to: pt(7, 12))
-                p.addLine(to: pt(14.5, 12))
-                p.addArc(center: pt(14.5, 15.5), radius: 3.5 * scale, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
-                p.addLine(to: pt(7, 19))
-                p.addLine(to: pt(7, 5))
-                ctx.stroke(p, with: shading, style: StrokeStyle(lineWidth: 2.1 * scale, lineCap: .round, lineJoin: .round))
+                p.move(to: pt16(3.5, 2))
+                p.addLine(to: pt16(8.5, 2))
+                p.addArc(center: pt16(8.5, 4.5), radius: 2.5 * scale16, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                p.addArc(center: pt16(8.75, 10.5), radius: 3.5089 * scale16, startAngle: .degrees(-94.08), endAngle: .degrees(85.92), clockwise: false)
+                p.addLine(to: pt16(3.5, 14))
+                p.closeSubpath()
+
+                p.move(to: pt16(5.5, 3.7))
+                p.addLine(to: pt16(8.3, 3.7))
+                p.addArc(center: pt16(8.3, 4.6), radius: 0.9 * scale16, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                p.addLine(to: pt16(5.5, 5.5))
+                p.closeSubpath()
+
+                p.move(to: pt16(5.5, 8.7))
+                p.addLine(to: pt16(8.7, 8.7))
+                p.addArc(center: pt16(8.7, 10.5), radius: 1.8 * scale16, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                p.addLine(to: pt16(5.5, 12.3))
+                p.closeSubpath()
+                ctx.fill(p, with: shading, style: FillStyle(eoFill: true))
 
             case .italic:
+                // M7 2H12.5V3.4H10.8L8.6 12.6H10.4V14H5V12.6H6.8L9 3.4H7Z
                 var p = Path()
-                p.move(to: pt(10, 5))
-                p.addLine(to: pt(18, 5))
-                p.move(to: pt(6, 19))
-                p.addLine(to: pt(14, 19))
-                p.move(to: pt(14, 5))
-                p.addLine(to: pt(10, 19))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt16(7, 2))
+                p.addLine(to: pt16(12.5, 2))
+                p.addLine(to: pt16(12.5, 3.4))
+                p.addLine(to: pt16(10.8, 3.4))
+                p.addLine(to: pt16(8.6, 12.6))
+                p.addLine(to: pt16(10.4, 12.6))
+                p.addLine(to: pt16(10.4, 14))
+                p.addLine(to: pt16(5, 14))
+                p.addLine(to: pt16(5, 12.6))
+                p.addLine(to: pt16(6.8, 12.6))
+                p.addLine(to: pt16(9, 3.4))
+                p.addLine(to: pt16(7, 3.4))
+                p.closeSubpath()
+                ctx.fill(p, with: shading)
 
             case .underline:
+                // M4 2H5.8V7.5A2.2 2.2 0 0 0 10.2 7.5V2H12V7.5A4 4 0 0 1 4 7.5Z M3 12.8H13V14.3H3Z
                 var p = Path()
-                p.move(to: pt(6.5, 4.5))
-                p.addLine(to: pt(6.5, 11))
-                p.addArc(center: pt(12, 11), radius: 5.5 * scale, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
-                p.addLine(to: pt(17.5, 4.5))
-                p.move(to: pt(5, 20))
-                p.addLine(to: pt(19, 20))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt16(4, 2))
+                p.addLine(to: pt16(5.8, 2))
+                p.addLine(to: pt16(5.8, 7.5))
+                p.addArc(center: pt16(8.0, 7.5), radius: 2.2 * scale16, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
+                p.addLine(to: pt16(10.2, 2))
+                p.addLine(to: pt16(12, 2))
+                p.addLine(to: pt16(12, 7.5))
+                p.addArc(center: pt16(8.0, 7.5), radius: 4.0 * scale16, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
+                p.closeSubpath()
+                p.addRect(rect16(3, 12.8, 10, 1.5))
+                ctx.fill(p, with: shading)
 
             case .strikethrough:
-                var p = Path()
-                p.move(to: pt(4, 12))
-                p.addLine(to: pt(20, 12))
-                p.move(to: pt(16, 6.5))
-                p.addQuadCurve(to: pt(8, 8), control: pt(12, 4))
-                p.addQuadCurve(to: pt(12, 12), control: pt(8, 11))
-                p.move(to: pt(12, 12))
-                p.addQuadCurve(to: pt(16, 16.5), control: pt(16, 13))
-                p.addQuadCurve(to: pt(8, 17.5), control: pt(12, 20))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                // M10.8 4.3C10.3 3.3 9.3 2.7 8 2.7C6.4 2.7 5.2 3.6 5.2 4.9C5.2 6.3 6.5 7 8 7.4C9.6 7.9 10.9 8.6 10.9 10.3C10.9 11.9 9.6 13.2 8 13.2C6.5 13.2 5.4 12.5 4.9 11.4
+                var sCurve = Path()
+                sCurve.move(to: pt16(10.8, 4.3))
+                sCurve.addCurve(to: pt16(8.0, 2.7), control1: pt16(10.3, 3.3), control2: pt16(9.3, 2.7))
+                sCurve.addCurve(to: pt16(5.2, 4.9), control1: pt16(6.4, 2.7), control2: pt16(5.2, 3.6))
+                sCurve.addCurve(to: pt16(8.0, 7.4), control1: pt16(5.2, 6.3), control2: pt16(6.5, 7.0))
+                sCurve.addCurve(to: pt16(10.9, 10.3), control1: pt16(9.6, 7.9), control2: pt16(10.9, 8.6))
+                sCurve.addCurve(to: pt16(8.0, 13.2), control1: pt16(10.9, 11.9), control2: pt16(9.6, 13.2))
+                sCurve.addCurve(to: pt16(4.9, 11.4), control1: pt16(6.5, 13.2), control2: pt16(5.4, 12.5))
+                ctx.stroke(sCurve, with: shading, style: StrokeStyle(lineWidth: 1.7 * scale16, lineCap: .butt, lineJoin: .round))
+                ctx.fill(Path(rect16(2, 7.2, 12, 1.5)), with: shading)
 
             case .typewriter:
+                // M3 2H13V5.5H11.5V3.5H8.8V12.5H10.5V14H5.5V12.5H7.2V3.5H4.5V5.5H3Z
                 var p = Path()
-                p.move(to: pt(8.5, 7))
-                p.addLine(to: pt(4, 12))
-                p.addLine(to: pt(8.5, 17))
-                p.move(to: pt(15.5, 7))
-                p.addLine(to: pt(20, 12))
-                p.addLine(to: pt(15.5, 17))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt16(3, 2))
+                p.addLine(to: pt16(13, 2))
+                p.addLine(to: pt16(13, 5.5))
+                p.addLine(to: pt16(11.5, 5.5))
+                p.addLine(to: pt16(11.5, 3.5))
+                p.addLine(to: pt16(8.8, 3.5))
+                p.addLine(to: pt16(8.8, 12.5))
+                p.addLine(to: pt16(10.5, 12.5))
+                p.addLine(to: pt16(10.5, 14))
+                p.addLine(to: pt16(5.5, 14))
+                p.addLine(to: pt16(5.5, 12.5))
+                p.addLine(to: pt16(7.2, 12.5))
+                p.addLine(to: pt16(7.2, 3.5))
+                p.addLine(to: pt16(4.5, 3.5))
+                p.addLine(to: pt16(4.5, 5.5))
+                p.addLine(to: pt16(3, 5.5))
+                p.closeSubpath()
+                ctx.fill(p, with: shading)
 
             case .link:
+                // M6.4 9.6L9.6 6.4 M7.2 4.6L8.5 3.3A2.97 2.97 0 0 1 12.7 7.5L11.4 8.8 M8.8 11.4L7.5 12.7A2.97 2.97 0 0 1 3.3 8.5L4.6 7.2
                 var p = Path()
-                p.move(to: pt(10, 14))
-                p.addLine(to: pt(14, 10))
-                p.move(to: pt(8.5, 11))
-                p.addLine(to: pt(6.2, 13.3))
-                p.addArc(center: pt(8.7, 15.8), radius: 3.5 * scale, startAngle: .degrees(225), endAngle: .degrees(45), clockwise: true)
-                p.addLine(to: pt(13.5, 16))
-                p.move(to: pt(15.5, 13))
-                p.addLine(to: pt(17.8, 10.7))
-                p.addArc(center: pt(15.3, 8.2), radius: 3.5 * scale, startAngle: .degrees(45), endAngle: .degrees(225), clockwise: true)
-                p.addLine(to: pt(10.5, 8))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt16(6.4, 9.6))
+                p.addLine(to: pt16(9.6, 6.4))
+
+                let rLink: CGFloat = 2.969848 * scale16
+                p.move(to: pt16(7.2, 4.6))
+                p.addLine(to: pt16(8.5, 3.3))
+                p.addArc(center: pt16(10.6, 5.4), radius: rLink, startAngle: .degrees(-135), endAngle: .degrees(45), clockwise: false)
+                p.addLine(to: pt16(11.4, 8.8))
+
+                p.move(to: pt16(8.8, 11.4))
+                p.addLine(to: pt16(7.5, 12.7))
+                p.addArc(center: pt16(5.4, 10.6), radius: rLink, startAngle: .degrees(45), endAngle: .degrees(225), clockwise: false)
+                p.addLine(to: pt16(4.6, 7.2))
+                ctx.stroke(p, with: shading, style: StrokeStyle(lineWidth: 1.6 * scale16, lineCap: .round, lineJoin: .round))
 
             case .note:
+                // M2 2H14V10.5L10.5 14H2Z M3.5 3.5V12.5H9.5V9.5H12.5V3.5Z M5 5.5H11V7H5Z M5 8.5H8V10H5Z
                 var p = Path()
-                p.addRoundedRect(in: rect(4, 4, 16, 16), cornerSize: CGSize(width: 2.5 * scale, height: 2.5 * scale))
-                p.move(to: pt(8, 9))
-                p.addLine(to: pt(16, 9))
-                p.move(to: pt(8, 13))
-                p.addLine(to: pt(16, 13))
-                p.move(to: pt(8, 17))
-                p.addLine(to: pt(13, 17))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt16(2, 2))
+                p.addLine(to: pt16(14, 2))
+                p.addLine(to: pt16(14, 10.5))
+                p.addLine(to: pt16(10.5, 14))
+                p.addLine(to: pt16(2, 14))
+                p.closeSubpath()
+
+                p.move(to: pt16(3.5, 3.5))
+                p.addLine(to: pt16(3.5, 12.5))
+                p.addLine(to: pt16(9.5, 12.5))
+                p.addLine(to: pt16(9.5, 9.5))
+                p.addLine(to: pt16(12.5, 9.5))
+                p.addLine(to: pt16(12.5, 3.5))
+                p.closeSubpath()
+
+                p.addRect(rect16(5, 5.5, 6, 1.5))
+                p.addRect(rect16(5, 8.5, 3, 1.5))
+                ctx.fill(p, with: shading, style: FillStyle(eoFill: true))
 
             case .alignauto:
+                // M2 4L5 1.5V6.5Z M14 4L11 1.5V6.5Z M5 3.25H11V4.75H5Z M2 8.5H14V10H2Z M2 11.5H6.5V13H2Z M9.5 11.5H14V13H9.5Z
                 var p = Path()
-                p.move(to: pt(4, 6))
-                p.addLine(to: pt(20, 6))
-                p.move(to: pt(4, 10))
-                p.addLine(to: pt(14, 10))
-                p.move(to: pt(4, 14))
-                p.addLine(to: pt(18, 14))
-                p.move(to: pt(4, 18))
-                p.addLine(to: pt(12, 18))
-                p.move(to: pt(16.5, 18.5))
-                p.addLine(to: pt(18.5, 13.5))
-                p.addLine(to: pt(20.5, 18.5))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt16(2, 4))
+                p.addLine(to: pt16(5, 1.5))
+                p.addLine(to: pt16(5, 6.5))
+                p.closeSubpath()
+
+                p.move(to: pt16(14, 4))
+                p.addLine(to: pt16(11, 1.5))
+                p.addLine(to: pt16(11, 6.5))
+                p.closeSubpath()
+
+                p.addRect(rect16(5, 3.25, 6, 1.5))
+                p.addRect(rect16(2, 8.5, 12, 1.5))
+                p.addRect(rect16(2, 11.5, 4.5, 1.5))
+                p.addRect(rect16(9.5, 11.5, 4.5, 1.5))
+                ctx.fill(p, with: shading)
 
             case .alignleft:
                 var p = Path()
-                for (y, endX) in [(6.0, 20.0), (10.0, 14.0), (14.0, 20.0), (18.0, 15.0)] {
-                    p.move(to: pt(4, y))
-                    p.addLine(to: pt(endX, y))
-                }
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRect(rect16(2, 2.5, 12, 1.5))
+                p.addRect(rect16(2, 5.5, 8, 1.5))
+                p.addRect(rect16(2, 8.5, 12, 1.5))
+                p.addRect(rect16(2, 11.5, 8, 1.5))
+                ctx.fill(p, with: shading)
 
             case .aligncenter:
                 var p = Path()
-                for (y, x1, x2) in [(6.0, 4.0, 20.0), (10.0, 7.0, 17.0), (14.0, 4.0, 20.0), (18.0, 7.0, 17.0)] {
-                    p.move(to: pt(x1, y))
-                    p.addLine(to: pt(x2, y))
-                }
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRect(rect16(2, 2.5, 12, 1.5))
+                p.addRect(rect16(4, 5.5, 8, 1.5))
+                p.addRect(rect16(2, 8.5, 12, 1.5))
+                p.addRect(rect16(4, 11.5, 8, 1.5))
+                ctx.fill(p, with: shading)
 
             case .alignright:
                 var p = Path()
-                for (y, startX) in [(6.0, 4.0), (10.0, 10.0), (14.0, 4.0), (18.0, 9.0)] {
-                    p.move(to: pt(startX, y))
-                    p.addLine(to: pt(20, y))
-                }
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRect(rect16(2, 2.5, 12, 1.5))
+                p.addRect(rect16(6, 5.5, 8, 1.5))
+                p.addRect(rect16(2, 8.5, 12, 1.5))
+                p.addRect(rect16(6, 11.5, 8, 1.5))
+                ctx.fill(p, with: shading)
 
             case .valignauto:
+                // M4 1.5L6.5 4.5H1.5Z M4 14.5L1.5 11.5H6.5Z M3.25 4.5H4.75V11.5H3.25Z M8.5 5.5H14V7H8.5Z M8.5 9H14V10.5H8.5Z
                 var p = Path()
-                p.move(to: pt(4, 5))
-                p.addLine(to: pt(20, 5))
-                p.move(to: pt(4, 19))
-                p.addLine(to: pt(20, 19))
-                p.move(to: pt(12, 8))
-                p.addLine(to: pt(12, 16))
-                p.move(to: pt(9.5, 10.5))
-                p.addLine(to: pt(12, 8))
-                p.addLine(to: pt(14.5, 10.5))
-                p.move(to: pt(9.5, 13.5))
-                p.addLine(to: pt(12, 16))
-                p.addLine(to: pt(14.5, 13.5))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.move(to: pt16(4, 1.5))
+                p.addLine(to: pt16(6.5, 4.5))
+                p.addLine(to: pt16(1.5, 4.5))
+                p.closeSubpath()
+
+                p.move(to: pt16(4, 14.5))
+                p.addLine(to: pt16(1.5, 11.5))
+                p.addLine(to: pt16(6.5, 11.5))
+                p.closeSubpath()
+
+                p.addRect(rect16(3.25, 4.5, 1.5, 7))
+                p.addRect(rect16(8.5, 5.5, 5.5, 1.5))
+                p.addRect(rect16(8.5, 9, 5.5, 1.5))
+                ctx.fill(p, with: shading)
 
             case .aligntop:
                 var p = Path()
-                p.move(to: pt(4, 5))
-                p.addLine(to: pt(20, 5))
-                p.move(to: pt(12, 9))
-                p.addLine(to: pt(12, 19))
-                p.move(to: pt(8.5, 12.5))
-                p.addLine(to: pt(12, 9))
-                p.addLine(to: pt(15.5, 12.5))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRect(rect16(1, 1, 14, 1))
+                p.addRect(rect16(3, 4, 10, 1.5))
+                p.addRect(rect16(3, 7, 7, 1.5))
+                ctx.fill(p, with: shading)
 
             case .alignmiddle:
                 var p = Path()
-                p.move(to: pt(4, 12))
-                p.addLine(to: pt(20, 12))
-                p.move(to: pt(12, 4))
-                p.addLine(to: pt(12, 9.5))
-                p.move(to: pt(9.5, 7))
-                p.addLine(to: pt(12, 9.5))
-                p.addLine(to: pt(14.5, 7))
-                p.move(to: pt(12, 20))
-                p.addLine(to: pt(12, 14.5))
-                p.move(to: pt(9.5, 17))
-                p.addLine(to: pt(12, 14.5))
-                p.addLine(to: pt(14.5, 17))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRect(rect16(1, 1, 14, 1))
+                p.addRect(rect16(3, 5.75, 10, 1.5))
+                p.addRect(rect16(3, 8.75, 7, 1.5))
+                p.addRect(rect16(1, 14, 14, 1))
+                ctx.fill(p, with: shading)
 
             case .alignbottom:
                 var p = Path()
-                p.move(to: pt(4, 19))
-                p.addLine(to: pt(20, 19))
-                p.move(to: pt(12, 5))
-                p.addLine(to: pt(12, 15))
-                p.move(to: pt(8.5, 11.5))
-                p.addLine(to: pt(12, 15))
-                p.addLine(to: pt(15.5, 11.5))
-                ctx.stroke(p, with: shading, style: strokeStyle)
+                p.addRect(rect16(3, 7.5, 10, 1.5))
+                p.addRect(rect16(3, 10.5, 7, 1.5))
+                p.addRect(rect16(1, 14, 14, 1))
+                ctx.fill(p, with: shading)
             }
         }
         .frame(width: size, height: size)
@@ -436,6 +510,7 @@ struct ToolIconView: View {
 struct WorkbenchToolButton: View {
     let icon: WorkbenchIconKind
     var caption: String? = nil
+    var captionFontSize: CGFloat? = nil
     var tooltip: String = ""
     var pressed: Bool = false
     var mixed: Bool = false
@@ -488,12 +563,13 @@ struct WorkbenchToolButton: View {
                     ToolIconView(icon: icon, size: iconSize)
                     if let caption, !caption.isEmpty {
                         Text(caption)
-                            .font(.system(size: segmented ? 12 : 13, weight: .medium))
+                            .font(.system(size: captionFontSize ?? (segmented ? 12 : 13), weight: .medium))
                             .lineLimit(1)
                     }
                 }
                 .foregroundStyle(foregroundColor)
                 .padding(.horizontal, caption == nil ? 0 : 8)
+                .fixedSize(horizontal: caption != nil, vertical: false)
                 .frame(
                     minWidth: caption == nil ? width : nil,
                     maxWidth: segmented ? .infinity : nil,
@@ -531,6 +607,7 @@ struct WorkbenchPanelButton: View {
     var primary: Bool = false
     var disabled: Bool = false
     var fullWidth: Bool = false
+    var horizontalPadding: CGFloat = 9
     let action: () -> Void
 
     @State private var isHovered: Bool = false
@@ -564,7 +641,7 @@ struct WorkbenchPanelButton: View {
                 .font(.system(size: 12, weight: primary ? .medium : .regular))
                 .foregroundStyle(foregroundColor)
                 .lineLimit(1)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, horizontalPadding)
                 .frame(minHeight: 27)
                 .frame(maxWidth: fullWidth ? .infinity : nil)
                 .background(
@@ -590,8 +667,6 @@ struct WorkbenchPanelButton: View {
 
 @MainActor
 enum WorkbenchFocusHelper {
-    /// Restores keyboard first-responder status in `window` (or `NSApp.keyWindow`) to the active pane's `MetalCanvasView`
-    /// (any `NSView` conforming to `NSTextInputClient` matching `activeDocumentID`).
     private static func collectCanvases(
         from view: NSView,
         metalCanvases: inout [MetalCanvasView],

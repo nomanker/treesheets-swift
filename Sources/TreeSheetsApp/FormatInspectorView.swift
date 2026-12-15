@@ -26,7 +26,7 @@ struct FormatInspectorView: View {
         let onePath = doc?.onePath
 
         VStack(spacing: 0) {
-            // Header (`43pt` height, `FormatInspector.tsx` lines 151–155 & `style.css` lines 111–115)
+            // Header (`43pt` height, `FormatInspector.tsx` lines 151–155 & `style.css` lines 102, 111–115)
             HStack {
                 Text(localization.tr("Format"))
                     .font(.system(size: 15, weight: .semibold))
@@ -35,8 +35,8 @@ struct FormatInspectorView: View {
                 WorkbenchToolButton(
                     icon: .close,
                     tooltip: localization.tr("Close inspector"),
-                    width: 28,
-                    height: 28,
+                    width: 30,
+                    height: 30,
                     iconSize: 14
                 ) { _ in
                     workbench.closeInspector()
@@ -52,7 +52,7 @@ struct FormatInspectorView: View {
                     .frame(height: 1)
             }
 
-            ScrollView(.vertical, showsIndicators: true) {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     if !hasSelection {
                         Text(localization.tr("Select a cell to format it."))
@@ -61,54 +61,41 @@ struct FormatInspectorView: View {
                             .padding(.top, 14)
                     }
 
-                    // 1. Image Section (`PictureSection` in `FormatInspector.tsx` lines 100–133)
+                    // 1. Image Section (`PictureSection` in `FormatInspector.tsx` lines 100–133 & `style.css` lines 145–148)
                     if let doc, let path = onePath, let metrics = workbench.photoMetrics(in: doc, at: path) {
                         formatSection(title: localization.tr("Image")) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 5) {
                                     Text(localization.tr("Size in this view"))
                                         .font(.system(size: 12))
                                         .foregroundStyle(WorkbenchPalette.secondary)
-                                    Spacer()
+                                    Spacer(minLength: 5)
                                     Text("\(metrics.shownWidth) × \(metrics.shownHeight) px")
                                         .font(.system(size: 12).monospacedDigit())
                                         .foregroundStyle(WorkbenchPalette.text)
                                 }
-                                HStack {
+                                HStack(spacing: 5) {
                                     Text(localization.tr("Original pixels"))
                                         .font(.system(size: 12))
                                         .foregroundStyle(WorkbenchPalette.secondary)
-                                    Spacer()
+                                    Spacer(minLength: 5)
                                     Text("\(metrics.pixelWidth) × \(metrics.pixelHeight) px")
                                         .font(.system(size: 12).monospacedDigit())
                                         .foregroundStyle(WorkbenchPalette.text)
                                 }
-                                .padding(.bottom, 4)
+                                .padding(.bottom, 5)
 
                                 WorkbenchPanelButton(
                                     title: localization.tr("Resize in this view…"),
-                                    disabled: metrics.pixelWidth <= 0 || metrics.pixelHeight <= 0,
-                                    fullWidth: true
+                                    disabled: metrics.pixelWidth <= 0 || metrics.pixelHeight <= 0
                                 ) {
                                     workbench.runCommand("IMGRESIZE")
-                                }
-
-                                HStack(spacing: 4) {
-                                    WorkbenchPanelButton(title: localization.tr("Scale %")) {
-                                        workbench.runCommand("IMAGESCF")
-                                    }
-                                    WorkbenchPanelButton(title: localization.tr("Reset scale")) {
-                                        workbench.runCommand("IMAGESCN")
-                                    }
-                                    WorkbenchPanelButton(title: localization.tr("Resample…")) {
-                                        workbench.runCommand("IMGRESAMPLE")
-                                    }
                                 }
                             }
                         }
                     }
 
-                    // 2. Text Style Section (`FormatInspector.tsx` lines 159–165)
+                    // 2. Text Style Section (`FormatInspector.tsx` lines 159–166)
                     formatSection(title: localization.tr("Text style")) {
                         VStack(alignment: .leading, spacing: 7) {
                             segmentedBar {
@@ -123,6 +110,7 @@ struct FormatInspectorView: View {
                                 WorkbenchToolButton(
                                     icon: .link,
                                     caption: localization.tr("Link"),
+                                    captionFontSize: 12,
                                     tooltip: "\(localization.tr("Link")) (⌘K)",
                                     pressed: !(one?.links.isEmpty ?? true),
                                     disabled: one == nil,
@@ -135,6 +123,7 @@ struct FormatInspectorView: View {
                                 WorkbenchToolButton(
                                     icon: .note,
                                     caption: localization.tr("Note"),
+                                    captionFontSize: 12,
                                     tooltip: "\(localization.tr("Edit Note…")) (⌘E)",
                                     pressed: !(one?.note.isEmpty ?? true),
                                     disabled: one == nil,
@@ -147,7 +136,7 @@ struct FormatInspectorView: View {
                         }
                     }
 
-                    // 3. Alignment Section (`FormatInspector.tsx` lines 166–170)
+                    // 3. Alignment Section (`FormatInspector.tsx` lines 167–171)
                     formatSection(title: localization.tr("Alignment")) {
                         let hState: (align: UInt8?, mixed: Bool) = doc?.horizontalAlignmentState() ?? (align: nil, mixed: false)
                         let vState: (valign: UInt8?, mixed: Bool) = doc?.verticalAlignmentState() ?? (valign: nil, mixed: false)
@@ -176,69 +165,39 @@ struct FormatInspectorView: View {
 
                     // 5. Formula Bar Section (`FormatInspector.tsx` lines 173–193)
                     formatSection(title: localization.label("Formula bar"), showBottomBorder: false) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            TextField(
-                                "",
-                                text: $formulaDraft
-                            )
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13))
-                            .foregroundStyle(WorkbenchPalette.text)
-                            .padding(.horizontal, 8)
-                            .frame(height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(WorkbenchPalette.surface)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(
-                                        formulaFocused ? WorkbenchPalette.accent : WorkbenchPalette.line,
-                                        lineWidth: formulaFocused ? 1.5 : 1
-                                    )
-                            )
-                            .disabled(one == nil)
-                            .opacity(one == nil ? 0.5 : 1.0)
-                            .focused($formulaFocused)
-                            .onKeyPress(.return) {
-                                commitFormulaBar()
-                                return .handled
-                            }
-                            .onKeyPress(.escape) {
-                                handleEscapeKey()
-                                return .handled
-                            }
-                            .onSubmit {
-                                commitFormulaBar()
-                            }
-
-                            if let doc, !doc.doc.tags.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 4) {
-                                        ForEach(doc.doc.tags, id: \.name) { tag in
-                                            Button {
-                                                workbench.runCommand("tag:\(tag.name)")
-                                                workbench.focusActiveCanvas()
-                                            } label: {
-                                                Text(tag.name)
-                                                    .font(.system(size: 11, weight: .medium))
-                                                    .foregroundStyle(Self.swiftUIColor(from: tag.foreground))
-                                                    .padding(.horizontal, 7)
-                                                    .padding(.vertical, 2)
-                                                    .background(
-                                                        Capsule()
-                                                            .fill(Self.swiftUIColor(from: tag.background))
-                                                    )
-                                                    .overlay(
-                                                        Capsule()
-                                                            .stroke(WorkbenchPalette.line, lineWidth: 0.8)
-                                                    )
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                }
-                            }
+                        TextField(
+                            "",
+                            text: $formulaDraft
+                        )
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .foregroundStyle(WorkbenchPalette.text)
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(WorkbenchPalette.surface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(
+                                    formulaFocused ? WorkbenchPalette.accent : WorkbenchPalette.line,
+                                    lineWidth: formulaFocused ? 1.5 : 1
+                                )
+                        )
+                        .disabled(one == nil)
+                        .opacity(one == nil ? 0.5 : 1.0)
+                        .focused($formulaFocused)
+                        .onKeyPress(.return) {
+                            commitFormulaBar()
+                            return .handled
+                        }
+                        .onKeyPress(.escape) {
+                            handleEscapeKey()
+                            return .handled
+                        }
+                        .onSubmit {
+                            commitFormulaBar()
                         }
                     }
                 }
@@ -279,7 +238,6 @@ struct FormatInspectorView: View {
 
     private func handleEscapeKey() {
         if workbench.activeInspectorPicker != nil {
-            // Stage 1: Close ONLY the open swatch popover first!
             workbench.activeInspectorPicker = nil
             return
         }
@@ -289,7 +247,6 @@ struct FormatInspectorView: View {
             workbench.focusActiveCanvas()
             return
         }
-        // Stage 2: Close the Format Inspector and restore keyboard focus to the active MetalCanvasView!
         workbench.closeInspector()
     }
 
@@ -406,7 +363,7 @@ struct FormatInspectorView: View {
         }
     }
 
-    // MARK: - 2×2 Swatches + Inline `.picker-pop` (`FormatInspector.tsx` lines 20–85 & `style.css` lines 130–143)
+    // MARK: - 2×2 Swatches + 9-Column `.picker-pop` (`FormatInspector.tsx` lines 20–85 & `style.css` lines 130–143)
 
     @ViewBuilder
     private func appearanceContent(doc: SheetDocument?, one: Cell?, hasSelection: Bool) -> some View {
@@ -432,9 +389,11 @@ struct FormatInspectorView: View {
             }
 
             if let activeKind = workbench.activeInspectorPicker, hasSelection {
+                // `repeat(auto-fill, minmax(20px, 1fr))` across 204pt inner width = 9 columns (`9 * 20 + 8 * 3 = 204`)!
+                let cols = Array(repeating: GridItem(.flexible(minimum: 18), spacing: 3), count: 9)
+
                 if activeKind == .symbol {
-                    let cols = Array(repeating: GridItem(.flexible(minimum: 22), spacing: 3), count: 8)
-                    ScrollView(.vertical, showsIndicators: true) {
+                    ScrollView(.vertical, showsIndicators: false) {
                         LazyVGrid(columns: cols, spacing: 3) {
                             ForEach(icons, id: \.self) { iconName in
                                 Button {
@@ -444,8 +403,8 @@ struct FormatInspectorView: View {
                                 } label: {
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 3)
-                                            .stroke(Color.gray.opacity(0.45), lineWidth: 1)
-                                            .frame(height: 22)
+                                            .stroke(WorkbenchPalette.pickerCellBorder, lineWidth: 1)
+                                            .frame(height: 21)
                                         if let nsImg = AppResources.nuvolaNSImage(named: iconName) {
                                             Image(nsImage: nsImg)
                                                 .resizable()
@@ -473,57 +432,55 @@ struct FormatInspectorView: View {
                     )
                 } else {
                     let colorTarget: ColorTarget = (activeKind == .cell) ? .cell : ((activeKind == .text) ? .text : .border)
-                    let cols = Array(repeating: GridItem(.flexible(minimum: 20), spacing: 3), count: 8)
 
-                    ScrollView(.vertical, showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 6) {
-                                Text(localization.tr("Custom color"))
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(WorkbenchPalette.secondary)
-                                Spacer()
-                                ColorPicker(
-                                    "",
-                                    selection: Binding(
-                                        get: { Self.swiftUIColor(from: workbench.settings.customColor) },
-                                        set: { newColor in
-                                            let native = Self.nativeColor(from: newColor)
-                                            workbench.settings.customColor = native
-                                            let recursive = NSEvent.modifierFlags.contains(.shift)
-                                            workbench.applyColor(native, target: colorTarget, recursive: recursive)
-                                            workbench.activeInspectorPicker = nil
-                                            workbench.focusActiveCanvas()
-                                        }
-                                    ),
-                                    supportsOpacity: false
-                                )
-                                .labelsHidden()
-                            }
-
-                            LazyVGrid(columns: cols, spacing: 3) {
-                                ForEach(TreeSheetsPalette.classicColors, id: \.self) { nativeCol in
-                                    Button {
-                                        let recursive = NSEvent.modifierFlags.contains(.shift)
-                                        workbench.applyColor(nativeCol, target: colorTarget, recursive: recursive)
-                                        workbench.activeInspectorPicker = nil
-                                        workbench.focusActiveCanvas()
-                                    } label: {
+                    LazyVGrid(columns: cols, spacing: 3) {
+                        // Cell #0: `.custom-color` inline custom color cell (`FormatInspector.tsx` lines 69–77 & `style.css` lines 139–143)
+                        Button {
+                            workbench.activeInspectorPicker = nil
+                            workbench.activeDialog = .customColorPrompt(currentColor: workbench.settings.customColor)
+                        } label: {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(WorkbenchPalette.subtle)
+                                    .frame(height: 21)
+                                    .overlay(
                                         RoundedRectangle(cornerRadius: 3)
-                                            .fill(Self.swiftUIColor(from: nativeCol))
-                                            .frame(height: 21)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 3)
-                                                    .stroke(Color.gray.opacity(0.45), lineWidth: 1)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(TreeSheetsColor.cssHex(nativeCol))
-                                }
+                                            .stroke(WorkbenchPalette.pickerCellBorder, lineWidth: 1)
+                                    )
+                                RoundedRectangle(cornerRadius: 1.5)
+                                    .fill(Self.swiftUIColor(from: workbench.settings.customColor))
+                                    .frame(width: 11, height: 10)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 1.5)
+                                            .stroke(WorkbenchPalette.pickerCellBorder, lineWidth: 0.75)
+                                    )
                             }
+                            .contentShape(Rectangle())
                         }
-                        .padding(7)
+                        .buttonStyle(.plain)
+                        .help(localization.tr("Custom color"))
+
+                        // Cells #1..#41: 41 classic TreeSheets colors (`FormatInspector.tsx` lines 10–15, 78–79)
+                        ForEach(TreeSheetsPalette.classicColors, id: \.self) { nativeCol in
+                            Button {
+                                let recursive = NSEvent.modifierFlags.contains(.shift)
+                                workbench.applyColor(nativeCol, target: colorTarget, recursive: recursive)
+                                workbench.activeInspectorPicker = nil
+                                workbench.focusActiveCanvas()
+                            } label: {
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(Self.swiftUIColor(from: nativeCol))
+                                    .frame(height: 21)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 3)
+                                            .stroke(WorkbenchPalette.pickerCellBorder, lineWidth: 1)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(TreeSheetsColor.cssHex(nativeCol))
+                        }
                     }
-                    .frame(maxHeight: 175)
+                    .padding(7)
                     .background(
                         RoundedRectangle(cornerRadius: 7)
                             .fill(WorkbenchPalette.surface)
@@ -552,11 +509,12 @@ struct FormatInspectorView: View {
                 .frame(width: 15, height: 15)
                 .overlay(
                     RoundedRectangle(cornerRadius: 4)
-                        .stroke(Color.gray.opacity(0.55), lineWidth: 1)
+                        .stroke(WorkbenchPalette.swatchBorder, lineWidth: 1)
                 )
             Text(title)
                 .font(.system(size: 12))
                 .lineLimit(1)
+                .minimumScaleFactor(0.95)
         }
     }
 
@@ -583,6 +541,7 @@ struct FormatInspectorView: View {
             Text(title)
                 .font(.system(size: 12))
                 .lineLimit(1)
+                .minimumScaleFactor(0.95)
         }
     }
 
@@ -614,8 +573,8 @@ private struct SwatchButtonContainer<Content: View>: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 content()
-                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(isExpanded ? WorkbenchPalette.accent : WorkbenchPalette.text)
             .padding(.horizontal, 9)
             .frame(minHeight: 27)

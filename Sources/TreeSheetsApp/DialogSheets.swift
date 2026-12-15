@@ -44,6 +44,8 @@ struct WorkbenchDialogSheetView: View {
         }
         .padding(20)
         .frame(minWidth: minDialogWidth)
+        .foregroundStyle(WorkbenchPalette.text)
+        .background(WorkbenchPalette.surface)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(dialog.accessibilityTitle(using: localization))
         .onAppear {

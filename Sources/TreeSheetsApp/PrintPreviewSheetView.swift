@@ -1,5 +1,5 @@
 import AppKit
-import PDFKit
+import CoreGraphics
 import SwiftUI
 import TreeSheetsCore
 import TreeSheetsMetal
@@ -7,53 +7,49 @@ import TreeSheetsMetal
 struct PrintPreviewSheetView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
+    var windowSize: CGSize = CGSize(width: 1100, height: 780)
 
-    @State private var selectedPaper: PrintPaperSize = .a4
-    @State private var isLandscape: Bool = false
-    @State private var marginMM: Double = 0
-    @State private var scaleWidthPx: Double = 0
     @State private var renderedPDFData: Data? = nil
     @State private var pageDimensionsPoints: CGSize = PrintPaperSize.a4.sizeInPoints
     @State private var errorMessage: String = ""
 
     var body: some View {
+        let _ = workbench.revisionToken
+        let stageWidth = min(max(240, windowSize.width * 0.74), 840)
+        let stageInnerWidth = max(120, stageWidth - 24)
+        let maxPaperHeight = max(120, windowSize.height * 0.82 - 60)
+        let aspect = max(0.1, pageDimensionsPoints.width / max(1.0, pageDimensionsPoints.height))
+        let paperWidth = min(stageInnerWidth, maxPaperHeight * aspect)
+        let paperHeight = max(80, paperWidth / aspect)
+
         VStack(spacing: 0) {
             // Header (`PrintPreview.tsx` lines 28–50 & `style.css` lines 546–563)
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text(localization.tr("Print Preview"))
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(WorkbenchPalette.text)
-
-                Text("\(Int(pageDimensionsPoints.width.rounded())) × \(Int(pageDimensionsPoints.height.rounded())) pt")
-                    .font(.system(size: 11.5).monospacedDigit())
-                    .foregroundStyle(WorkbenchPalette.secondary)
 
                 Spacer()
 
                 WorkbenchPanelButton(
-                    title: localization.tr("Print…"),
+                    title: localization.tr("Print"),
                     primary: true,
-                    disabled: renderedPDFData == nil
+                    disabled: renderedPDFData == nil,
+                    horizontalPadding: 12
                 ) {
                     workbench.printActiveDocument()
                 }
 
                 WorkbenchPanelButton(
-                    title: localization.tr("Export PDF…"),
-                    disabled: renderedPDFData == nil
-                ) {
-                    workbench.runCommand("EXPPDF")
-                }
-
-                WorkbenchPanelButton(
-                    title: localization.tr("Close")
+                    title: localization.tr("Close"),
+                    horizontalPadding: 12
                 ) {
                     workbench.closePrintPreview()
                 }
                 .keyboardShortcut(.cancelAction)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .background(WorkbenchPalette.chrome)
             .overlay(alignment: .bottom) {
                 Rectangle()
@@ -61,73 +57,9 @@ struct PrintPreviewSheetView: View {
                     .frame(height: 1)
             }
 
-            // Inline Quick Controls Bar (Paper Size / Orientation / Margin mm / Scale px)
-            HStack(spacing: 14) {
-                HStack(spacing: 6) {
-                    Text(localization.tr("Paper size"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(WorkbenchPalette.secondary)
-                    Picker("", selection: $selectedPaper) {
-                        ForEach(PrintPaperSize.allCases, id: \.self) { paper in
-                            Text(paper.rawValue).tag(paper)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 96)
-                }
-
-                Picker("", selection: $isLandscape) {
-                    Text(localization.tr("Portrait")).tag(false)
-                    Text(localization.tr("Landscape")).tag(true)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 156)
-
-                HStack(spacing: 5) {
-                    Text(localization.tr("Margins (mm)"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(WorkbenchPalette.secondary)
-                    Stepper(
-                        value: $marginMM,
-                        in: 0...80,
-                        step: 2
-                    ) {
-                        Text("\(Int(marginMM.rounded()))")
-                            .font(.system(size: 12).monospacedDigit())
-                            .frame(minWidth: 22, alignment: .trailing)
-                    }
-                }
-
-                HStack(spacing: 5) {
-                    Text(localization.tr("Scale (px)"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(WorkbenchPalette.secondary)
-                    Stepper(
-                        value: $scaleWidthPx,
-                        in: 0...5000,
-                        step: 100
-                    ) {
-                        Text(scaleWidthPx <= 0 ? localization.tr("Auto") : "\(Int(scaleWidthPx.rounded()))")
-                            .font(.system(size: 12).monospacedDigit())
-                            .frame(minWidth: 38, alignment: .trailing)
-                    }
-                }
-
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(WorkbenchPalette.subtle)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(WorkbenchPalette.line)
-                    .frame(height: 1)
-            }
-
-            // Shaded Paper Backdrop + Live Vector `PDFKit.PDFView` (`style.css` lines 564–582)
+            // Shaded `#888` Paper Stage + Synchronous Vector PDF Paper (`style.css` lines 564–582)
             ZStack {
-                Color(nsColor: NSColor(srgbRed: 0.533, green: 0.533, blue: 0.533, alpha: 1.0))
+                Color(.sRGB, red: Double(0x88) / 255.0, green: Double(0x88) / 255.0, blue: Double(0x88) / 255.0, opacity: 1.0)
 
                 if !errorMessage.isEmpty {
                     Text(errorMessage)
@@ -136,77 +68,56 @@ struct PrintPreviewSheetView: View {
                         .padding(16)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.85)))
                 } else if let pdfData = renderedPDFData {
-                    GeometryReader { geo in
-                        let availW = max(120, geo.size.width - 28)
-                        let availH = max(120, geo.size.height - 28)
-                        let aspect = max(0.1, pageDimensionsPoints.width / max(1.0, pageDimensionsPoints.height))
-                        let fittedW = min(availW, availH * aspect)
-                        let fittedH = max(80, fittedW / aspect)
-
-                        ZStack {
-                            VectorPDFKitRepresentable(pdfData: pdfData)
-                                .frame(width: fittedW, height: fittedH)
-                                .background(Color.white)
-                                .shadow(color: Color.black.opacity(0.32), radius: 5, x: 0, y: 2)
-                        }
-                        .frame(width: geo.size.width, height: geo.size.height)
-                    }
+                    SynchronousVectorPDFPageRepresentable(pdfData: pdfData)
+                        .frame(width: paperWidth, height: paperHeight)
+                        .background(Color.white)
+                        .shadow(color: Color.black.opacity(0.33), radius: 2.5, x: 0, y: 1)
                 }
             }
-            .frame(minWidth: 680, idealWidth: 820, maxWidth: .infinity, minHeight: 460, idealHeight: 580, maxHeight: .infinity)
+            .frame(width: stageWidth, height: paperHeight + 24)
         }
+        .frame(width: stageWidth)
+        .background(WorkbenchPalette.chrome)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(WorkbenchPalette.line, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 6)
         .onAppear {
-            loadInitialSettings()
             regeneratePreview()
         }
-        .onChange(of: selectedPaper) { _, _ in applySettingsAndRegenerate() }
-        .onChange(of: isLandscape) { _, _ in applySettingsAndRegenerate() }
-        .onChange(of: marginMM) { _, _ in applySettingsAndRegenerate() }
-        .onChange(of: scaleWidthPx) { _, _ in applySettingsAndRegenerate() }
+        .onChange(of: workbench.revisionToken) { _, _ in
+            regeneratePreview()
+        }
+        .onKeyPress(.escape) {
+            workbench.closePrintPreview()
+            return .handled
+        }
         .onExitCommand {
             workbench.closePrintPreview()
-        }
-    }
-
-    private func loadInitialSettings() {
-        guard let doc = workbench.activeDocument else { return }
-        selectedPaper = doc.printing.paper
-        isLandscape = doc.printing.landscape
-        marginMM = doc.printing.marginMM
-        scaleWidthPx = doc.printing.scaleWidthPixels
-    }
-
-    private func applySettingsAndRegenerate() {
-        guard let doc = workbench.activeDocument else { return }
-        let candidate = PrintSettings(
-            paper: selectedPaper,
-            landscape: isLandscape,
-            marginMM: max(0, marginMM),
-            scaleWidthPixels: max(0, scaleWidthPx)
-        )
-        do {
-            let metrics = try TreeSheetsVectorPDFRenderer.computePageMetrics(
-                documentSize: CGSize(width: 400, height: 400),
-                settings: candidate
-            )
-            doc.printing = candidate
-            pageDimensionsPoints = metrics.pageSize
-            errorMessage = ""
-            regeneratePreview()
-        } catch {
-            errorMessage = localization.tr("The margins must leave space on the page.")
         }
     }
 
     private func regeneratePreview() {
         guard let doc = workbench.activeDocument else { return }
         do {
-            let metrics = try TreeSheetsVectorPDFRenderer.computePageMetrics(
-                documentSize: CGSize(width: 400, height: 400),
-                settings: doc.printing
-            )
-            pageDimensionsPoints = metrics.pageSize
-            renderedPDFData = try workbench.renderVectorPDFData(for: doc, usePrintSettings: true)
+            let pdfData = try workbench.renderVectorPDFData(for: doc, usePrintSettings: true)
+            if let provider = CGDataProvider(data: pdfData as CFData),
+               let cgPDF = CGPDFDocument(provider),
+               let firstPage = cgPDF.page(at: 1) {
+                let box = firstPage.getBoxRect(.mediaBox)
+                if box.width > 1 && box.height > 1 {
+                    pageDimensionsPoints = box.size
+                }
+            } else {
+                let metrics = try TreeSheetsVectorPDFRenderer.computePageMetrics(
+                    documentSize: CGSize(width: 400, height: 400),
+                    settings: doc.printing
+                )
+                pageDimensionsPoints = metrics.pageSize
+            }
+            renderedPDFData = pdfData
             errorMessage = ""
         } catch {
             errorMessage = localization.tr(error.localizedDescription)
@@ -214,21 +125,69 @@ struct PrintPreviewSheetView: View {
     }
 }
 
-private struct VectorPDFKitRepresentable: NSViewRepresentable {
+// MARK: - Synchronous CoreGraphics Vector PDF Page View (Zero Async Tile Lag, Full 2x Retina Crispness)
+
+private struct SynchronousVectorPDFPageRepresentable: NSViewRepresentable {
     let pdfData: Data
 
-    func makeNSView(context: Context) -> PDFView {
-        let view = PDFView()
-        view.autoScales = true
-        view.displayMode = .singlePage
-        view.displaysPageBreaks = false
-        view.backgroundColor = .white
-        view.document = PDFDocument(data: pdfData)
+    func makeNSView(context: Context) -> SynchronousVectorPDFPageNSView {
+        let view = SynchronousVectorPDFPageNSView()
+        view.pdfData = pdfData
         return view
     }
 
-    func updateNSView(_ nsView: PDFView, context: Context) {
-        nsView.document = PDFDocument(data: pdfData)
-        nsView.autoScales = true
+    func updateNSView(_ nsView: SynchronousVectorPDFPageNSView, context: Context) {
+        if nsView.pdfData != pdfData {
+            nsView.pdfData = pdfData
+        }
+    }
+}
+
+private final class SynchronousVectorPDFPageNSView: NSView {
+    var pdfData: Data = Data() {
+        didSet {
+            if let provider = CGDataProvider(data: pdfData as CFData) {
+                cgPDFDocument = CGPDFDocument(provider)
+            } else {
+                cgPDFDocument = nil
+            }
+            needsDisplay = true
+        }
+    }
+
+    private var cgPDFDocument: CGPDFDocument? = nil
+
+    override var isOpaque: Bool {
+        true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        bounds.fill()
+
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              let doc = cgPDFDocument,
+              let page = doc.page(at: 1) else {
+            return
+        }
+
+        let mediaBox = page.getBoxRect(.mediaBox)
+        guard mediaBox.width > 0.5, mediaBox.height > 0.5, bounds.width > 0.5, bounds.height > 0.5 else {
+            return
+        }
+
+        ctx.saveGState()
+        ctx.interpolationQuality = .high
+        let sx = bounds.width / mediaBox.width
+        let sy = bounds.height / mediaBox.height
+        let scale = min(sx, sy)
+        let drawnW = mediaBox.width * scale
+        let drawnH = mediaBox.height * scale
+        let offsetX = (bounds.width - drawnW) * 0.5 - mediaBox.minX * scale
+        let offsetY = (bounds.height - drawnH) * 0.5 - mediaBox.minY * scale
+        ctx.translateBy(x: offsetX, y: offsetY)
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.drawPDFPage(page)
+        ctx.restoreGState()
     }
 }

@@ -122,7 +122,7 @@ struct ToolbarView: View {
                     }
                 }
             }
-            .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 60, maxWidth: .infinity, alignment: .leading)
 
             // Right: Tool Groups with Crisp `1pt` Vertical `--line` Separators (`Toolbar.tsx` lines 109–147)
             HStack(spacing: groupGap) {
@@ -141,7 +141,7 @@ struct ToolbarView: View {
                             workbench.runCommand("SAVE", recursive: recursive)
                         }
                     }
-                    toolbarSeparator(leadingSpace: groupGap)
+                    toolbarSeparator()
                 }
 
                 if showHistoryTools {
@@ -161,14 +161,13 @@ struct ToolbarView: View {
                             workbench.runCommand("REDO", recursive: recursive)
                         }
                     }
-                    toolbarSeparator(leadingSpace: groupGap)
+                    toolbarSeparator()
                 }
 
                 HStack(spacing: 2) {
                     WorkbenchToolButton(
                         icon: .zoomout,
-                        tooltip: localization.tr("Zoom Out"),
-                        disabled: doc?.doc.view.isEmpty ?? true
+                        tooltip: localization.tr("Zoom Out")
                     ) { recursive in
                         workbench.runCommand("ZOOMOUT", recursive: recursive)
                     }
@@ -180,7 +179,7 @@ struct ToolbarView: View {
                     }
                 }
 
-                toolbarSeparator(leadingSpace: groupGap)
+                toolbarSeparator()
 
                 HStack(spacing: 2) {
                     WorkbenchToolButton(
@@ -199,7 +198,7 @@ struct ToolbarView: View {
                     }
                 }
 
-                toolbarSeparator(leadingSpace: groupGap)
+                toolbarSeparator()
 
                 HStack(spacing: 2) {
                     WorkbenchToolButton(
@@ -236,6 +235,8 @@ struct ToolbarView: View {
                     )
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
         }
         .padding(.horizontal, horizPad)
         .frame(height: 48)
@@ -248,11 +249,10 @@ struct ToolbarView: View {
     }
 
     @ViewBuilder
-    private func toolbarSeparator(leadingSpace: CGFloat) -> some View {
+    private func toolbarSeparator() -> some View {
         Rectangle()
             .fill(WorkbenchPalette.line)
-            .frame(width: 1, height: 20)
-            .padding(.leading, max(0, leadingSpace - 3))
+            .frame(width: 1, height: 30)
     }
 }
 
@@ -270,7 +270,7 @@ private struct BreadcrumbButton: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: maxWidth, alignment: .leading)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 2)
                 .padding(.vertical, 2)
                 .background(
                     RoundedRectangle(cornerRadius: 4)
@@ -288,45 +288,177 @@ private struct MoreActionsToolbarMenu: View {
     @ObservedObject var localization: AppLocalization
     let includeFileTools: Bool
     let includeHistoryTools: Bool
-    @State private var hovered: Bool = false
 
     var body: some View {
-        let doc = workbench.activeDocument
-        Menu {
-            if includeFileTools {
-                Button("\(localization.tr("Open")) (⌘O)") { workbench.runCommand("OPEN") }
-                Button("\(localization.tr("Save")) (⌘S)") { workbench.runCommand("SAVE") }
-                Divider()
+        MoreActionsAnchorRepresentable(
+            workbench: workbench,
+            localization: localization,
+            includeFileTools: includeFileTools,
+            includeHistoryTools: includeHistoryTools
+        )
+        .frame(width: 30, height: 30)
+    }
+}
+
+private struct MoreActionsAnchorRepresentable: NSViewRepresentable {
+    let workbench: WorkbenchState
+    let localization: AppLocalization
+    let includeFileTools: Bool
+    let includeHistoryTools: Bool
+
+    func makeNSView(context: Context) -> MoreActionsButtonNSView {
+        let v = MoreActionsButtonNSView(frame: NSRect(x: 0, y: 0, width: 30, height: 30))
+        v.configure(
+            workbench: workbench,
+            localization: localization,
+            includeFileTools: includeFileTools,
+            includeHistoryTools: includeHistoryTools
+        )
+        return v
+    }
+
+    func updateNSView(_ nsView: MoreActionsButtonNSView, context: Context) {
+        nsView.configure(
+            workbench: workbench,
+            localization: localization,
+            includeFileTools: includeFileTools,
+            includeHistoryTools: includeHistoryTools
+        )
+    }
+}
+
+@MainActor
+private final class MoreActionsButtonNSView: NSView {
+    private weak var workbench: WorkbenchState?
+    private weak var localization: AppLocalization?
+    private var includeFileTools: Bool = false
+    private var includeHistoryTools: Bool = false
+    private var isHovered: Bool = false {
+        didSet {
+            if oldValue != isHovered {
+                needsDisplay = true
             }
-            if includeHistoryTools {
-                Button("\(localization.tr("Undo")) (⌘Z)") { workbench.runCommand("UNDO") }
-                    .disabled(!(doc?.canUndo ?? false))
-                Button(localization.tr("Redo")) { workbench.runCommand("REDO") }
-                    .disabled(!(doc?.canRedo ?? false))
-                Divider()
-            }
-            Button("\(localization.tr("New")) (⌘N)") { workbench.runCommand("NEW") }
-            Button(localization.tr("Save As…")) { workbench.runCommand("SAVEAS") }
-            Divider()
-            Button("\(localization.tr("Copy")) (⌘C)") { workbench.runCommand("COPY") }
-            Button("\(localization.tr("Paste")) (⌘V)") { workbench.runCommand("PASTE") }
-            Button("\(localization.tr("Paste Style Only")) (⇧⌘V)") { workbench.runCommand("PASTESTYLE") }
-            Divider()
-            Button(localization.tr("Print Preview…")) { workbench.runCommand("PRINTPREVIEW") }
-            Button(localization.tr("Run")) { workbench.runCommand("EXECUTE") }
-        } label: {
-            ToolIconView(icon: .more, size: 18)
-                .foregroundStyle(WorkbenchPalette.text)
-                .frame(width: 30, height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(hovered ? WorkbenchPalette.hover : Color.clear)
-                )
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { hovered = $0 }
-        .help(localization.tr("More actions"))
+    }
+    private var tracking: NSTrackingArea?
+
+    func configure(
+        workbench: WorkbenchState,
+        localization: AppLocalization,
+        includeFileTools: Bool,
+        includeHistoryTools: Bool
+    ) {
+        self.workbench = workbench
+        self.localization = localization
+        self.includeFileTools = includeFileTools
+        self.includeHistoryTools = includeHistoryTools
+        self.toolTip = localization.tr("More actions")
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking {
+            removeTrackingArea(tracking)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isHovered {
+            WorkbenchPalette.hoverNS.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        }
+        // Three centered dots matching `Toolbar.tsx` line 18: cx in [5, 12, 19], cy = 12, r = 1.6 on a 24x24 icon at 18x18 size
+        WorkbenchPalette.textNS.setFill()
+        let iconSpan: CGFloat = 18.0
+        let scale = iconSpan / 24.0
+        let originX = (bounds.width - iconSpan) * 0.5
+        let originY = (bounds.height - iconSpan) * 0.5
+        let r = 1.6 * scale
+        for cx in [5.0, 12.0, 19.0] {
+            let dotRect = NSRect(
+                x: originX + CGFloat(cx) * scale - r,
+                y: originY + 12.0 * scale - r,
+                width: r * 2.0,
+                height: r * 2.0
+            )
+            NSBezierPath(ovalIn: dotRect).fill()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let wb = workbench, let loc = localization else { return }
+        let doc = wb.activeDocument
+        let menu = NSMenu(title: loc.tr("More actions"))
+        menu.autoenablesItems = false
+
+        func addCommand(_ title: String, _ cmd: String, enabled: Bool = true) {
+            let item = MenuCommandTarget.makeItem(title: title, commandID: cmd, enabled: enabled, workbench: wb)
+            menu.addItem(item)
+        }
+
+        if includeFileTools {
+            addCommand("\(loc.tr("Open")) (⌘O)", "OPEN")
+            addCommand("\(loc.tr("Save")) (⌘S)", "SAVE")
+            menu.addItem(.separator())
+        }
+        if includeHistoryTools {
+            addCommand("\(loc.tr("Undo")) (⌘Z)", "UNDO", enabled: doc?.canUndo ?? false)
+            addCommand(loc.tr("Redo"), "REDO", enabled: doc?.canRedo ?? false)
+            menu.addItem(.separator())
+        }
+        addCommand("\(loc.tr("New")) (⌘N)", "NEW")
+        addCommand(loc.tr("Save As…"), "SAVEAS")
+        menu.addItem(.separator())
+        addCommand("\(loc.tr("Copy")) (⌘C)", "COPY")
+        addCommand("\(loc.tr("Paste")) (⌘V)", "PASTE")
+        addCommand("\(loc.tr("Paste Style Only")) (⇧⌘V)", "PASTESTYLE")
+        menu.addItem(.separator())
+        addCommand(loc.tr("Print Preview…"), "PRINTPREVIEW")
+        addCommand(loc.tr("Run"), "EXECUTE")
+
+        isHovered = false
+        let anchorY = isFlipped ? bounds.height + 4 : -4
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchorY), in: self)
+    }
+}
+
+@MainActor
+private final class MenuCommandTarget: NSObject {
+    weak var workbench: WorkbenchState?
+    let commandID: String
+
+    init(workbench: WorkbenchState, commandID: String) {
+        self.workbench = workbench
+        self.commandID = commandID
+    }
+
+    @objc func invoke(_ sender: NSMenuItem) {
+        workbench?.runCommand(commandID)
+    }
+
+    static func makeItem(title: String, commandID: String, enabled: Bool, workbench: WorkbenchState) -> NSMenuItem {
+        let target = MenuCommandTarget(workbench: workbench, commandID: commandID)
+        let item = NSMenuItem(title: title, action: #selector(MenuCommandTarget.invoke(_:)), keyEquivalent: "")
+        item.target = target
+        item.isEnabled = enabled
+        item.representedObject = target
+        return item
     }
 }

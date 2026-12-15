@@ -347,22 +347,9 @@ private struct NotebookPaneView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if bottomTabs {
-                Rectangle()
-                    .fill(WorkbenchPalette.line)
-                    .frame(height: 1)
                 tabBar(isFocusedPane: isFocusedPane, multiplePanes: multiplePanes)
             }
         }
-        .overlay(
-            Rectangle()
-                .stroke(
-                    isFocusedPane && multiplePanes
-                        ? WorkbenchPalette.accent.opacity(0.45)
-                        : Color.clear,
-                    lineWidth: 1.5
-                )
-                .allowsHitTesting(false)
-        )
     }
 
     @ViewBuilder
@@ -519,11 +506,12 @@ private struct NotebookPaneView: View {
                     }
                 } label: {
                     Text("▾")
-                        .font(.system(size: 12))
-                        .foregroundStyle(WorkbenchPalette.secondary)
-                        .frame(width: 22, height: 22)
+                        .font(.system(size: 13))
+                        .foregroundStyle(WorkbenchPalette.text)
+                        .frame(width: 20, height: 22)
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .help(localization.tr("Open documents"))
             }
@@ -609,7 +597,7 @@ private struct TabChipView: View {
                 workbench.activateDocument(doc)
             } label: {
                 Text(titleText)
-                    .font(.system(size: 12, weight: isSelectedInGroup ? .medium : .regular))
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(isSelectedInGroup ? WorkbenchPalette.text : WorkbenchPalette.secondary)
                     .lineLimit(1)
                     .padding(.leading, doc.protection != nil ? 3 : 9)
