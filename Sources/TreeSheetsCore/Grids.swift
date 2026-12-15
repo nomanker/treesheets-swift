@@ -15,9 +15,11 @@ public enum PasteMode: String, Hashable, Codable, Sendable {
 public struct CellPathTracker: Sendable {
     private var namedPaths: [String: CellPath?] = [:]
     public var trackedSet: Set<CellPath>?
+    public var secondaryTrackedSet: Set<CellPath>?
 
-    public init(trackedSet: Set<CellPath>? = nil) {
+    public init(trackedSet: Set<CellPath>? = nil, secondaryTrackedSet: Set<CellPath>? = nil) {
         self.trackedSet = trackedSet
+        self.secondaryTrackedSet = secondaryTrackedSet
     }
 
     public subscript(key: String) -> CellPath? {
@@ -48,6 +50,16 @@ public struct CellPathTracker: Sendable {
                 }
             }
             trackedSet = next
+        }
+        if let set = secondaryTrackedSet {
+            var next = Set<CellPath>()
+            next.reserveCapacity(set.count)
+            for p in set {
+                if let mapped = transform(p) {
+                    next.insert(mapped)
+                }
+            }
+            secondaryTrackedSet = next
         }
     }
 
@@ -760,7 +772,7 @@ public enum TreeSheetsGrids {
             }
             d.change {
                 guard var s = d.doc.selection else { return }
-                var tracker = CellPathTracker(trackedSet: d.filtered)
+                var tracker = d.makeFilterPathTracker()
                 if s.w == 0 || s.h == 0 {
                     _ = try? expand(in: &d.doc, tracker: &tracker)
                     s = d.doc.selection ?? s
@@ -783,9 +795,7 @@ public enum TreeSheetsGrids {
                         }
                     }
                 }
-                if let tracked = tracker.trackedSet {
-                    d.updateFilteredWithinChange(tracked)
-                }
+                d.applyFilterPathTracker(tracker)
             }
             if d.one != nil {
                 d.begin(.end)
@@ -807,7 +817,7 @@ public enum TreeSheetsGrids {
                 s.h = 1
                 d.doc.selection = s
             }
-            var tracker = CellPathTracker(trackedSet: d.filtered)
+            var tracker = d.makeFilterPathTracker()
             let dest = try expand(in: &d.doc, tracker: &tracker)
             s = d.doc.selection!
             guard var g = d.doc.root.cell(at: s.grid)?.grid else { return }
@@ -828,9 +838,7 @@ public enum TreeSheetsGrids {
             }
             d.doc.root.modifyCell(at: s.grid) { $0.grid = g }
             d.doc.selection = s
-            if let tracked = tracker.trackedSet {
-                d.updateFilteredWithinChange(tracked)
-            }
+            d.applyFilterPathTracker(tracker)
         }
     }
 
@@ -870,7 +878,7 @@ public enum TreeSheetsGrids {
         try d.change {
             var drop = to
             let sourceId = source.nodeId
-            var tracker = CellPathTracker(trackedSet: d.filtered)
+            var tracker = d.makeFilterPathTracker()
             tracker["source"] = sourcePath
             tracker["view"] = d.doc.view
             tracker["destination"] = to.grid
@@ -902,9 +910,7 @@ public enum TreeSheetsGrids {
             if let viewPath = tracker["view"] {
                 d.doc.view = viewPath
             }
-            if let tracked = tracker.trackedSet {
-                d.updateFilteredWithinChange(tracked)
-            }
+            d.applyFilterPathTracker(tracker)
             let targetLocation = tracker["target"] ?? tracker["destination"] ?? []
             d.reveal(targetLocation)
         }
@@ -1014,7 +1020,7 @@ public enum TreeSheetsGrids {
                     return descending ? (l > r) : (l < r)
                 }
             }
-            return false
+            return a < b
         }
 
         let originalRows: [[Cell]] = (0..<maxH).map { i in
@@ -1074,7 +1080,7 @@ public enum TreeSheetsGrids {
                     return descending ? (l > r) : (l < r)
                 }
             }
-            return false
+            return a < b
         }
 
         let originalRows: [[Cell]] = (0..<maxH).map { i in

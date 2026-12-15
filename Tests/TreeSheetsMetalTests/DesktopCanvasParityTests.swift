@@ -2527,4 +2527,114 @@ final class DesktopCanvasParityTests: XCTestCase {
         XCTAssertEqual(linkController.cursor(at: linkViewPt, modifiers: [], isSpacePressed: false), .arrow, "Plain hover over hyperlink must show arrow cursor")
         XCTAssertEqual(linkController.cursor(at: linkViewPt, modifiers: [.command], isSpacePressed: false), .pointingHand, "Cmd+hover over hyperlink must show pointingHand cursor")
     }
+
+    /// Wave 15: `MetalCanvasView` live hover status bar delegate notifications (`upstream/src/tscanvas.h:102-104`,
+    /// `tsframe.h:2431-2462`) deduplicate pointer moves within the same cell, ignore thin lines, and reset on `mouseExited`/`mouseDown`.
+    func testWave15MetalCanvasHoverStatusBarDeduplicationAndResetParity() throws {
+        var sheet = Sheet.makeEmpty(cols: 2, rows: 1, defaultWidth: 60)
+        sheet.root.grid![0, 0].text = "LeftCell"
+        sheet.root.grid![1, 0].text = "RightCell"
+        let doc = SheetDocument(doc: sheet, name: "hover-status.cts")
+
+        var recordedHovers: [GridSelection?] = []
+        let delegate = ClosureMetalCanvasDelegate(
+            onHoverSelection: { _, sel in
+                recordedHovers.append(sel)
+            }
+        )
+        let cfg = CanvasHostConfiguration(viewOptions: ViewOptions(thin: true, hoverShadow: false))
+        let view = MetalCanvasView(
+            frame: NSRect(x: 0, y: 0, width: 640, height: 360),
+            document: doc,
+            configuration: cfg,
+            delegate: delegate
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        let initialFrames = view.renderedFrameCount
+
+        let rootLayout = view.controller.currentLayout()
+        let leftBox = try XCTUnwrap(TreeSheetsLayout.box(for: [0], in: rootLayout))
+        let rightBox = try XCTUnwrap(TreeSheetsLayout.box(for: [1], in: rootLayout))
+
+        func makeMoveEvent(at docPoint: CGPoint) throws -> NSEvent {
+            let topLeftPt = view.controller.presentedCamera.documentToScreen(docPoint)
+            let appKitPt = CGPoint(x: topLeftPt.x, y: view.bounds.height - topLeftPt.y)
+            let winPt = view.convert(appKitPt, to: nil as NSView?)
+            return try XCTUnwrap(NSEvent.mouseEvent(
+                with: .mouseMoved,
+                location: winPt,
+                modifierFlags: [],
+                timestamp: 1.0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 0,
+                pressure: 0
+            ))
+        }
+
+        // 1. Multiple pointer moves INSIDE the same cell `[0]` emit exactly ONE delegate callback (zero thrash!)
+        //    and with `hoverShadow == false` trigger ZERO Metal redraws!
+        let p0a = CGPoint(x: leftBox.x + leftBox.w * 0.35, y: leftBox.y + leftBox.h * 0.5)
+        let p0b = CGPoint(x: leftBox.x + leftBox.w * 0.55, y: leftBox.y + leftBox.h * 0.5)
+        let p0c = CGPoint(x: leftBox.x + leftBox.w * 0.65, y: leftBox.y + leftBox.h * 0.5)
+        view.mouseMoved(with: try makeMoveEvent(at: p0a))
+        view.mouseMoved(with: try makeMoveEvent(at: p0b))
+        view.mouseMoved(with: try makeMoveEvent(at: p0c))
+        XCTAssertEqual(recordedHovers, [GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1)], "Moving within the same cell must emit exactly 1 hover status update")
+        XCTAssertEqual(view.renderedFrameCount, initialFrames, "Hover status updates with hoverShadow=false must NOT thrash Metal rendering")
+
+        // 2. Moving to cell `[1]` emits a single update for `[1]`
+        let p1 = CGPoint(x: rightBox.x + rightBox.w * 0.5, y: rightBox.y + rightBox.h * 0.5)
+        view.mouseMoved(with: try makeMoveEvent(at: p1))
+        XCTAssertEqual(recordedHovers.count, 2)
+        XCTAssertEqual(recordedHovers.last ?? nil, GridSelection(grid: [], x: 1, y: 0, w: 1, h: 1))
+
+        // 3. Moving onto the thin border between `[0]` and `[1]` must NOT emit a thin selection or clear the preview (`!doc->hover.Thin()`)
+        let borderPt = CGPoint(x: leftBox.x + leftBox.w, y: leftBox.y + leftBox.h * 0.5)
+        view.mouseMoved(with: try makeMoveEvent(at: borderPt))
+        XCTAssertEqual(recordedHovers.count, 2, "Thin-border hover must not overwrite or clear status bar preview (upstream/src/tscanvas.h:102)")
+
+        // 4. `mouseExited` clears hover preview (`nil`) so selection status is restored
+        let exitEvent = try XCTUnwrap(NSEvent.enterExitEvent(
+            with: .mouseExited,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 2.0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            trackingNumber: 1,
+            userData: nil
+        ))
+        view.mouseExited(with: exitEvent)
+        XCTAssertEqual(recordedHovers.count, 3)
+        XCTAssertNil(recordedHovers.last!)
+
+        // 5. Re-hovering `[0]` then clicking (`mouseDown`) clears hover preview (`UpdateStatus(doc->selected, true)`)
+        view.mouseMoved(with: try makeMoveEvent(at: p0a))
+        XCTAssertEqual(recordedHovers.count, 4)
+        XCTAssertEqual(recordedHovers.last ?? nil, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        let topLeftClick = view.controller.presentedCamera.documentToScreen(p0a)
+        let downEvent = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: view.convert(CGPoint(x: topLeftClick.x, y: view.bounds.height - topLeftClick.y), to: nil as NSView?),
+            modifierFlags: [],
+            timestamp: 3.0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 3,
+            clickCount: 1,
+            pressure: 1
+        ))
+        view.mouseDown(with: downEvent)
+        XCTAssertEqual(recordedHovers.count, 5)
+        XCTAssertNil(recordedHovers.last!, "mouseDown must clear hover status preview so selection status is restored")
+    }
 }

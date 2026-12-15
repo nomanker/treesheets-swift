@@ -70,6 +70,7 @@ struct WorkbenchDialogSheetView: View {
     @State private var marginText: String = "0"
     @State private var printScaleText: String = "0"
     @State private var selectedTag: String = ""
+    @State private var selectedFilterTags: Set<String> = []
     @State private var selectedListValue: String = ""
     @State private var shortcutCommandID: String = "NEW"
     @State private var shortcutKeyInput: String = ""
@@ -185,6 +186,7 @@ struct WorkbenchDialogSheetView: View {
             secondaryTextInput = to
         case .filterByTag(let tags):
             selectedTag = tags.first ?? ""
+            selectedFilterTags = tags.first.map { [$0] } ?? []
         case .applyTagPrompt(let tags):
             selectedTag = tags.first ?? ""
         case .gridSizePrompt:
@@ -374,20 +376,42 @@ struct WorkbenchDialogSheetView: View {
         case .filterByTag(let tags):
             Text(localization.tr("Filter by Tag…"))
                 .font(.headline)
-            Picker(localization.tr("Tags"), selection: $selectedTag) {
-                ForEach(tags, id: \.self) { t in
-                    Text(t).tag(t)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(tags, id: \.self) { t in
+                        Toggle(t, isOn: Binding(
+                            get: { selectedFilterTags.contains(t) },
+                            set: { on in
+                                if on {
+                                    selectedFilterTags.insert(t)
+                                } else {
+                                    selectedFilterTags.remove(t)
+                                }
+                            }
+                        ))
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxHeight: 180)
             dialogButtons(primaryTitle: localization.tr("Apply")) {
                 guard let doc = workbench.activeDocument else { closeSheet(); return }
+                guard !selectedFilterTags.isEmpty else {
+                    closeSheet()
+                    return
+                }
                 do {
                     let fOpts = FilterOptions(
                         union: workbench.settings.filterUnion,
                         showSubgrids: workbench.settings.filterShowSubgrids,
                         showRows: workbench.settings.filterShowRows
                     )
-                    try doc.applyFilter(.tag(selectedTag), options: fOpts, variables: workbench.variables(for: doc))
+                    try doc.applyFilter(
+                        .tags(selectedFilterTags),
+                        options: fOpts,
+                        viewOptions: workbench.settings.viewOptions,
+                        variables: workbench.variables(for: doc)
+                    )
                     workbench.bumpRevision()
                     closeSheet()
                 } catch {

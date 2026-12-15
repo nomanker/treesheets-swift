@@ -24,6 +24,9 @@ public protocol MetalCanvasDelegate: AnyObject {
     func canvas(_ document: SheetDocument, didInsertPicture picture: TreeSheetsCore.Picture)
     /// Optional delegate hook supplying the localized `Edit` context menu (`tagPopup == false`) or Quick Tag popup menu (`tagPopup == true`).
     func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu?
+    /// Called when the hovered non-thin cell selection changes (or becomes `nil` on mouse exit / blank margin)
+    /// for live Status Bar preview (`upstream/src/tscanvas.h:102-104`, `tsframe.h:2431-2462`).
+    func canvas(_ document: SheetDocument, didHoverSelection selection: GridSelection?)
 }
 
 public extension MetalCanvasDelegate {
@@ -35,6 +38,7 @@ public extension MetalCanvasDelegate {
     func canvas(_ document: SheetDocument, didDropFileURLs urls: [URL]) {}
     func canvas(_ document: SheetDocument, didInsertPicture picture: TreeSheetsCore.Picture) {}
     func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu? { nil }
+    func canvas(_ document: SheetDocument, didHoverSelection selection: GridSelection?) {}
 }
 
 public struct CanvasHostConfiguration: Equatable {
@@ -75,6 +79,7 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
     public var onDropFiles: ((SheetDocument, [URL]) -> Void)?
     public var onInsertPicture: ((SheetDocument, TreeSheetsCore.Picture) -> Void)?
     public var onContextMenu: ((SheetDocument, Bool) -> NSMenu?)?
+    public var onHoverSelection: ((SheetDocument, GridSelection?) -> Void)?
 
     public init(
         onActivate: ((SheetDocument) -> Void)? = nil,
@@ -83,7 +88,8 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
         onOpenExternalLink: ((SheetDocument, String) -> Void)? = nil,
         onDropFiles: ((SheetDocument, [URL]) -> Void)? = nil,
         onInsertPicture: ((SheetDocument, TreeSheetsCore.Picture) -> Void)? = nil,
-        onContextMenu: ((SheetDocument, Bool) -> NSMenu?)? = nil
+        onContextMenu: ((SheetDocument, Bool) -> NSMenu?)? = nil,
+        onHoverSelection: ((SheetDocument, GridSelection?) -> Void)? = nil
     ) {
         self.onActivate = onActivate
         self.onMutate = onMutate
@@ -92,6 +98,7 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
         self.onDropFiles = onDropFiles
         self.onInsertPicture = onInsertPicture
         self.onContextMenu = onContextMenu
+        self.onHoverSelection = onHoverSelection
     }
 
     public var handlesCanvasCommands: Bool {
@@ -125,6 +132,10 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
     public func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu? {
         onContextMenu?(document, tagPopup)
     }
+
+    public func canvas(_ document: SheetDocument, didHoverSelection selection: GridSelection?) {
+        onHoverSelection?(document, selection)
+    }
 }
 
 /// SwiftUI bridge hosting the 120Hz Apple Metal 2D interactive TreeSheets canvas (`MetalCanvasView`).
@@ -143,6 +154,7 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
     public let onDropFiles: ((SheetDocument, [URL]) -> Void)?
     public let onInsertPicture: ((SheetDocument, TreeSheetsCore.Picture) -> Void)?
     public let onContextMenu: ((SheetDocument, Bool) -> NSMenu?)?
+    public let onHoverSelection: ((SheetDocument, GridSelection?) -> Void)?
 
     public init(
         document: SheetDocument,
@@ -153,7 +165,8 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         onOpenExternalLink: ((SheetDocument, String) -> Void)? = nil,
         onDropFiles: ((SheetDocument, [URL]) -> Void)? = nil,
         onInsertPicture: ((SheetDocument, TreeSheetsCore.Picture) -> Void)? = nil,
-        onContextMenu: ((SheetDocument, Bool) -> NSMenu?)? = nil
+        onContextMenu: ((SheetDocument, Bool) -> NSMenu?)? = nil,
+        onHoverSelection: ((SheetDocument, GridSelection?) -> Void)? = nil
     ) {
         self.document = document
         self.configuration = configuration
@@ -164,6 +177,7 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         self.onDropFiles = onDropFiles
         self.onInsertPicture = onInsertPicture
         self.onContextMenu = onContextMenu
+        self.onHoverSelection = onHoverSelection
     }
 
     @MainActor
@@ -202,5 +216,6 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         proxy.onDropFiles = onDropFiles
         proxy.onInsertPicture = onInsertPicture
         proxy.onContextMenu = onContextMenu
+        proxy.onHoverSelection = onHoverSelection
     }
 }

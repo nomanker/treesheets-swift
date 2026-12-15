@@ -117,6 +117,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     private var currentKeyEvent: NSEvent? = nil
     private var lastAppliedRevisionToken: Int = -1
     private var lastAppliedDocumentRevision: Int = -1
+    private var lastNotifiedHoverSelection: GridSelection? = nil
     private nonisolated(unsafe) var focusObserver: NSObjectProtocol? = nil
     private nonisolated(unsafe) var resignKeyObserver: NSObjectProtocol? = nil
     private nonisolated(unsafe) var resignActiveObserver: NSObjectProtocol? = nil
@@ -257,6 +258,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         controller.syncDocumentAndConfiguration(document: nextDocument, configuration: nextConfiguration)
         lastAppliedRevisionToken = nextConfiguration.revisionToken
         lastAppliedDocumentRevision = nextDocument.revision
+        if switchedDocument {
+            lastNotifiedHoverSelection = nil
+        }
 
         if (becameFocusedPane || switchedDocument) && nextConfiguration.isFocusedPane {
             claimInitialFocusIfAppropriate()
@@ -576,6 +580,19 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             self.toolTip = nextTooltip
         }
         refreshCursor(at: pt, modifiers: event.modifierFlags)
+        // `upstream/src/tscanvas.h:102-104`, `tsframe.h:2431-2462`:
+        // notify live hover status bar preview only when entering a different non-thin cell
+        // (never thrashing within the same cell, and leaving status bar untouched over thin borders).
+        let nextHoverSel = controller.hoveredSelection
+        if let sel = nextHoverSel, !sel.isThin {
+            if sel != lastNotifiedHoverSelection {
+                lastNotifiedHoverSelection = sel
+                delegate?.canvas(document, didHoverSelection: sel)
+            }
+        } else if nextHoverSel == nil, lastNotifiedHoverSelection != nil {
+            lastNotifiedHoverSelection = nil
+            delegate?.canvas(document, didHoverSelection: nil)
+        }
         // `upstream/src/document.h:1746-1752`: badge hover highlights repaint even when `hoverShadow` is off.
         if changed && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil || hadBadgeHover || controller.hasBadgeHover) {
             requestRender()
@@ -585,6 +602,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     override public func mouseExited(with event: NSEvent) {
         if self.toolTip != nil {
             self.toolTip = nil
+        }
+        if lastNotifiedHoverSelection != nil {
+            lastNotifiedHoverSelection = nil
+            delegate?.canvas(document, didHoverSelection: nil)
         }
         let hadBadgeHover = controller.hasBadgeHover
         if controller.clearHover() && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil || hadBadgeHover) {
@@ -607,6 +628,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
         window?.makeFirstResponder(self)
         delegate?.canvasDidActivate(document)
+        if lastNotifiedHoverSelection != nil {
+            lastNotifiedHoverSelection = nil
+            delegate?.canvas(document, didHoverSelection: nil)
+        }
 
         let pt = topLeftViewPoint(for: event)
         let outcome = controller.handlePointerDown(

@@ -11,6 +11,449 @@ public struct WrappedLine: Hashable, Codable, Sendable {
     }
 }
 
+/// Simplified Unicode Bidirectional Algorithm (UAX #9) matching `upstream/src/bidi.h:15-354`
+/// and `upstream/src/text.h:746-830` for visual-order caret navigation in RTL and mixed BiDi text.
+public enum TreeSheetsBidi {
+    public enum BidiClass: UInt8, Hashable, Sendable {
+        case L, R, AL, EN, ES, ET, AN, CS, NSM, BN, B, S, WS, ON
+    }
+
+    public struct Run: Hashable, Sendable {
+        public var start: Int
+        public var length: Int
+        public var level: Int
+
+        public var isRightToLeft: Bool { (level & 1) != 0 }
+
+        public init(start: Int, length: Int, level: Int) {
+            self.start = start
+            self.length = length
+            self.level = level
+        }
+    }
+
+    public struct Paragraph: Hashable, Sendable {
+        public var classes: [BidiClass]
+        public var levels: [UInt8]
+        public var base: Int
+
+        public var isEmpty: Bool { levels.isEmpty }
+    }
+
+    public struct CursorPlaces: Hashable, Sendable {
+        public var trailing: [Int]
+        public var leading: [Int]
+
+        /// `upstream/src/text.h:752-755` (`CursorPlaces::Place`).
+        public func place(at index: Int, lead: Bool) -> Int {
+            guard index >= 0 && index < leading.count && index < trailing.count else { return 0 }
+            if (lead || trailing[index] < 0) && leading[index] >= 0 {
+                return leading[index]
+            }
+            return max(trailing[index], 0)
+        }
+    }
+
+    /// Faithful port of `bidi::Classify` (`upstream/src/bidi.h:19-146`).
+    public static func classify(_ c: UInt32) -> BidiClass {
+        if c < 0x80 {
+            let lower = c | 0x20
+            if lower >= 0x61 && lower <= 0x7A { return .L }
+            if c >= 0x30 && c <= 0x39 { return .EN }
+            switch c {
+            case 0x2B, 0x2D: return .ES // '+', '-'
+            case 0x23, 0x24, 0x25: return .ET // '#', '$', '%'
+            case 0x2C, 0x2E, 0x2F, 0x3A: return .CS // ',', '.', '/', ':'
+            case 0x09, 0x0B, 0x1F: return .S
+            case 0x0A, 0x0D, 0x1C, 0x1D, 0x1E: return .B
+            case 0x20, 0x0C: return .WS
+            default: break
+            }
+            return (c < 0x20 || c == 0x7F) ? .BN : .ON
+        }
+        if c < 0xC0 {
+            if c == 0x85 { return .B }
+            if c < 0xA0 || c == 0xAD { return .BN }
+            if c == 0xA0 { return .CS }
+            if (c >= 0xA2 && c <= 0xA5) || c == 0xB0 || c == 0xB1 { return .ET }
+            if c == 0xB2 || c == 0xB3 || c == 0xB9 { return .EN }
+            if c == 0xAA || c == 0xB5 || c == 0xBA { return .L }
+            return .ON
+        }
+        if c == 0xD7 || c == 0xF7 { return .ON }
+        if (c >= 0x0300 && c <= 0x036F) || (c >= 0x0483 && c <= 0x0489) { return .NSM }
+        if c >= 0x0590 && c <= 0x05FF { // Hebrew
+            if (c >= 0x0591 && c <= 0x05BD) || c == 0x05BF || c == 0x05C1 || c == 0x05C2 ||
+                c == 0x05C4 || c == 0x05C5 || c == 0x05C7 {
+                return .NSM
+            }
+            return .R
+        }
+        if c >= 0x0600 && c <= 0x06FF { // Arabic
+            if c <= 0x0605 || (c >= 0x0660 && c <= 0x0669) || c == 0x066B || c == 0x066C || c == 0x06DD {
+                return .AN
+            }
+            if c == 0x0609 || c == 0x060A || c == 0x066A { return .ET }
+            if c == 0x060C { return .CS }
+            if c == 0x060E || c == 0x060F || c == 0x06DE || c == 0x06E9 { return .ON }
+            if (c >= 0x0610 && c <= 0x061A) || (c >= 0x064B && c <= 0x065F) || c == 0x0670 ||
+                (c >= 0x06D6 && c <= 0x06DC) || (c >= 0x06DF && c <= 0x06E4) || c == 0x06E7 ||
+                c == 0x06E8 || (c >= 0x06EA && c <= 0x06ED) {
+                return .NSM
+            }
+            if c >= 0x06F0 && c <= 0x06F9 { return .EN }
+            return .AL
+        }
+        if c >= 0x0700 && c <= 0x08FF {
+            if c == 0x0711 || (c >= 0x0730 && c <= 0x074A) || (c >= 0x07A6 && c <= 0x07B0) ||
+                (c >= 0x07EB && c <= 0x07F3) || c == 0x07FD || (c >= 0x0816 && c <= 0x082D) ||
+                (c >= 0x0859 && c <= 0x085B) || (c >= 0x0898 && c <= 0x089F) ||
+                (c >= 0x08CA && c <= 0x08FF && c != 0x08E2) {
+                return .NSM
+            }
+            if c == 0x08E2 { return .AN }
+            if c >= 0x07C0 && c <= 0x085F { return .R }
+            return .AL
+        }
+        if (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) ||
+            (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE00 && c <= 0xFE0F) ||
+            (c >= 0xFE20 && c <= 0xFE2F) || (c >= 0xE0100 && c <= 0xE01EF) {
+            return .NSM
+        }
+        if c >= 0x2000 && c <= 0x2BFF {
+            if c <= 0x200A || c == 0x2028 || c == 0x205F { return .WS }
+            if c == 0x200E { return .L }
+            if c == 0x200F { return .R }
+            if c == 0x2029 { return .B }
+            if c <= 0x200D || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) {
+                return .BN
+            }
+            if (c >= 0x2030 && c <= 0x2034) || (c >= 0x20A0 && c <= 0x20CF) || c == 0x2212 || c == 0x2213 {
+                return c == 0x2212 ? .ES : .ET
+            }
+            if c == 0x2070 || (c >= 0x2074 && c <= 0x2079) || (c >= 0x2080 && c <= 0x2089) {
+                return .EN
+            }
+            if c == 0x207A || c == 0x207B || c == 0x208A || c == 0x208B { return .ES }
+            if c == 0x2044 { return .CS }
+            return (c >= 0x2100 && c <= 0x214F) ? .L : .ON
+        }
+        if c == 0x3000 { return .WS }
+        if c >= 0x3001 && c <= 0x3004 { return .ON }
+        if c >= 0x3008 && c <= 0x3020 { return .ON }
+        if c >= 0xD800 && c <= 0xDFFF { return .L }
+        if c >= 0xFB1D && c <= 0xFB4F {
+            if c == 0xFB1E { return .NSM }
+            return c == 0xFB29 ? .ES : .R
+        }
+        if c >= 0xFB50 && c <= 0xFDFF { return (c == 0xFD3E || c == 0xFD3F) ? .ON : .AL }
+        if c >= 0xFE50 && c <= 0xFE6F { return .ON }
+        if c >= 0xFE70 && c <= 0xFEFE { return .AL }
+        if c == 0xFEFF { return .BN }
+        if c >= 0xFF01 && c <= 0xFF20 {
+            if c >= 0xFF10 && c <= 0xFF19 { return .EN }
+            if c == 0xFF0B || c == 0xFF0D { return .ES }
+            if c >= 0xFF03 && c <= 0xFF05 { return .ET }
+            if c == 0xFF0C || c == 0xFF0E || c == 0xFF0F || c == 0xFF1A { return .CS }
+            return .ON
+        }
+        if c >= 0xFFF9 && c <= 0xFFFD { return .ON }
+        if c >= 0x10800 && c <= 0x10FFF {
+            if c >= 0x10D00 && c <= 0x10D3F { return .AL }
+            if c >= 0x10E60 && c <= 0x10E7E { return .AN }
+            return .R
+        }
+        if c >= 0x1E800 && c <= 0x1EFFF {
+            return (c >= 0x1EC70 && c <= 0x1EEFF) ? .AL : .R
+        }
+        if c >= 0x1F000 && c <= 0x1FAFF {
+            return (c >= 0x1F100 && c <= 0x1F10A) ? .EN : .ON
+        }
+        if c >= 0xE0000 && c <= 0xE007F { return .BN }
+        return .L
+    }
+
+    /// Faithful port of `bidi::Mirror` (`upstream/src/bidi.h:150-163`).
+    public static func mirror(_ c: UInt32) -> UInt32 {
+        switch c {
+        case 0x28: return 0x29; case 0x29: return 0x28
+        case 0x3C: return 0x3E; case 0x3E: return 0x3C
+        case 0x5B: return 0x5D; case 0x5D: return 0x5B
+        case 0x7B: return 0x7D; case 0x7D: return 0x7B
+        case 0xAB: return 0xBB; case 0xBB: return 0xAB
+        case 0x2039: return 0x203A; case 0x203A: return 0x2039
+        case 0x2045: return 0x2046; case 0x2046: return 0x2045
+        case 0x207D: return 0x207E; case 0x207E: return 0x207D
+        case 0x208D: return 0x208E; case 0x208E: return 0x208D
+        case 0x2264: return 0x2265; case 0x2265: return 0x2264
+        case 0x2308: return 0x2309; case 0x2309: return 0x2308
+        case 0x230A: return 0x230B; case 0x230B: return 0x230A
+        case 0x2329: return 0x232A; case 0x232A: return 0x2329
+        case 0x27E6: return 0x27E7; case 0x27E7: return 0x27E6
+        case 0x27E8: return 0x27E9; case 0x27E9: return 0x27E8
+        case 0x3008: return 0x3009; case 0x3009: return 0x3008
+        case 0x300A: return 0x300B; case 0x300B: return 0x300A
+        case 0x300C: return 0x300D; case 0x300D: return 0x300C
+        case 0x300E: return 0x300F; case 0x300F: return 0x300E
+        case 0x3010: return 0x3011; case 0x3011: return 0x3010
+        case 0xFF08: return 0xFF09; case 0xFF09: return 0xFF08
+        case 0xFF1C: return 0xFF1E; case 0xFF1E: return 0xFF1C
+        case 0xFF3B: return 0xFF3D; case 0xFF3D: return 0xFF3B
+        case 0xFF5B: return 0xFF5D; case 0xFF5D: return 0xFF5B
+        default: return c
+        }
+    }
+
+    /// Faithful port of `bidi::IsRightToLeft` (`upstream/src/bidi.h:206-212`).
+    public static func isRightToLeft(_ classes: [BidiClass]) -> Bool {
+        for c in classes {
+            if c == .L { return false }
+            if c == .R || c == .AL { return true }
+        }
+        return false
+    }
+
+    /// Faithful port of `bidi::ResolveLevels` (`upstream/src/bidi.h:217-295`).
+    public static func resolveLevels(_ initial: [BidiClass], base: Int) -> [UInt8] {
+        var t = initial
+        let n = t.count
+        let e: BidiClass = ((base & 1) != 0) ? .R : .L
+
+        // W1
+        for i in 0..<n {
+            if t[i] == .NSM || t[i] == .BN {
+                t[i] = (i == 0) ? e : t[i - 1]
+            }
+        }
+        // W2, W3
+        var strong = e
+        for i in 0..<n {
+            if t[i] == .L || t[i] == .R || t[i] == .AL { strong = t[i] }
+            if t[i] == .EN && strong == .AL { t[i] = .AN }
+        }
+        for i in 0..<n where t[i] == .AL {
+            t[i] = .R
+        }
+        // W4
+        if n >= 3 {
+            for i in 1..<(n - 1) {
+                if t[i - 1] == .EN && t[i + 1] == .EN && (t[i] == .ES || t[i] == .CS) {
+                    t[i] = .EN
+                } else if t[i - 1] == .AN && t[i + 1] == .AN && t[i] == .CS {
+                    t[i] = .AN
+                }
+            }
+        }
+        // W5
+        var i = 0
+        while i < n {
+            if t[i] != .ET {
+                i += 1
+                continue
+            }
+            var j = i
+            while j < n && t[j] == .ET { j += 1 }
+            if (i > 0 && t[i - 1] == .EN) || (j < n && t[j] == .EN) {
+                for k in i..<j { t[k] = .EN }
+            }
+            i = j
+        }
+        // W6
+        for k in 0..<n where t[k] == .ES || t[k] == .ET || t[k] == .CS {
+            t[k] = .ON
+        }
+        // W7
+        strong = e
+        for k in 0..<n {
+            if t[k] == .L || t[k] == .R { strong = t[k] }
+            if t[k] == .EN && strong == .L { t[k] = .L }
+        }
+        // N1, N2
+        func direction(_ idx: Int) -> BidiClass {
+            if idx < 0 || idx >= n { return e }
+            return t[idx] == .L ? .L : .R
+        }
+        i = 0
+        while i < n {
+            if t[i] != .B && t[i] != .S && t[i] != .WS && t[i] != .ON {
+                i += 1
+                continue
+            }
+            var j = i
+            while j < n && (t[j] == .B || t[j] == .S || t[j] == .WS || t[j] == .ON) { j += 1 }
+            let before = direction(i - 1)
+            let resolved = (before == direction(j)) ? before : e
+            for k in i..<j { t[k] = resolved }
+            i = j
+        }
+        // I1, I2
+        var levels = [UInt8](repeating: 0, count: n)
+        for k in 0..<n {
+            let c = t[k]
+            var level = base
+            if (base & 1) != 0 {
+                if c == .L || c == .EN || c == .AN { level += 1 }
+            } else {
+                if c == .R {
+                    level += 1
+                } else if c == .AN || c == .EN {
+                    level += 2
+                }
+            }
+            levels[k] = UInt8(level)
+        }
+        return levels
+    }
+
+    /// Faithful port of `bidi::VisualRuns` (`upstream/src/bidi.h:308-353`).
+    public static func visualRuns(
+        classes: [BidiClass],
+        levels: [UInt8],
+        base: Int,
+        start: Int,
+        end: Int
+    ) -> [Run] {
+        guard start < end else { return [] }
+        var lv = Array(levels[start..<end])
+        var trailing = true
+        for i in stride(from: end - start - 1, through: 0, by: -1) {
+            let c = classes[start + i]
+            if c == .S || c == .B {
+                lv[i] = UInt8(base)
+                trailing = true
+            } else if trailing && (c == .WS || c == .BN) {
+                lv[i] = UInt8(base)
+            } else {
+                trailing = false
+            }
+        }
+        var runs: [Run] = []
+        for i in 0..<lv.count {
+            if runs.isEmpty || runs[runs.count - 1].level != Int(lv[i]) {
+                runs.append(Run(start: start + i, length: 0, level: Int(lv[i])))
+            }
+            runs[runs.count - 1].length += 1
+        }
+        var highest = 0
+        var lowestOdd = 255
+        for r in runs {
+            highest = max(highest, r.level)
+            if (r.level & 1) != 0 { lowestOdd = min(lowestOdd, r.level) }
+        }
+        if highest >= lowestOdd {
+            for level in stride(from: highest, through: lowestOdd, by: -1) {
+                var i = 0
+                while i < runs.count {
+                    if runs[i].level < level {
+                        i += 1
+                        continue
+                    }
+                    var j = i
+                    while j < runs.count && runs[j].level >= level { j += 1 }
+                    runs[i..<j].reverse()
+                    i = j
+                }
+            }
+        }
+        return runs
+    }
+
+    /// Computes paragraph BiDi metadata if `scalars` contain any right-to-left characters (`upstream/src/text.h:607-624`).
+    public static func analyze(_ scalars: [Unicode.Scalar]) -> Paragraph {
+        guard !scalars.isEmpty else { return Paragraph(classes: [], levels: [], base: 0) }
+        // Fast ASCII check: pure ASCII never contains RTL characters.
+        var hasPotentialRTL = false
+        for s in scalars {
+            if s.value >= 0x0590 {
+                hasPotentialRTL = true
+                break
+            }
+        }
+        guard hasPotentialRTL else { return Paragraph(classes: [], levels: [], base: 0) }
+        let classes = scalars.map { classify($0.value) }
+        guard classes.contains(where: { $0 == .R || $0 == .AL }) else {
+            return Paragraph(classes: [], levels: [], base: 0)
+        }
+        let base = isRightToLeft(classes) ? 1 : 0
+        let levels = resolveLevels(classes, base: base)
+        return Paragraph(classes: classes, levels: levels, base: base)
+    }
+
+    /// Faithful port of `Text::GetCursorPlaces` (`upstream/src/text.h:758-773`).
+    public static func cursorPlaces(for paragraph: Paragraph, start: Int, end: Int) -> CursorPlaces {
+        let count = max(0, end - start)
+        var trailing = [Int](repeating: -1, count: count + 1)
+        var leading = [Int](repeating: -1, count: count + 1)
+        var left = 0
+        for r in visualRuns(classes: paragraph.classes, levels: paragraph.levels, base: paragraph.base, start: start, end: end) {
+            for k in 0..<r.length {
+                let c = (r.isRightToLeft ? (r.start + r.length - 1 - k) : (r.start + k)) - start
+                let lgap = left + k
+                leading[c] = r.isRightToLeft ? (lgap + 1) : lgap
+                trailing[c + 1] = r.isRightToLeft ? lgap : (lgap + 1)
+            }
+            left += r.length
+        }
+        return CursorPlaces(trailing: trailing, leading: leading)
+    }
+
+    /// Faithful port of `Text::ArrowKeyMove` (`upstream/src/text.h:791-817`) operating on Unicode scalar indices.
+    public static func arrowKeyMove(
+        scalars: [Unicode.Scalar],
+        lines: [WrappedLine],
+        position pos: Int,
+        leading: inout Bool,
+        dx: Int
+    ) -> Int {
+        let len = scalars.count
+        let b = analyze(scalars)
+        if !b.isEmpty {
+            let lineIdx = lines.lastIndex(where: { $0.start <= pos }) ?? 0
+            let lineStart = lineIdx < lines.count ? lines[lineIdx].start : 0
+            let lineEnd = lineIdx < lines.count ? min(len, lineStart + lines[lineIdx].text.unicodeScalars.count) : len
+            let clampedPos = max(lineStart, min(lineEnd, pos))
+            let cp = cursorPlaces(for: b, start: lineStart, end: lineEnd)
+            let from = cp.place(at: clampedPos - lineStart, lead: leading)
+            let to = from + (dx < 0 ? -1 : 1)
+            for c in 0..<(lineEnd - lineStart) {
+                let lead = cp.leading[c]
+                let trail = cp.trailing[c + 1]
+                if min(lead, trail) != min(from, to) || max(lead, trail) != max(from, to) {
+                    continue
+                }
+                let i = (lead == to) ? c : (c + 1)
+                leading = (lead == to) && (cp.place(at: i, lead: false) != to)
+                return lineStart + i
+            }
+            let effectiveDx = (b.base != 0) ? -dx : dx
+            leading = false
+            return max(0, min(len, pos + effectiveDx))
+        }
+        leading = false
+        return max(0, min(len, pos + dx))
+    }
+
+    /// Faithful port of `Text::ArrowKeyCollapse` (`upstream/src/text.h:821-829`) operating on Unicode scalar indices.
+    public static func arrowKeyCollapse(
+        scalars: [Unicode.Scalar],
+        lines: [WrappedLine],
+        from: Int,
+        to: Int,
+        dx: Int
+    ) -> Int {
+        let b = analyze(scalars)
+        let lineIdx = lines.lastIndex(where: { $0.start <= from }) ?? 0
+        let lineStart = lineIdx < lines.count ? lines[lineIdx].start : 0
+        let lineEnd = lineIdx < lines.count ? min(scalars.count, lineStart + lines[lineIdx].text.unicodeScalars.count) : scalars.count
+        if b.isEmpty || to > lineEnd {
+            return dx < 0 ? from : to
+        }
+        let cp = cursorPlaces(for: b, start: lineStart, end: lineEnd)
+        let fromLeft = cp.place(at: from - lineStart, lead: false) < cp.place(at: to - lineStart, lead: false)
+        return ((dx < 0) == fromLeft) ? from : to
+    }
+}
+
 public enum TreeSheetsTextNavigation {
     // MARK: - East-Asian Width Data (Unicode Standard / get-east-asian-width parity)
 
@@ -343,11 +786,17 @@ public enum TreeSheetsTextNavigation {
         let start = scalarOffset(in: text, fromUTF16: caret.start)
         let end = scalarOffset(in: text, fromUTF16: caret.end)
 
-        func place(_ anchor: Int, _ focus: Int? = nil) {
+        func place(_ anchor: Int, _ focus: Int? = nil, leading: Bool = false) {
             let f = focus ?? anchor
             caret.start = utf16Offset(in: chars, fromScalar: min(anchor, f))
             caret.end = utf16Offset(in: chars, fromScalar: max(anchor, f))
             caret.backward = f < anchor
+            caret.leading = (anchor == f) ? leading : false
+        }
+
+        func resolveLines() -> [WrappedLine] {
+            let resolved = visualLines?()
+            return (resolved?.isEmpty == false) ? resolved! : wrapLines(text, limit: width)
         }
 
         if command == "SELECTALL" {
@@ -360,24 +809,48 @@ public enum TreeSheetsTextNavigation {
             place(caret.backward ? end : start, 0)
         } else if command == "SEND" {
             place(caret.backward ? end : start, length)
+        } else if command == "SCUP" || command == "SCDOWN" {
+            // `upstream/src/document.h:3248-3250`: in text-edit mode only `SCLEFT`/`SCRIGHT` act; `SCUP`/`SCDOWN` are no-ops.
+            return true
         } else if command.hasSuffix("LEFT") || command.hasSuffix("RIGHT") {
             let dir = command.hasSuffix("LEFT") ? -1 : 1
             let extend = command.hasPrefix("S")
             let backward = (start == end) ? (dir < 0) : caret.backward
             let current = backward ? start : end
             let anchor = backward ? end : start
+            var nextLeading = false
             let next: Int
             if command.hasPrefix("M") || command.hasPrefix("SC") {
                 next = wordBoundary(in: chars, from: current, dir: dir)
             } else if !extend && start != end {
-                next = dir < 0 ? start : end
+                // `upstream/src/selection.h:288-291`, `text.h:821-829` (`ArrowKeyCollapse`):
+                // collapse selection to the visually left or right end (supports RTL & mixed BiDi).
+                let lines = resolveLines()
+                next = TreeSheetsBidi.arrowKeyCollapse(
+                    scalars: chars,
+                    lines: lines,
+                    from: start,
+                    to: end,
+                    dx: dir
+                )
+            } else if !extend {
+                // `upstream/src/selection.h:292-296`, `text.h:791-817` (`ArrowKeyMove`):
+                // move across the visually adjacent character on screen (supports RTL & mixed BiDi).
+                let lines = resolveLines()
+                nextLeading = caret.leading
+                next = TreeSheetsBidi.arrowKeyMove(
+                    scalars: chars,
+                    lines: lines,
+                    position: current,
+                    leading: &nextLeading,
+                    dx: dir
+                )
             } else {
                 next = max(0, min(length, current + dir))
             }
-            place(extend ? anchor : next, next)
+            place(extend ? anchor : next, next, leading: extend ? false : nextLeading)
         } else {
-            let resolvedLines = visualLines?()
-            let lines = (resolvedLines?.isEmpty == false) ? resolvedLines! : wrapLines(text, limit: width)
+            let lines = resolveLines()
             guard !lines.isEmpty else { return false }
             if command == "HOME" || command == "END" {
                 let pos = command == "HOME" ? start : end

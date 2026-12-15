@@ -62,6 +62,7 @@ struct MainWindowView: View {
                         StatusBarView(
                             workbench: workbench,
                             localization: localization,
+                            hoverStatusStore: workbench.hoverStatusStore,
                             windowWidth: windowWidth
                         )
                     }
@@ -107,10 +108,12 @@ struct MainWindowView: View {
 private struct StatusBarView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
+    @ObservedObject var hoverStatusStore: HoverStatusStore
     var windowWidth: CGFloat = 1024
 
     var body: some View {
         let _ = workbench.revisionToken
+        let _ = hoverStatusStore.selection
         let doc = workbench.activeDocument
         let fields = workbench.statusBarFields(for: doc)
 

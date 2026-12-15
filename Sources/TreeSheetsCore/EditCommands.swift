@@ -326,30 +326,41 @@ public enum TreeSheetsEditCommands {
                     }
                     d.doc.root.modifyCell(at: s.grid) { $0.grid = curGrid }
                     d.doc.selection = nextSel
-                    if d.filtered != nil {
-                        var tracker = CellPathTracker(trackedSet: d.filtered)
+                    if d.filtered != nil || d.filteredRaw != nil {
+                        var tracker = d.makeFilterPathTracker()
                         tracker.didPermuteIndices(in: s.grid, oldToNew: perm)
-                        d.updateFilteredWithinChange(tracker.trackedSet)
+                        d.applyFilterPathTracker(tracker)
                     }
                 }
             } else if arrow.prefix == "SC" {
                 if dx != 0 {
                     if dx < 0 {
-                        s.w += s.x
-                        s.x = 0
+                        if s.x + s.w > 0 {
+                            s.w += s.x
+                            s.x = 0
+                        }
                     } else {
                         s.w = g.cols - s.x
                     }
                 } else {
                     if dy < 0 {
-                        s.h += s.y
-                        s.y = 0
+                        if s.y + s.h > 0 {
+                            s.h += s.y
+                            s.y = 0
+                        }
                     } else {
                         s.h = g.rows - s.y
                     }
                 }
                 d.doc.selection = s
             } else {
+                // `upstream/src/document.h:3198-3204`: Left on the top thin line or Up on the leftmost
+                // thin line at `(0, 0)` of a nested subgrid goes to the parent cell.
+                if arrow.prefix.isEmpty && s.isThin && s.x == 0 && s.y == 0 && !s.grid.isEmpty &&
+                    ((dx < 0 && s.h == 0) || (dy < 0 && s.w == 0)) {
+                    d.parent()
+                    return true
+                }
                 d.arrow(dx: dx, dy: dy, shift: arrow.prefix == "S", thin: options.thin)
             }
             return true
@@ -470,19 +481,28 @@ public enum TreeSheetsEditCommands {
             }
 
         case "DELGRID":
+            // `upstream/src/document.h:3611-3624`: require at least one selected cell with a subgrid.
+            guard !s.isThin else {
+                throw TreeSheetsError.invalidDimensions("Selected cell(s) have no subgrid.")
+            }
+            let directCells = d.doc.selectedCells(recursive: false)
+            guard directCells.contains(where: { $0.grid != nil }) else {
+                throw TreeSheetsError.invalidDimensions("Selected cell(s) have no subgrid.")
+            }
             try d.apply { $0.grid = nil }
 
         case "WRAP":
             try d.change {
-                var tracker = CellPathTracker(trackedSet: d.filtered)
+                var tracker = d.makeFilterPathTracker()
                 try TreeSheetsGrids.wrap(in: &d.doc, tracker: &tracker)
-                if let tracked = tracker.trackedSet {
-                    d.updateFilteredWithinChange(tracked)
-                }
+                d.applyFilterPathTracker(tracker)
             }
             d.begin(.end)
 
         case "COLLAPSE":
+            if s.isThin {
+                throw TreeSheetsError.invalidDimensions("Can't do that on a thin selection.")
+            }
             if s.w * s.h < 2 {
                 throw TreeSheetsError.invalidDimensions("More than one cell must be selected.")
             }
@@ -511,7 +531,13 @@ public enum TreeSheetsEditCommands {
                     let cols = owner.grid!.cols
                     let firstIdx = s.y * cols + s.x
                     if !joined.isEmpty {
-                        owner.grid!.cells[firstIdx].text += " " + joined
+                        let endPos = owner.grid!.cells[firstIdx].text.unicodeScalars.count
+                        TreeSheetsRichText.replaceText(
+                            &owner.grid!.cells[firstIdx],
+                            start: endPos,
+                            length: 0,
+                            inserted: " " + joined
+                        )
                     }
                     for y in s.y..<(s.y + s.h) {
                         for x in s.x..<(s.x + s.w) {
@@ -529,11 +555,9 @@ public enum TreeSheetsEditCommands {
                     w: s.w - (s.w > 1 ? 1 : 0),
                     h: s.h - (s.h > 1 ? 1 : 0)
                 )
-                var tracker = CellPathTracker(trackedSet: d.filtered)
+                var tracker = d.makeFilterPathTracker()
                 _ = try TreeSheetsGrids.removeCells(in: &d.doc, tracker: &tracker)
-                if let tracked = tracker.trackedSet {
-                    d.updateFilteredWithinChange(tracked)
-                }
+                d.applyFilterPathTracker(tracker)
                 d.doc.selection = GridSelection(grid: s.grid, x: s.x, y: s.y, w: 1, h: 1)
             }
 
@@ -675,45 +699,60 @@ public enum TreeSheetsEditCommands {
                     let oldRows = g.rows
                     TreeSheetsGrids.transpose(&transposed)
                     d.doc.root.modifyCell(at: s.grid) { $0.grid = transposed }
-                    if d.filtered != nil {
-                        var tracker = CellPathTracker(trackedSet: d.filtered)
+                    if d.filtered != nil || d.filteredRaw != nil {
+                        var tracker = d.makeFilterPathTracker()
                         tracker.didTranspose(in: s.grid, oldCols: oldCols, oldRows: oldRows)
-                        d.updateFilteredWithinChange(tracker.trackedSet)
+                        d.applyFilterPathTracker(tracker)
                     }
                     d.choose(!s.grid.isEmpty ? d.doc.selectionFor(path: s.grid) : nil)
                 } else {
+                    var transposedSubgrids: [(path: CellPath, oldCols: Int, oldRows: Int)] = []
                     d.doc.root.modifyCell(at: s.grid) { owner in
                         guard owner.grid != nil else { return }
                         let cols = owner.grid!.cols
                         for y in max(0, s.y)..<min(owner.grid!.rows, s.y + s.h) {
                             for x in max(0, s.x)..<min(cols, s.x + s.w) {
                                 let idx = y * cols + x
-                                if owner.grid!.cells[idx].grid != nil {
+                                if let sub = owner.grid!.cells[idx].grid {
+                                    transposedSubgrids.append((s.grid + [idx], sub.cols, sub.rows))
                                     TreeSheetsGrids.transpose(&owner.grid!.cells[idx].grid!)
                                 }
                             }
                         }
                     }
+                    if !transposedSubgrids.isEmpty && (d.filtered != nil || d.filteredRaw != nil) {
+                        var tracker = d.makeFilterPathTracker()
+                        for entry in transposedSubgrids {
+                            tracker.didTranspose(in: entry.path, oldCols: entry.oldCols, oldRows: entry.oldRows)
+                        }
+                        d.applyFilterPathTracker(tracker)
+                    }
                 }
             }
 
         case "SORT", "SORTD":
+            // `upstream/src/document.h:4335-4345`: require a 1xN or multi-row selection to sort.
+            if s.w != 1 && s.h <= 1 {
+                throw TreeSheetsError.invalidDimensions(
+                    "Can't sort: make a 1xN selection to indicate what column to sort on, and what rows to affect"
+                )
+            }
             let results = d.evaluatedFormulas(variables: options.variables)
             d.change {
                 guard var curGrid = d.doc.cell(at: s.grid)?.grid else { return }
-                var nextFilter = d.filtered
+                var tracker = d.makeFilterPathTracker()
+                var unusedFilter: Set<CellPath>? = nil
                 TreeSheetsGrids.sortGrid(
                     &curGrid,
                     selection: s,
                     descending: id == "SORTD",
                     gridPath: s.grid,
                     evaluated: results,
-                    filtered: &nextFilter
+                    filtered: &unusedFilter,
+                    tracker: &tracker
                 )
                 d.doc.root.modifyCell(at: s.grid) { $0.grid = curGrid }
-                if d.filtered != nil {
-                    d.updateFilteredWithinChange(nextFilter)
-                }
+                d.applyFilterPathTracker(tracker)
             }
 
         case "HIFY", "FLATTEN":

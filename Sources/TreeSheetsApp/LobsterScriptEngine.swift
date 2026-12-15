@@ -2477,18 +2477,56 @@ final class AgentSocketServer {
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
-            let tag = (args["tag"] as? String) ?? ""
             let fOpts = FilterOptions(
                 union: workbench.settings.filterUnion,
                 showSubgrids: workbench.settings.filterShowSubgrids,
                 showRows: workbench.settings.filterShowRows
             )
             do {
-                try doc.applyFilter(.tag(tag), options: fOpts, variables: workbench.variables(for: doc))
+                if let tagList = args["tags"] as? [String] {
+                    try doc.applyFilter(
+                        .tags(Set(tagList)),
+                        options: fOpts,
+                        viewOptions: workbench.settings.viewOptions,
+                        variables: workbench.variables(for: doc)
+                    )
+                } else {
+                    let tag = (args["tag"] as? String) ?? ""
+                    try doc.applyFilter(
+                        .tag(tag),
+                        options: fOpts,
+                        viewOptions: workbench.settings.viewOptions,
+                        variables: workbench.variables(for: doc)
+                    )
+                }
             } catch {
                 workbench.statusMessage = workbench.localization.tr(error.localizedDescription)
             }
             workbench.bumpRevision()
+
+        case "setHoverSelection":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let clear = args["clear"] as? Bool, clear {
+                workbench.updateHoverStatus(for: doc, selection: nil)
+            } else {
+                let gridPath = (args["grid"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+                let x = (args["x"] as? NSNumber)?.intValue ?? 0
+                let y = (args["y"] as? NSNumber)?.intValue ?? 0
+                let w = (args["w"] as? NSNumber)?.intValue ?? 1
+                let h = (args["h"] as? NSNumber)?.intValue ?? 1
+                workbench.updateHoverStatus(for: doc, selection: GridSelection(grid: gridPath, x: x, y: y, w: w, h: h))
+            }
+
+        case "setStatusMessage":
+            workbench.statusMessage = (args["text"] as? String) ?? ""
+
+        case "setSearch":
+            workbench.settings.viewOptions.search = (args["text"] as? String) ?? ""
+
+        case "setReplace":
+            workbench.replaceText = (args["text"] as? String) ?? ""
 
         case "editNote":
             guard let doc = workbench.activeDocument else {
@@ -2865,6 +2903,8 @@ final class AgentSocketServer {
             "photo": photoDict,
             "statusMessage": workbench.statusMessage,
             "statusBarFields": workbench.statusBarFields(for: doc),
+            "revisionToken": workbench.revisionToken,
+            "searchQuery": workbench.settings.viewOptions.search,
             "windowMinimized": workbench.isWindowMinimized,
             "trayVisible": workbench.trayIconController.isVisible,
             "recentFiles": workbench.settings.recentFiles,

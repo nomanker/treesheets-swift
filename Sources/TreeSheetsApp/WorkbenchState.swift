@@ -607,6 +607,36 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
     func readSVGData() -> Data? { storedSVGData }
 }
 
+/// Isolated hover-status observable so live pointer hover updates (`upstream/src/tscanvas.h:102-104`,
+/// `tsframe.h:2431-2462`) ONLY invalidate `StatusBarView` without triggering full-window SwiftUI or Metal redraws.
+@MainActor
+final class HoverStatusStore: ObservableObject {
+    @Published var documentID: String? = nil
+    @Published var selection: GridSelection? = nil
+
+    func update(documentID nextDocID: String?, selection nextSelection: GridSelection?) {
+        if let nextSelection, !nextSelection.isThin, let nextDocID {
+            if documentID != nextDocID || selection != nextSelection {
+                documentID = nextDocID
+                selection = nextSelection
+            }
+        } else if selection != nil || documentID != nil {
+            documentID = nil
+            selection = nil
+        }
+    }
+
+    func clearIfActive(for targetDocID: String? = nil) {
+        if let targetDocID, self.documentID != targetDocID {
+            return
+        }
+        if selection != nil || documentID != nil {
+            documentID = nil
+            selection = nil
+        }
+    }
+}
+
 enum ImageSizePromptMode: String, Sendable {
     case viewScalePercent
     case resampleWidth
@@ -668,6 +698,7 @@ final class WorkbenchState: ObservableObject {
     lazy var agentServer = AgentSocketServer(workbench: self)
     let globalHotKeyController = GlobalHotKeyController()
     let trayIconController = TrayIconController()
+    let hoverStatusStore = HoverStatusStore()
 
     /// Callback set by `AppMenuController` to rebuild native macOS `NSMenu`s when shortcuts, templates, or scripts change.
     var rebuildMenus: (() -> Void)? = nil
@@ -838,7 +869,22 @@ final class WorkbenchState: ObservableObject {
         )
     }
 
+    func updateHoverStatus(for doc: SheetDocument, selection: GridSelection?) {
+        guard doc.id == activeDocument?.id else {
+            if selection == nil {
+                hoverStatusStore.clearIfActive(for: doc.id)
+            }
+            return
+        }
+        if let selection, !selection.isThin {
+            hoverStatusStore.update(documentID: doc.id, selection: selection)
+        } else {
+            hoverStatusStore.clearIfActive(for: doc.id)
+        }
+    }
+
     func bumpRevision(persistSession shouldPersistSession: Bool = false) {
+        hoverStatusStore.clearIfActive()
         activeDocument?.maintainView()
         revisionToken &+= 1
         updateWindowTitle()
@@ -858,29 +904,46 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    // MARK: - Status Bar 5-Field Calculator (`main.tsx` lines 111–149)
+    // MARK: - Status Bar 5-Field Calculator (`upstream/src/tsframe.h:2431-2473`, `tscanvas.h:102-104`)
 
-    /// Computes `[statusMessage, editedTimestamp, columnWidthRange, relativeSizeRange, charsOrCellsCount]`
-    /// matching `StatusBar()` in `treesheet/src/main.tsx` 1:1!
+    /// Computes `[statusMessage, editedTimestamp, columnWidthRange, relativeSizeRange, charsOrCellsCount]`.
+    /// When hovering a non-thin cell (`hoverStatusStore`), Fields 1–3 reflect the hovered cell while Field 0
+    /// (`statusMessage`) and Field 4 (`cells`/`chars`) remain bound to the active selection (`UpdateStatus(doc->hover, false)`).
     func statusBarFields(for doc: SheetDocument?) -> [String] {
         guard let doc else {
             return [statusMessage, "", "", "", ""]
         }
 
         let sel = doc.doc.selection
-        var selectedCells: [Cell] = []
-        if let sel, !sel.isThin {
-            for region in (doc.extraSelections + [sel]) where !region.isThin {
-                guard let regionGrid = doc.doc.cell(at: region.grid)?.grid else { continue }
-                let minY = max(0, region.y)
-                let maxY = min(regionGrid.rows, region.y + region.h)
-                let minX = max(0, region.x)
-                let maxX = min(regionGrid.cols, region.x + region.w)
-                guard minY < maxY, minX < maxX else { continue }
-                for r in minY..<maxY {
-                    for c in minX..<maxX {
-                        selectedCells.append(regionGrid.cells[r * regionGrid.cols + c])
-                    }
+        let hoveredSel: GridSelection? = (hoverStatusStore.documentID == doc.id)
+            ? hoverStatusStore.selection.flatMap { $0.isThin ? nil : $0 }
+            : nil
+
+        let metricRegions: [GridSelection]
+        if let hoveredSel {
+            metricRegions = [hoveredSel]
+        } else if let sel, !sel.isThin {
+            metricRegions = (doc.extraSelections + [sel]).filter { !$0.isThin }
+        } else {
+            metricRegions = []
+        }
+
+        var metricCells: [Cell] = []
+        var metricWidths: [Int] = []
+        for region in metricRegions {
+            guard let regionGrid = doc.doc.cell(at: region.grid)?.grid else { continue }
+            let minY = max(0, region.y)
+            let maxY = min(regionGrid.rows, region.y + region.h)
+            let minX = max(0, region.x)
+            let maxX = min(regionGrid.cols, region.x + region.w)
+            guard minY < maxY, minX < maxX else { continue }
+            let widthHi = min(regionGrid.widths.count, maxX)
+            if minX < widthHi {
+                metricWidths.append(contentsOf: regionGrid.widths[minX..<widthHi])
+            }
+            for r in minY..<maxY {
+                for c in minX..<maxX {
+                    metricCells.append(regionGrid.cells[r * regionGrid.cols + c])
                 }
             }
         }
@@ -892,8 +955,8 @@ final class WorkbenchState: ObservableObject {
 
         // Field 1: `Edited <LocaleDate> <LocaleTime>`
         var editedField = ""
-        if !selectedCells.isEmpty {
-            let maxEdited = selectedCells.map(\.edited).max() ?? 0
+        if !metricCells.isEmpty {
+            let maxEdited = metricCells.map(\.edited).max() ?? 0
             if maxEdited > 0 {
                 let date = Date(timeIntervalSince1970: Double(maxEdited) / 1000.0)
                 let dateStr = DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .none)
@@ -907,23 +970,20 @@ final class WorkbenchState: ObservableObject {
 
         // Field 2: `Width <min>` or `Width <min>-<max>`
         var widthField = ""
-        if !selectedCells.isEmpty, let sel, !sel.isThin, let g = doc.grid {
-            let loX = max(0, min(g.widths.count, sel.x))
-            let hiX = max(loX, min(g.widths.count, sel.x + sel.w))
-            if loX < hiX {
-                let rangeStr = formatRange(Array(g.widths[loX..<hiX]))
-                widthField = localization.tr("Width %s").replacingOccurrences(of: "%s", with: rangeStr)
-            }
+        if !metricWidths.isEmpty {
+            let rangeStr = formatRange(metricWidths)
+            widthField = localization.tr("Width %s").replacingOccurrences(of: "%s", with: rangeStr)
         }
 
         // Field 3: `Size <min>` or `Size <min>-<max>` (`-cell.size`)
         var sizeField = ""
-        if !selectedCells.isEmpty {
-            let rangeStr = formatRange(selectedCells.map { Int(-$0.size) })
+        if !metricCells.isEmpty {
+            let rangeStr = formatRange(metricCells.map { Int(-$0.size) })
             sizeField = localization.tr("Size %s").replacingOccurrences(of: "%s", with: rangeStr)
         }
 
         // Field 4: `<N> characters` when inline-editing with non-empty text selection, else `<w * h> cells`
+        // Always computed from `doc.doc.selection` (`UpdateStatus(doc->hover, false)` keeps `updateamount == false`).
         var countField = ""
         var selectedChars = 0
         if let editState = doc.editing, let one = doc.one {
@@ -3272,8 +3332,8 @@ final class WorkbenchState: ObservableObject {
         case "RESIZEVIEW": return "IMGRESIZE"
         case "IMGDIM": return "IMAGESCW"
         case "FILTERSEARCH": return "FILTERS"
-        case "FILTERTAG": return "FILTERBYTAGS"
-        case "FILTERDATE": return "FILTERRANGE"
+        case "FILTERTAG", "TAGFILTER": return "FILTERBYTAGS"
+        case "FILTERDATE", "FILTEREDITRANGE": return "FILTERRANGE"
         case "FILTEREDITED": return "FILTER10"
         case "FILTERCLEAR": return "FILTEROFF"
         case "MINIMIZEONCLOSE": return "MINCLOSE"
@@ -3881,6 +3941,22 @@ final class WorkbenchState: ObservableObject {
             replaceText = ""
             return
         case "SEARCHNEXT", "SEARCHPREV":
+            // `upstream/src/document.h:2807-2821`: when search string is empty, seed search from the single selected cell.
+            if settings.viewOptions.search.isEmpty {
+                if let cell = doc.one, let path = doc.onePath {
+                    let evaluated = doc.evaluatedFormulas(variables: variables(for: doc))
+                    let text = evaluated[path] ?? cell.text
+                    if text.isEmpty {
+                        statusMessage = localization.tr("No text to search for.")
+                    } else {
+                        settings.viewOptions.search = text
+                        if findMode == nil { findMode = .find }
+                    }
+                } else {
+                    statusMessage = localization.tr("You need to select one cell if you want to search for its text.")
+                }
+                return
+            }
             let match = doc.findNext(
                 term: settings.viewOptions.search,
                 caseSensitive: settings.viewOptions.caseSensitive,
@@ -3894,8 +3970,17 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL":
+            // `upstream/src/document.h:2866-2887`: report missing search/selection and replacement result.
+            if settings.viewOptions.search.isEmpty {
+                statusMessage = localization.tr("No search.")
+                return
+            }
+            if id != "REPLACEALL" && doc.grid == nil {
+                statusMessage = localization.tr("This operation requires a selection.")
+                return
+            }
             if let mode = ReplaceMode(rawValue: id) {
-                _ = doc.replace(
+                let count = doc.replace(
                     mode: mode,
                     term: settings.viewOptions.search,
                     replacement: replaceText,
@@ -3904,6 +3989,9 @@ final class WorkbenchState: ObservableObject {
                     viewOptions: settings.viewOptions,
                     variables: variables(for: doc)
                 )
+                if mode != .onceAndNext && count > 0 {
+                    statusMessage = localization.tr("Text has been replaced.")
+                }
             }
             return
 
@@ -4177,8 +4265,12 @@ final class WorkbenchState: ObservableObject {
         case "HOVERSHADOW": settings.viewOptions.hoverShadow.toggle()
         case "ZOOMSCR": settings.zoomWheel.toggle()
         case "FLATCOPY": settings.flatCopy.toggle()
-        case "FILTERSHOWROWS": settings.filterShowRows.toggle()
-        case "FILTERSHOWSUBGRIDS": settings.filterShowSubgrids.toggle()
+        case "FILTERSHOWROWS":
+            settings.filterShowRows.toggle()
+            reapplyActiveFilterDisplayExpansion()
+        case "FILTERSHOWSUBGRIDS":
+            settings.filterShowSubgrids.toggle()
+            reapplyActiveFilterDisplayExpansion()
         case "FILTERUNION": settings.filterUnion.toggle()
         case "DEFAULTIMAGE_PNG": settings.defaultJPEG = false
         case "DEFAULTIMAGE_JPEG": settings.defaultJPEG = true
@@ -4251,6 +4343,19 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
+    private func reapplyActiveFilterDisplayExpansion() {
+        // `upstream/src/document.h:2962-2979` (`A_FILTERSHOWROWS` / `A_FILTERSHOWSUBGRIDS`):
+        // immediately re-run `RecomputeFilteredDisplay` on open documents with active filters.
+        let fOpts = FilterOptions(
+            union: settings.filterUnion,
+            showSubgrids: settings.filterShowSubgrids,
+            showRows: settings.filterShowRows
+        )
+        for doc in documents where doc.filtered != nil {
+            doc.recomputeFilteredDisplay(options: fOpts)
+        }
+    }
+
     private func handleFilterCommand(_ id: String, on doc: SheetDocument) throws {
         let fOpts = FilterOptions(
             union: settings.filterUnion,
@@ -4260,23 +4365,32 @@ final class WorkbenchState: ObservableObject {
         let vars = variables(for: doc)
         switch id {
         case "FILTEROFF":
-            try doc.applyFilter(.off, options: fOpts, variables: vars)
+            try doc.applyFilter(.off, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
         case "FILTERMATCHNEXT":
-            try doc.applyFilter(.nextMatch, options: fOpts, variables: vars)
+            let matched = try doc.applyFilter(.nextMatch, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
+            if matched == nil {
+                statusMessage = localization.tr("No matches for filter.")
+            }
         case "FILTERBYCELLBG":
-            try doc.applyFilter(.byCellBackground, options: fOpts, variables: vars)
+            try doc.applyFilter(.byCellBackground, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
         case "FILTERBYTEXT":
-            try doc.applyFilter(.byCellText, options: fOpts, variables: vars)
+            try doc.applyFilter(.byCellText, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
         case "FILTERBYSTYLE":
-            try doc.applyFilter(.byCellStyle, options: fOpts, variables: vars)
+            try doc.applyFilter(.byCellStyle, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
         case "FILTERNOTE":
-            try doc.applyFilter(.hasNote, options: fOpts, variables: vars)
+            try doc.applyFilter(.hasNote, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
         case "FILTERS":
-            try doc.applyFilter(.search(term: settings.viewOptions.search, caseSensitive: settings.viewOptions.caseSensitive), options: fOpts, variables: vars)
+            try doc.applyFilter(
+                .search(term: settings.viewOptions.search, caseSensitive: settings.viewOptions.caseSensitive),
+                options: fOpts,
+                viewOptions: settings.viewOptions,
+                restrictToView: settings.restrictSearchToView,
+                variables: vars
+            )
         case "FILTERM":
-            try doc.applyFilter(.moreRecent, options: fOpts, variables: vars)
+            try doc.applyFilter(.moreRecent, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
         case "FILTERL":
-            try doc.applyFilter(.lessRecent, options: fOpts, variables: vars)
+            try doc.applyFilter(.lessRecent, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
         case "FILTERBYTAGS":
             let tagNames = doc.doc.tags.map(\.name)
             guard !tagNames.isEmpty else {
@@ -4291,7 +4405,7 @@ final class WorkbenchState: ObservableObject {
             activeDialog = .filterDateRange(from: today, to: today)
         default:
             if id.hasPrefix("FILTER"), let pct = Int(id.dropFirst(6)) {
-                try doc.applyFilter(.recentPercent(pct), options: fOpts, variables: vars)
+                try doc.applyFilter(.recentPercent(pct), options: fOpts, viewOptions: settings.viewOptions, variables: vars)
             }
         }
     }

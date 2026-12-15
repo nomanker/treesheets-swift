@@ -1456,4 +1456,112 @@ final class WorkbenchUXParityTests: XCTestCase {
         let stateCleared = try session.command("getState")
         XCTAssertEqual((stateCleared["recentFiles"] as? [String]) ?? ["nonempty"], [])
     }
+
+    /// Wave 15: End-to-end headless `TreeSheetsApp` checks for Live Hover Status Bar preview (`upstream/src/tscanvas.h:102-104`,
+    /// `tsframe.h:2431-2473`), `SEARCHNEXT` empty-search cell seeding (`document.h:2807-2821`), `FILTEREDITRANGE`/`TAGFILTER` aliases,
+    /// live `FILTERSHOWROWS`/`FILTERSHOWSUBGRIDS` re-expansion (`document.h:2962-2979`), and `REPLACE*` status messages.
+    func testWave15HoverStatusBarLivePreviewFilterAliasesLiveExpansionAndSearchSeeding() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("treesheets-wave15-wb-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let configDir = tempDir.appendingPathComponent("config", isDirectory: true)
+        let ctsURL = tempDir.appendingPathComponent("wave15.cts")
+
+        var sheet = Sheet.makeEmpty(cols: 2, rows: 2, defaultWidth: 60)
+        sheet.root.grid!.widths = [45, 95]
+        sheet.root.grid![0, 0].text = "Alpha"
+        sheet.root.grid![0, 0].size = 0
+        sheet.root.grid![0, 0].edited = 1_700_000_000_000
+        sheet.root.grid![1, 0].text = "Bravo"
+        sheet.root.grid![1, 0].size = -3 // display Size = 3
+        sheet.root.grid![1, 0].edited = 1_700_086_400_000
+        var nested = try Grid(cols: 1, rows: 1, defaultWidth: 33)
+        nested.cells[0].text = "NestedCell"
+        nested.cells[0].size = 2 // display Size = -2
+        nested.cells[0].edited = 1_700_172_800_000
+        sheet.root.grid![1, 0].grid = nested
+        sheet.root.grid![0, 1].text = "Charlie"
+        sheet.root.grid![1, 1].text = "Alpha"
+        sheet.setTag("Alpha", background: 0xffe0e0, foreground: 0xcc0000)
+        try TreeSheetsCTS.writeCTS(sheet).write(to: ctsURL)
+
+        let session = try launchSession(userDataDir: configDir, isolated: true, files: [ctsURL])
+        defer { session.terminateAndWait() }
+        _ = try session.command("setLanguage", args: ["lang": "en"])
+
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 2, "h": 1])
+        let baseState = try session.command("setStatusMessage", args: ["text": "Transient Saved Message"])
+        let revBeforeHover = try XCTUnwrap(baseState["revisionToken"] as? Int)
+        let selFields = try XCTUnwrap(baseState["statusBarFields"] as? [String])
+        XCTAssertEqual(selFields[0], "Transient Saved Message")
+        XCTAssertEqual(selFields[2], "Width 45-95")
+        XCTAssertEqual(selFields[3], "Size 0-3")
+        XCTAssertEqual(selFields[4], "2 cells")
+
+        // 1. Hover over nested cell `[1, 0]` (`Width 33`, `Size -2`):
+        //    - MUST update Fields 1–3 to hovered nested cell
+        //    - MUST preserve Field 0 (`Transient Saved Message`) and Field 4 (`2 cells`) (`UpdateStatus(doc->hover, false)`)
+        //    - MUST NOT bump `workbench.revisionToken` (zero SwiftUI full-window / Metal redraw thrash!)
+        let hoverState = try session.command("setHoverSelection", args: ["grid": [1], "x": 0, "y": 0, "w": 1, "h": 1])
+        XCTAssertEqual(hoverState["revisionToken"] as? Int, revBeforeHover, "Hover status preview must NOT bump revisionToken")
+        let hoverFields = try XCTUnwrap(hoverState["statusBarFields"] as? [String])
+        XCTAssertEqual(hoverFields[0], "Transient Saved Message", "Hover must NOT overwrite transient Field 0 status message")
+        XCTAssertEqual(hoverFields[2], "Width 33", "Hover over nested cell must resolve Width from hovered cell's own grid")
+        XCTAssertEqual(hoverFields[3], "Size -2")
+        XCTAssertEqual(hoverFields[4], "2 cells", "Hover must preserve selection count in Field 4 (updateamount == false)")
+
+        // 2. Clearing hover (mouse exit) restores selection fields cleanly without bumping revisionToken
+        let clearedHover = try session.command("setHoverSelection", args: ["clear": true])
+        XCTAssertEqual(clearedHover["revisionToken"] as? Int, revBeforeHover)
+        XCTAssertEqual(clearedHover["statusBarFields"] as? [String], selFields)
+
+        // 3. Re-hover, then selecting/mutating restores selection status (`UpdateStatus(doc->selected, true)`)
+        let hoverRight = try session.command("setHoverSelection", args: ["grid": [], "x": 1, "y": 0, "w": 1, "h": 1])
+        XCTAssertEqual((hoverRight["statusBarFields"] as? [String])?[2], "Width 95")
+        let afterSelect = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        XCTAssertEqual((afterSelect["statusBarFields"] as? [String])?[2], "Width 45")
+
+        // 4. `SEARCHNEXT` with empty search string seeds search from single selected cell (`upstream/src/document.h:2807-2821`)
+        _ = try session.command("setSearch", args: ["text": ""])
+        let afterSeed = try session.command("runCommand", args: ["id": "SEARCHNEXT"])
+        XCTAssertEqual(afterSeed["searchQuery"] as? String, "Alpha", "SEARCHNEXT with empty query must seed search from selected cell")
+        XCTAssertEqual(afterSeed["findMode"] as? String, "find")
+        let afterNext = try session.command("runCommand", args: ["id": "SEARCHNEXT"])
+        XCTAssertEqual(afterNext["selectedPath"] as? [Int], [3], "Second SEARCHNEXT must jump to next 'Alpha' match at [3]")
+
+        // 5. `FILTERS` + live `FILTERSHOWROWS` / `FILTERSHOWSUBGRIDS` toggle re-expansion (`upstream/src/document.h:2962-2979`)
+        _ = try session.command("setSearch", args: ["text": "Bravo"])
+        _ = try session.command("setPreference", args: ["id": "FILTERSHOWROWS", "value": false])
+        _ = try session.command("setPreference", args: ["id": "FILTERSHOWSUBGRIDS", "value": false])
+        let afterFilterS = try session.command("runCommand", args: ["id": "FILTERS"])
+        XCTAssertEqual(afterFilterS["filteredPaths"] as? [String], ["1"])
+        let afterShowSub = try session.command("runCommand", args: ["id": "FILTERSHOWSUBGRIDS"])
+        XCTAssertEqual(afterShowSub["filteredPaths"] as? [String], ["1", "1.0"], "Toggling FILTERSHOWSUBGRIDS must immediately expand active filter")
+        let afterShowRows = try session.command("runCommand", args: ["id": "FILTERSHOWROWS"])
+        XCTAssertEqual(afterShowRows["filteredPaths"] as? [String], ["0", "1", "1.0"], "Toggling FILTERSHOWROWS must immediately expand active filter row")
+        _ = try session.command("runCommand", args: ["id": "FILTERSHOWROWS"])
+        let afterCollapsed = try session.command("runCommand", args: ["id": "FILTERSHOWSUBGRIDS"])
+        XCTAssertEqual(afterCollapsed["filteredPaths"] as? [String], ["1"], "Toggling both options off must collapse back to raw matches")
+
+        // 6. `FILTEREDITRANGE` & `TAGFILTER` aliases dispatch cleanly (`upstream/src/document.h:2908, 2940`)
+        let afterRangeCmd = try session.command("runCommand", args: ["id": "FILTEREDITRANGE"])
+        XCTAssertEqual((afterRangeCmd["activeDialog"] as? [String: Any])?["kind"] as? String, "filterDateRange")
+        let afterTagCmd = try session.command("runCommand", args: ["id": "TAGFILTER"])
+        XCTAssertEqual((afterTagCmd["activeDialog"] as? [String: Any])?["kind"] as? String, "filterByTag")
+        let afterMultiTag = try session.command("filterByTag", args: ["tags": ["Alpha"]])
+        XCTAssertEqual(afterMultiTag["filteredPaths"] as? [String], ["0", "3"])
+
+        // 7. `REPLACEALL` status messages & control-char filtering (`upstream/src/document.h:2866-2887`)
+        _ = try session.command("setSearch", args: ["text": ""])
+        let noSearchResp = try session.command("runCommand", args: ["id": "REPLACEALL"])
+        XCTAssertEqual(noSearchResp["statusMessage"] as? String, "No search.")
+        _ = try session.command("setSearch", args: ["text": "Alpha"])
+        _ = try session.command("setReplace", args: ["text": "Omega\u{0007}"])
+        _ = try session.command("runCommand", args: ["id": "REPLACEALL"])
+        let replacedCell = try session.command("getState", args: ["path": "0"])
+        XCTAssertEqual(replacedCell["cellText"] as? String, "Omega ", "REPLACEALL must filter control chars to spaces one-for-one (upstream/src/document.h:2871, text.h:24-29)")
+        XCTAssertEqual(replacedCell["statusMessage"] as? String, "Text has been replaced.")
+    }
 }

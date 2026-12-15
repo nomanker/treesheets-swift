@@ -300,6 +300,9 @@ private struct NotebookPaneView: View {
                                     workbench.activateDocument(targetDoc, focusCanvas: false)
                                 }
                                 return workbench.makeCanvasContextMenu(tagPopup: tagPopup)
+                            },
+                            onHoverSelection: { targetDoc, hoverSel in
+                                workbench.updateHoverStatus(for: targetDoc, selection: hoverSel)
                             }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

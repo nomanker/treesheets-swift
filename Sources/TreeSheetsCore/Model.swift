@@ -354,15 +354,31 @@ public struct CTSProtection: Hashable, Sendable {
 // MARK: - Text Caret & Print Settings
 
 /// UTF-16 or Unicode-scalar caret state for inline cell editing (`start` <= `end`, `backward` tracks focus side).
+/// `leading` matches `Selection::leadingcursor` (`upstream/src/selection.h:9-11`, `text.h:791-817`): when true at a BiDi
+/// direction boundary, the caret is positioned on the leading edge of the character at `start` rather than trailing `start - 1`.
 public struct Caret: Hashable, Codable, Sendable {
     public var start: Int
     public var end: Int
     public var backward: Bool
+    public var leading: Bool
 
-    public init(start: Int = 0, end: Int? = nil, backward: Bool = false) {
+    public init(start: Int = 0, end: Int? = nil, backward: Bool = false, leading: Bool = false) {
         self.start = start
         self.end = end ?? start
         self.backward = backward
+        self.leading = leading
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case start, end, backward, leading
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.start = try c.decode(Int.self, forKey: .start)
+        self.end = try c.decode(Int.self, forKey: .end)
+        self.backward = try c.decodeIfPresent(Bool.self, forKey: .backward) ?? false
+        self.leading = try c.decodeIfPresent(Bool.self, forKey: .leading) ?? false
     }
 }
 

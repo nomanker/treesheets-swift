@@ -1077,5 +1077,272 @@ final class CoreOperationsTests: XCTestCase {
         XCTAssertTrue(bullets.fragment.contains("<ul"))
         XCTAssertTrue(bullets.fragment.contains("<li>B"))
     }
+
+    // MARK: - Wave 15: Original C++ Filter/Search, Grid Transforms & BiDi/Clipboard Parity
+
+    func testWave15FiltersExactMathLiveExpansionMultiTagAndSearchParity() throws {
+        // 1. `ApplyEditFilter` exact index count & tie-breaking (`upstream/src/document.h:4941-4952`)
+        var s = Sheet.makeEmpty(cols: 5, rows: 2)
+        // All 10 cells share the SAME timestamp -> C++ keeps `i <= 10 * pct / 100`, NOT all 10 cells!
+        for i in 0..<10 {
+            s.root.grid!.cells[i].text = "C\(i)"
+            s.root.grid!.cells[i].edited = 1_700_000_000_000
+        }
+        let d = SheetDocument(doc: s)
+        try d.applyFilter(.recentPercent(10)) // 10 * 10 / 100 = 1 -> indices 0, 1 (2 cells)
+        XCTAssertEqual(d.filtered?.count, 2, "FILTER10 on 10 tied cells must keep indices 0..1 (upstream/src/document.h:4949-4950)")
+        XCTAssertEqual(d.filtered, Set([[0], [1]]))
+
+        // Distinct timestamps: top 20% of 10 cells -> 10 * 20 / 100 = 2 -> top 3 newest cells (`C9`, `C8`, `C7`)
+        for i in 0..<10 {
+            d.doc.root.grid!.cells[i].edited = Int64(1_700_000_000_000 + i * 1_000)
+        }
+        try d.applyFilter(.recentPercent(20))
+        XCTAssertEqual(d.filtered, Set([[9], [8], [7]]), "FILTER20 on 10 cells must keep top 3 newest (i <= 2)")
+
+        // Clamp to 1..99 (`upstream/src/document.h:4942`): FILTER50 -> 50%, then FILTERM (+1%) -> 51%, FILTERL (-1%) -> 50%
+        try d.applyFilter(.recentPercent(50))
+        XCTAssertEqual(d.filtered?.count, 6, "FILTER50 on 10 cells keeps i <= 5 (6 cells)")
+        try d.applyFilter(.recentPercent(150)) // clamps to 99 -> 10 * 99 / 100 = 9 -> 10 cells
+        XCTAssertEqual(d.filtered?.count, 10)
+        try d.applyFilter(.lessRecent) // 98 -> 10 * 98 / 100 = 9 -> 10 cells
+        try d.applyFilter(.recentPercent(1)) // 10 * 1 / 100 = 0 -> 1 cell (newest `C9`)
+        XCTAssertEqual(d.filtered, Set([[9]]))
+        try d.applyFilter(.lessRecent) // clamped at 1 -> still 1 cell
+        XCTAssertEqual(d.filtered, Set([[9]]))
+
+        // 2. `RecomputeFilteredDisplay` (`upstream/src/document.h:2962-2979, 4887-4915`):
+        //    Raw matches stay separate from expanded display so toggling `showRows` / `showSubgrids` is idempotent,
+        //    AND row-expanded sibling subgrids also expand when both `showRows` and `showSubgrids` are on!
+        var expSheet = Sheet.makeEmpty(cols: 2, rows: 2)
+        expSheet.root.grid!.cells[0].text = "MatchMe"
+        expSheet.root.grid!.cells[1].text = "RowSibling"
+        var siblingSub = try Grid(cols: 1, rows: 1)
+        siblingSub.cells[0].text = "SiblingChild"
+        expSheet.root.grid!.cells[1].grid = siblingSub
+        expSheet.root.grid!.cells[2].text = "OtherRowA"
+        expSheet.root.grid!.cells[3].text = "OtherRowB"
+        let expDoc = SheetDocument(doc: expSheet)
+
+        try expDoc.applyFilter(.search(term: "MatchMe", caseSensitive: true))
+        XCTAssertEqual(expDoc.filteredRaw, Set([[0]]))
+        XCTAssertEqual(expDoc.filtered, Set([[0]]))
+
+        // Toggle `showRows = true` live without re-running filter
+        expDoc.recomputeFilteredDisplay(options: FilterOptions(showSubgrids: false, showRows: true))
+        XCTAssertEqual(expDoc.filtered, Set([[0], [1]]), "showRows must reveal entire matching row")
+        XCTAssertEqual(expDoc.filteredRaw, Set([[0]]), "filteredRaw must stay untouched by display expansion")
+
+        // Toggle BOTH `showRows = true` AND `showSubgrids = true`: row sibling `[1]`'s subgrid `[1, 0]` must expand too!
+        expDoc.recomputeFilteredDisplay(options: FilterOptions(showSubgrids: true, showRows: true))
+        XCTAssertEqual(expDoc.filtered, Set([[0], [1], [1, 0]]), "upstream/src/document.h:4906-4907: subgrid of row-shown sibling must expand")
+
+        // Toggle both back off -> collapses cleanly back to raw match `[0]`!
+        expDoc.recomputeFilteredDisplay(options: FilterOptions(showSubgrids: false, showRows: false))
+        XCTAssertEqual(expDoc.filtered, Set([[0]]))
+
+        // 3. `FILTERUNION` (`upstream/src/document.h:4927-4933`) unions `filteredRaw` across filters
+        try expDoc.applyFilter(
+            .search(term: "OtherRowB", caseSensitive: true),
+            options: FilterOptions(union: true, showSubgrids: false, showRows: false)
+        )
+        XCTAssertEqual(expDoc.filteredRaw, Set([[0], [3]]))
+        XCTAssertEqual(expDoc.filtered, Set([[0], [3]]))
+
+        // 4. `FILTERS` respects `caseSensitive` AND `restrictToView` (`upstream/src/document.h:4960-4962`)
+        var scopedSheet = Sheet.makeEmpty(cols: 2, rows: 1)
+        scopedSheet.root.grid!.cells[0].text = "Alpha"
+        var sub = try Grid(cols: 2, rows: 1)
+        sub.cells[0].text = "alpha"
+        sub.cells[1].text = "Beta"
+        scopedSheet.root.grid!.cells[1].text = "Container"
+        scopedSheet.root.grid!.cells[1].grid = sub
+        let scopedDoc = SheetDocument(doc: scopedSheet)
+        scopedDoc.doc.view = [1] // zoomed into `Container`
+
+        try scopedDoc.applyFilter(.search(term: "ALPHA", caseSensitive: false), restrictToView: true)
+        XCTAssertEqual(scopedDoc.filtered, Set([[1, 0]]), "FILTERS with restrictToView must exclude [0] outside current view")
+        try scopedDoc.applyFilter(.search(term: "ALPHA", caseSensitive: true), restrictToView: true)
+        XCTAssertEqual(scopedDoc.filtered, Set([]), "Case-sensitive FILTERS must not match lowercase 'alpha'")
+
+        // 5. Multi-tag filter (`A_FILTERBYTAGS`, `upstream/src/document.h:2940-2957`)
+        var tagSheet = Sheet.makeEmpty(cols: 3, rows: 1)
+        tagSheet.setTag("Bug", background: 0xffe0e0, foreground: 0xcc0000)
+        tagSheet.setTag("Urgent", background: 0xfff3cc, foreground: 0x996600)
+        tagSheet.setTag("Done", background: 0xe0ffe0, foreground: 0x008800)
+        tagSheet.root.grid!.cells[0].text = "Bug"
+        tagSheet.root.grid!.cells[1].text = "Done"
+        tagSheet.root.grid!.cells[2].text = "Urgent"
+        let tagDoc = SheetDocument(doc: tagSheet)
+        try tagDoc.applyFilter(.tags(["Bug", "Urgent"]))
+        XCTAssertEqual(tagDoc.filtered, Set([[0], [2]]), "Multi-tag filter must match cells with ANY selected tag")
+
+        // 6. `FILTERMATCHNEXT` unfolds folded ancestors & zooms tiny matches (`upstream/src/document.h:3974-3982`)
+        var deepSheet = Sheet.makeEmpty(cols: 1, rows: 1)
+        var innerSub = try Grid(cols: 1, rows: 1)
+        innerSub.cells[0].text = "HiddenMatch"
+        innerSub.cells[0].size = 8
+        innerSub.folded = true
+        deepSheet.root.grid!.cells[0].text = "Folder"
+        deepSheet.root.grid!.cells[0].grid = innerSub
+        let deepDoc = SheetDocument(doc: deepSheet)
+        var tinyOpts = ViewOptions()
+        tinyOpts.baseSize = 12.0
+        try deepDoc.applyFilter(.search(term: "HiddenMatch", caseSensitive: true), viewOptions: tinyOpts)
+        deepDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        let jumped = try deepDoc.applyFilter(.nextMatch, viewOptions: tinyOpts)
+        XCTAssertEqual(jumped, [0, 0])
+        XCTAssertEqual(deepDoc.onePath, [0, 0])
+        XCTAssertEqual(deepDoc.doc.cell(at: [0])?.grid?.folded, false, "FILTERMATCHNEXT must unfold folded parent")
+        XCTAssertEqual(deepDoc.doc.view, [0], "FILTERMATCHNEXT must zoom tiny filtered match into legible view")
+    }
+
+    func testWave15GridTransformsBiDiNavigationAndPasteStyleParity() throws {
+        // 1. `DELGRID` rejects selection without subgrids (`upstream/src/document.h:3611-3624`)
+        let d = SheetDocument(doc: Sheet.makeEmpty(cols: 2, rows: 2))
+        d.doc.root.grid!.cells[0].text = "Plain"
+        d.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        XCTAssertThrowsError(try runCommand("DELGRID", on: d)) { err in
+            XCTAssertTrue(err.localizedDescription.contains("no subgrid"))
+        }
+        d.doc.root.grid!.cells[0].grid = try Grid(cols: 1, rows: 1)
+        try runCommand("DELGRID", on: d)
+        XCTAssertNil(d.doc.root.grid!.cells[0].grid)
+
+        // 2. `SORT` / `SORTD` rejects `s.w != 1 && s.h <= 1` (`upstream/src/document.h:4335-4345`)
+        //    and preserves stable order on equal keys (`upstream/src/grid.h:1276`)
+        let sortDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 2, rows: 3))
+        sortDoc.doc.root.grid![0, 0].text = "Same"
+        sortDoc.doc.root.grid![1, 0].text = "Same"
+        sortDoc.doc.root.grid![0, 1].text = "Alpha"
+        sortDoc.doc.root.grid![1, 1].text = "First"
+        sortDoc.doc.root.grid![0, 2].text = "Same"
+        sortDoc.doc.root.grid![1, 2].text = "Same"
+        sortDoc.doc.root.grid![0, 0].note = "row0"
+        sortDoc.doc.root.grid![0, 2].note = "row2"
+        sortDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1))
+        XCTAssertThrowsError(try runCommand("SORT", on: sortDoc))
+        sortDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 3))
+        try runCommand("SORT", on: sortDoc)
+        XCTAssertEqual(sortDoc.doc.root.grid![0, 0].text, "Alpha")
+        XCTAssertEqual(sortDoc.doc.root.grid![0, 1].note, "row0", "Stable sort must preserve relative order of equal rows")
+        XCTAssertEqual(sortDoc.doc.root.grid![0, 2].note, "row2")
+
+        // 3. `LEFT` on `(0,0)` horizontal thin line & `UP` on `(0,0)` vertical thin line in subgrid exit to parent (`upstream/src/document.h:3198-3204`)
+        var subSheet = Sheet.makeEmpty(cols: 2, rows: 2)
+        subSheet.root.grid!.cells[0].grid = try Grid(cols: 2, rows: 2)
+        let subDoc = SheetDocument(doc: subSheet)
+        subDoc.choose(GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 0)) // top thin line at (0,0)
+        try runCommand("LEFT", on: subDoc)
+        XCTAssertEqual(subDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "LEFT on top (0,0) thin line must exit to parent cell")
+        subDoc.choose(GridSelection(grid: [0], x: 0, y: 0, w: 0, h: 1)) // leftmost thin line at (0,0)
+        try runCommand("UP", on: subDoc)
+        XCTAssertEqual(subDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "UP on leftmost (0,0) thin line must exit to parent cell")
+
+        // 4. `ENTERGRID` on a thin line expands + creates subgrid in ONE atomic undo step (`upstream/src/document.h:3311-3336`)
+        let egDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 2, rows: 1))
+        egDoc.choose(GridSelection(grid: [], x: 0, y: 1, w: 1, h: 0)) // bottom thin line
+        try runCommand("ENTERGRID", on: egDoc)
+        XCTAssertEqual(egDoc.doc.root.grid?.rows, 2)
+        XCTAssertEqual(egDoc.doc.selection, GridSelection(grid: [2], x: 0, y: 0, w: 1, h: 1))
+        egDoc.undo()
+        XCTAssertEqual(egDoc.doc.root.grid?.rows, 1, "Single undo must revert thin-line ENTERGRID atomically")
+
+        // 5. `COLLAPSE` preserves rich-text runs on the first cell (`upstream/src/document.h:3158-3186`)
+        let colDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 2, rows: 1))
+        colDoc.doc.root.grid![0, 0].text = "Lead"
+        colDoc.doc.root.grid![0, 0].runs = [TextRun(start: 0, length: 4, style: TextStyleFlags.bold.rawValue)]
+        colDoc.doc.root.grid![1, 0].text = "Tail"
+        colDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1))
+        try runCommand("COLLAPSE", on: colDoc)
+        XCTAssertEqual(colDoc.doc.root.grid?.cols, 1)
+        XCTAssertEqual(colDoc.doc.root.grid?[0, 0].text, "Lead Tail")
+        XCTAssertEqual(colDoc.doc.root.grid?[0, 0].runs.first?.style, TextStyleFlags.bold.rawValue)
+
+        // 6. `TRANSPOSE` remaps `filtered` and `filteredRaw` inside selected subgrid (`upstream/src/document.h:3789-3803`)
+        var trSheet = Sheet.makeEmpty(cols: 2, rows: 1)
+        var trSub = try Grid(cols: 2, rows: 3)
+        trSub.cells[1].text = "Target" // (x: 1, y: 0) -> after transpose (x: 0, y: 1) -> index 1 * 3 + 0 = 3
+        trSheet.root.grid!.cells[0].grid = trSub
+        let trDoc = SheetDocument(doc: trSheet)
+        try trDoc.applyFilter(.search(term: "Target", caseSensitive: true))
+        XCTAssertEqual(trDoc.filtered, Set([[0, 1]]))
+        trDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        try runCommand("TRANSPOSE", on: trDoc)
+        XCTAssertEqual(trDoc.doc.cell(at: [0, 3])?.text, "Target")
+        XCTAssertEqual(trDoc.filtered, Set([[0, 3]]))
+        XCTAssertEqual(trDoc.filteredRaw, Set([[0, 3]]))
+
+        // 7. BiDi visual caret navigation (`upstream/src/bidi.h`, `text.h:791-830`, `selection.h:281-297`)
+        //    Pure Hebrew RTL "שלום" (4 scalars: logical 0..4, visually right-to-left):
+        //    At logical 0 (visual rightmost), pressing LEFT moves visually left -> logical 1!
+        //    At logical 2, pressing RIGHT moves visually right -> logical 1!
+        let hebrew = "שלום"
+        let hebrewScalars = Array(hebrew.unicodeScalars)
+        let para = TreeSheetsBidi.analyze(hebrewScalars)
+        XCTAssertFalse(para.isEmpty)
+        XCTAssertEqual(para.base, 1, "Hebrew paragraph must resolve to RTL base level 1 (upstream/src/bidi.h:206-212)")
+        XCTAssertEqual(TreeSheetsBidi.mirror(0x28), 0x29, "bidi::Mirror('(') == ')'")
+
+        var rtlCaret = Caret(start: 0, end: 0)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: hebrew, caret: &rtlCaret, command: "LEFT", width: 80))
+        XCTAssertEqual(rtlCaret.start, 1, "LEFT in RTL text must step visually left (logical +1)")
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: hebrew, caret: &rtlCaret, command: "LEFT", width: 80))
+        XCTAssertEqual(rtlCaret.start, 2)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: hebrew, caret: &rtlCaret, command: "RIGHT", width: 80))
+        XCTAssertEqual(rtlCaret.start, 1, "RIGHT in RTL text must step visually right (logical -1)")
+
+        // ArrowKeyCollapse on RTL selection [1, 3): visually `1` is to the RIGHT of `3`, so LEFT collapses to `3` and RIGHT collapses to `1`!
+        var collapseLeft = Caret(start: 1, end: 3)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: hebrew, caret: &collapseLeft, command: "LEFT", width: 80))
+        XCTAssertEqual(collapseLeft.start, 3, "LEFT on RTL selection [1, 3) collapses to visual-left end (logical 3)")
+        var collapseRight = Caret(start: 1, end: 3)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: hebrew, caret: &collapseRight, command: "RIGHT", width: 80))
+        XCTAssertEqual(collapseRight.start, 1, "RIGHT on RTL selection [1, 3) collapses to visual-right end (logical 1)")
+
+        // `SCUP` / `SCDOWN` in text edit mode are no-ops (`upstream/src/document.h:3248-3250`)
+        var scCaret = Caret(start: 2, end: 2)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: "Line1 Line2", caret: &scCaret, command: "SCUP", width: 6))
+        XCTAssertEqual(scCaret, Caret(start: 2, end: 2))
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: "Line1 Line2", caret: &scCaret, command: "SCDOWN", width: 6))
+        XCTAssertEqual(scCaret, Caret(start: 2, end: 2))
+
+        // 8. `PASTESTYLE` copies `note` and remaps `image` (`upstream/src/grid.h:1547-1557`)
+        let srcDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 1, rows: 1))
+        let pic = makeMockPNG(width: 12, height: 12)
+        srcDoc.doc.images = [pic]
+        srcDoc.doc.root.grid![0, 0].background = 0xffeeaa
+        srcDoc.doc.root.grid![0, 0].color = 0x112233
+        srcDoc.doc.root.grid![0, 0].style = TextStyleFlags.italic.rawValue
+        srcDoc.doc.root.grid![0, 0].note = "CopiedStyleNote"
+        srcDoc.doc.root.grid![0, 0].image = 0
+        srcDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        let copied = try srcDoc.copySelection()
+
+        let dstDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 1, rows: 1))
+        dstDoc.doc.root.grid![0, 0].text = "KeepMyText"
+        dstDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        try dstDoc.pasteStyle(from: copied.sheet)
+        XCTAssertEqual(dstDoc.doc.root.grid?[0, 0].text, "KeepMyText")
+        XCTAssertEqual(dstDoc.doc.root.grid?[0, 0].background, 0xffeeaa)
+        XCTAssertEqual(dstDoc.doc.root.grid?[0, 0].style, TextStyleFlags.italic.rawValue)
+        XCTAssertEqual(dstDoc.doc.root.grid?[0, 0].note, "CopiedStyleNote", "PASTESTYLE must copy note (upstream/src/grid.h:1555)")
+        XCTAssertEqual(dstDoc.doc.root.grid?[0, 0].image, 0, "PASTESTYLE must remap and copy image (upstream/src/grid.h:1554)")
+        XCTAssertEqual(dstDoc.doc.images.count, 1)
+
+        // 9. `COPYCT` continuous text copy with and without `FLATCOPY` (`upstream/src/document.h:1181-1196`)
+        var ctSheet = Sheet.makeEmpty(cols: 2, rows: 1)
+        ctSheet.root.grid![0, 0].text = "One"
+        var ctSub = try Grid(cols: 1, rows: 1)
+        ctSub.cells[0].text = "Nested"
+        ctSheet.root.grid![0, 0].grid = ctSub
+        ctSheet.root.grid![1, 0].text = "Two"
+        let ctDoc = SheetDocument(doc: ctSheet)
+        ctDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1))
+        let ctFull = try ctDoc.copySelection(mode: .continuousText)
+        XCTAssertEqual(ctFull.text, "One Nested Two ")
+        let ctFlat = try ctDoc.copySelection(mode: .continuousText, flatHidden: { _, _ in false })
+        XCTAssertEqual(ctFlat.text, "One Two ", "COPYCT with FLATCOPY must skip nested subgrid cells")
+    }
 }
 
