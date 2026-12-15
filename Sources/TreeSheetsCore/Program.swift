@@ -195,14 +195,15 @@ public enum TreeSheetsProgram {
                 out.runs = []
                 out.links = []
             } else if var g = out.grid,
-                      (right == nil || !right!.text.isEmpty || (right?.grid?.cols == g.cols && right?.grid?.rows == g.rows)) {
+                      (right == nil || (right?.grid?.cols == g.cols && right?.grid?.rows == g.rows) || !right!.text.isEmpty) {
+                // `upstream/src/evaluator.h:181-198`: elementwise grid-grid match takes priority over
+                // scalar broadcast even when `right` also carries non-empty header text.
+                let matchingRightGrid: Grid? = {
+                    guard let rg = right?.grid, rg.cols == g.cols && rg.rows == g.rows else { return nil }
+                    return rg
+                }()
                 g.cells = g.cells.enumerated().map { idx, child in
-                    let rhs: Cell?
-                    if let r = right, let rg = r.grid, r.text.isEmpty {
-                        rhs = rg.cells[idx]
-                    } else {
-                        rhs = right
-                    }
+                    let rhs: Cell? = matchingRightGrid?.cells[idx] ?? right
                     return applyOperation(op, left: child, right: rhs, vertical: vertical, depth: depth + 1)
                 }
                 out.grid = g

@@ -139,6 +139,9 @@ public enum TreeSheetsEditCommands {
                     if let failedPath = evalResult.failedPath, !failedPath.isEmpty {
                         d.reveal(failedPath)
                     }
+                } else {
+                    // `upstream/src/document.h:2480`: report completion on error-free evaluation.
+                    messageFn("Evaluation finished.")
                 }
             }
             options.variables = currentVars

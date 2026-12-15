@@ -20,6 +20,13 @@ final class LobsterScriptEngine {
     private var scriptClipboard: (cell: Cell, width: Int, images: [TreeSheetsCore.Picture])? = nil
     private var queuedUserFileNames: [String] = []
     private var agentResult: String = ""
+    private var lastAgentResult: String = ""
+
+    func takeLastAgentResult() -> String {
+        let out = lastAgentResult
+        lastAgentResult = ""
+        return out
+    }
 
     func queueUserFileName(_ path: String) {
         queuedUserFileNames.append(path)
@@ -59,10 +66,12 @@ final class LobsterScriptEngine {
 
         isRunning = true
         agentResult = ""
+        lastAgentResult = ""
         beginScriptSession()
 
         var succeeded = false
         defer {
+            lastAgentResult = agentResult
             finalizeScriptSession(commit: succeeded)
             isRunning = false
             workbench.bumpRevision()
@@ -462,8 +471,9 @@ final class LobsterScriptEngine {
             agentResult = stringArg(args, 0) ?? ""
             return nil
         case "CloseAgentSocket":
-            workbench.agentServer.stop()
-            workbench.agentServerRunning = false
+            // `upstream/src/treesheets_impl.h:479-486`: defer closing so the socket stays open
+            // until the reply to the currently running agent `eval` request is written.
+            workbench.agentServer.requestCloseAfterReply()
             return nil
         case "SetWindowSize":
             let w = max(320, intArg(args, 0, default: 1024))
@@ -700,7 +710,8 @@ final class LobsterScriptEngine {
             mutateDocument(d) { doc in
                 doc.doc.root.modifyCell(at: currentPath) { c in
                     let clamped = UInt8(clamping: max(0, min(6, x)))
-                    c.type = (clamped == 1 && !TreeSheetsProgram.isOperation(c.text)) ? 0 : clamped
+                    // `upstream/src/treesheets_impl.h:607`: infer against evaluated display text.
+                    c.type = (clamped == 1 && !TreeSheetsProgram.isOperation(prevDisplay)) ? 0 : clamped
                     if c.type == 6 && !c.text.hasPrefix("=") {
                         c.text = "=" + c.text
                     } else if c.type != 6 {
@@ -711,7 +722,9 @@ final class LobsterScriptEngine {
             return nil
 
         case "CreateGrid":
-            if currentGrid == nil && x > 0 && y > 0 {
+            // `upstream/src/script_interface.h:7`, `treesheets_impl.h:316`: max_new_grid_cells = 256 * 256.
+            let maxNewGridCells: Int64 = 256 * 256
+            if currentGrid == nil && x > 0 && y > 0 && Int64(x) <= maxNewGridCells && Int64(y) <= maxNewGridCells && Int64(x) * Int64(y) <= maxNewGridCells {
                 let colWidth = (parentGrid != nil && currentCol < parentGrid!.widths.count)
                     ? parentGrid!.widths[currentCol]
                     : workbench.settings.defaultColumnWidth
@@ -789,8 +802,10 @@ final class LobsterScriptEngine {
             return Int(-currentCell.size)
 
         case "SetRelativeSize":
+            // `upstream/src/lobster_impl.cpp:291`: clamp relative size to -10..10.
+            let clamped = max(-10, min(10, x))
             mutateDocument(d) { doc in
-                doc.doc.root.modifyCell(at: currentPath) { $0.size = Int32(-x) }
+                doc.doc.root.modifyCell(at: currentPath) { $0.size = Int32(-clamped) }
             }
             return nil
 
@@ -840,6 +855,10 @@ final class LobsterScriptEngine {
             return currentGrid?.border ?? 0
 
         case "SetBackgroundColor", "SetTextColor", "SetBorderColor":
+            // `upstream/src/treesheets_impl.h:371`: SetBorderColor is a no-op when current has no grid.
+            if method == "SetBorderColor" && currentGrid == nil {
+                return nil
+            }
             let col = uint32Arg(args, 0)
             let recursive = boolArg(args, 1)
             mutateDocument(d) { doc in
@@ -914,12 +933,13 @@ final class LobsterScriptEngine {
                                 internalLink: boolArg(args, 3)
                             )
                         } else {
-                            let val = UInt32(max(0, w))
+                            let spanStyleVal = UInt32(max(0, w))
+                            let spanColorVal = uint32Arg(args, 2)
                             TreeSheetsRichText.formatRange(&c, start: startScalar, end: endScalar) { run in
                                 if method == "SetSpanStyle" {
-                                    run.style = val
+                                    run.style = spanStyleVal
                                 } else {
-                                    run.color = val & 0xffffff
+                                    run.color = spanColorVal
                                 }
                             }
                         }
@@ -1042,6 +1062,10 @@ final class LobsterScriptEngine {
             return [Int(d.doc.autoExport & 3), (d.doc.autoExport & 4) != 0]
 
         case "SetAutoExport":
+            // `upstream/src/lobster_impl.cpp:511-514`: html must be 0, 1, or 2.
+            guard (0...2).contains(x) else {
+                throw TreeSheetsError.scriptError("ts.set_autoexport: html must be 0, 1 or 2, not \(x)")
+            }
             let val = UInt8(x & 3) | (boolArg(args, 1) ? 4 : 0)
             d.setAutoExport(val)
             return nil
@@ -1052,9 +1076,15 @@ final class LobsterScriptEngine {
             return true
 
         case "NewDocument":
+            let maxNewGridCells: Int64 = 256 * 256
+            let cols = max(1, x)
+            let rows = max(1, y)
+            guard Int64(cols) <= maxNewGridCells && Int64(rows) <= maxNewGridCells && Int64(cols) * Int64(rows) <= maxNewGridCells else {
+                throw TreeSheetsError.scriptError("ts.new_document: a \(x) x \(y) grid is invalid, cols and rows must be at least 1 and cols * rows at most \(maxNewGridCells)")
+            }
             drawnState = nil
             let newDoc = SheetDocument(
-                doc: Sheet.makeEmpty(cols: max(1, x), rows: max(1, y), defaultWidth: workbench.settings.defaultColumnWidth),
+                doc: Sheet.makeEmpty(cols: cols, rows: rows, defaultWidth: workbench.settings.defaultColumnWidth),
                 name: ""
             )
             workbench.addDocument(newDoc, insertFirst: true, activate: true)
@@ -1070,14 +1100,17 @@ final class LobsterScriptEngine {
                 guard let opened = try workbench.openDocument(
                     at: fileURL,
                     password: explicitPW,
-                    allowPasswordPrompt: false
+                    allowPasswordPrompt: !workbench.launchConfig.headless && explicitPW == nil
                 ) else {
                     return false
                 }
                 drawnState = nil
                 currentPath = []
                 cursorDocumentID = opened.id
-                return opened.fileURL?.standardizedFileURL.path == fileURL.path
+                // `upstream/src/lobster_impl.cpp:462-463`: match canonical resolved paths so macOS `/tmp` vs `/private/tmp` symlinks succeed.
+                let openedCanonical = opened.fileURL?.resolvingSymlinksInPath().standardizedFileURL.path
+                let targetCanonical = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+                return openedCanonical == targetCanonical
             } catch {
                 return false
             }
@@ -1207,6 +1240,24 @@ final class AgentSocketServer {
     private var acceptSource: DispatchSourceRead? = nil
     private let socketQueue = DispatchQueue(label: "org.treesheets.swift.agent-socket", qos: .userInitiated)
     private var clientSources: [Int32: DispatchSourceRead] = [:]
+    private var activeClientRequests: Int = 0
+    private var closeAfterReplyRequested: Bool = false
+
+    func requestCloseAfterReply() {
+        if activeClientRequests > 0 {
+            closeAfterReplyRequested = true
+        } else {
+            stop()
+            workbench.agentServerRunning = false
+        }
+    }
+
+    func finishDeferredCloseIfRequested() {
+        guard closeAfterReplyRequested && activeClientRequests == 0 else { return }
+        closeAfterReplyRequested = false
+        stop()
+        workbench.agentServerRunning = false
+    }
 
     init(workbench: WorkbenchState) {
         self.workbench = workbench
@@ -1228,8 +1279,22 @@ final class AgentSocketServer {
         _ = SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes)
         let token = randomBytes.map { String(format: "%02x", $0) }.joined()
 
+        // `upstream/src/agent_server.h:213-220`: write `.sock.token` with strict `0600` permissions BEFORE
+        // binding/listening on `.sock` so any client observing the socket can immediately read its token.
+        let tokenFD = open(tokFile, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
+        guard tokenFD >= 0 else {
+            let err = errno
+            throw TreeSheetsError.scriptError("Failed to create token file \(tokFile) (errno \(err)).")
+        }
+        _ = token.withCString { ptr in
+            Darwin.write(tokenFD, ptr, strlen(ptr))
+        }
+        _ = fchmod(tokenFD, mode_t(0o600))
+        close(tokenFD)
+
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
+            unlink(tokFile)
             throw TreeSheetsError.scriptError("Failed to create AF_UNIX socket (errno \(errno)).")
         }
 
@@ -1244,6 +1309,7 @@ final class AgentSocketServer {
         let maxSunLen = MemoryLayout.size(ofValue: addr.sun_path)
         guard pathUTF8.count <= maxSunLen else {
             close(fd)
+            unlink(tokFile)
             throw TreeSheetsError.scriptError("Agent socket path exceeds sun_path capacity.")
         }
         withUnsafeMutablePointer(to: &addr.sun_path) { sunPathPtr in
@@ -1262,30 +1328,19 @@ final class AgentSocketServer {
         guard bindResult == 0 else {
             let err = errno
             close(fd)
+            unlink(tokFile)
             throw TreeSheetsError.scriptError("Failed to bind agent socket at \(endpoint) (errno \(err)).")
         }
 
         _ = chmod(endpoint, mode_t(0o600))
-        guard listen(fd, 16) == 0 else {
+        // `upstream/src/agent_server.h:253`: listen with SOMAXCONN backlog.
+        guard listen(fd, SOMAXCONN) == 0 else {
             let err = errno
             close(fd)
             unlink(endpoint)
+            unlink(tokFile)
             throw TreeSheetsError.scriptError("Failed to listen on agent socket (errno \(err)).")
         }
-
-        // Write `.sock.token` with strict `0600` permissions
-        let tokenFD = open(tokFile, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
-        guard tokenFD >= 0 else {
-            let err = errno
-            close(fd)
-            unlink(endpoint)
-            throw TreeSheetsError.scriptError("Failed to create token file \(tokFile) (errno \(err)).")
-        }
-        _ = token.withCString { ptr in
-            Darwin.write(tokenFD, ptr, strlen(ptr))
-        }
-        _ = fchmod(tokenFD, mode_t(0o600))
-        close(tokenFD)
 
         self.listenFD = fd
         self.socketPath = endpoint
@@ -1388,6 +1443,7 @@ final class AgentSocketServer {
             for await lineData in lineStream {
                 let responseData = await server.processClientLine(lineData, expectedToken: expectedToken)
                 Self.writeAll(fd: clientFD, data: responseData)
+                await server.finishDeferredCloseIfRequested()
             }
             closer.closeIfNeeded()
             _ = await MainActor.run {
@@ -1456,10 +1512,15 @@ final class AgentSocketServer {
     // MARK: - Agent JSON Command Execution & State Inspection
 
     func processClientLine(_ lineData: Data, expectedToken: String) async -> Data {
+        activeClientRequests += 1
+        defer { activeClientRequests = max(0, activeClientRequests - 1) }
+
         var replyID = ""
+        var preserveAgentResult = false
         do {
-            guard let req = try JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
-                throw TreeSheetsError.scriptError("Invalid JSON request.")
+            guard let req = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any] else {
+                // `upstream/src/agent_server.h:330`
+                throw TreeSheetsError.scriptError("malformed request")
             }
             if let rawID = req["id"] {
                 replyID = "\(rawID)"
@@ -1477,8 +1538,16 @@ final class AgentSocketServer {
                 resultValue = "pong"
 
             case "eval":
-                let rawFile = (req["file"] as? String) ?? "agent.lobster"
+                // `upstream/src/agent_server.h:340-353`
+                guard workbench.activeDocument != nil else {
+                    throw TreeSheetsError.scriptError("no document open")
+                }
                 let code = (req["code"] as? String) ?? ""
+                let hasFile = (req["file"] as? String) != nil
+                guard !code.isEmpty || hasFile else {
+                    throw TreeSheetsError.scriptError("eval needs 'code' or 'file'")
+                }
+                let rawFile = (req["file"] as? String) ?? "agent"
                 let resolvedFile: String
                 if code.isEmpty,
                    !FileManager.default.fileExists(atPath: rawFile),
@@ -1487,7 +1556,9 @@ final class AgentSocketServer {
                 } else {
                     resolvedFile = rawFile
                 }
+                preserveAgentResult = true
                 resultValue = try await workbench.lobsterEngine.runScript(file: resolvedFile, code: code)
+                _ = workbench.lobsterEngine.takeLastAgentResult()
 
             case "command":
                 let name = (req["name"] as? String) ?? ""
@@ -1495,7 +1566,8 @@ final class AgentSocketServer {
                 resultValue = try await executeAutomationCommand(name: name, args: args)
 
             default:
-                throw TreeSheetsError.scriptError("unknown command")
+                // `upstream/src/agent_server.h:355`
+                throw TreeSheetsError.scriptError("unknown cmd")
             }
 
             let okPayload: [String: Any] = [
@@ -1506,11 +1578,13 @@ final class AgentSocketServer {
             ]
             return (try? JSONSerialization.data(withJSONObject: okPayload)) ?? Data("{\"ok\":false}".utf8)
         } catch {
+            // `upstream/src/agent_server.h:350-352`: preserve `ts.agent_result()` even when `eval` fails.
+            let partialResult = preserveAgentResult ? workbench.lobsterEngine.takeLastAgentResult() : ""
             let errPayload: [String: Any] = [
                 "id": replyID,
                 "ok": false,
                 "error": error.localizedDescription,
-                "result": ""
+                "result": partialResult
             ]
             return (try? JSONSerialization.data(withJSONObject: errPayload)) ?? Data("{\"ok\":false}".utf8)
         }
@@ -2074,6 +2148,13 @@ final class AgentSocketServer {
             }
             workbench.applyColor(colorVal, target: colorTarget, recursive: recursive)
 
+        case "applyDocumentBackgroundColor":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let colorVal = UInt32((args["color"] as? NSNumber)?.intValue ?? 0xffffff) & 0xffffff
+            workbench.applyDocumentBackgroundColor(colorVal, to: doc)
+
         case "sendCanvasKeyDown":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
@@ -2615,16 +2696,17 @@ final class AgentSocketServer {
                    let beh = SimulatedPasteboardAdapter.WriteBehavior(rawValue: behRaw) {
                     sim.behavior = beh
                 }
+                let extScale = (args["externalImageScale"] as? NSNumber)?.doubleValue ?? 1.0
                 if args["clearExternal"] as? Bool == true {
                     sim.setExternalContent()
                 } else if let extPNGPath = args["externalPNGPath"] as? String,
                           let pngBytes = try? Data(contentsOf: URL(fileURLWithPath: extPNGPath)) {
                     let extText = args["externalText"] as? String
-                    sim.setExternalContent(string: extText, imageData: pngBytes)
+                    sim.setExternalContent(string: extText, imageData: pngBytes, imageScale: extScale)
                 } else if let b64 = args["externalPNGBase64"] as? String,
                           let pngBytes = Data(base64Encoded: b64) {
                     let extText = args["externalText"] as? String
-                    sim.setExternalContent(string: extText, imageData: pngBytes)
+                    sim.setExternalContent(string: extText, imageData: pngBytes, imageScale: extScale)
                 } else if let extText = args["externalText"] as? String {
                     sim.setExternalContent(string: extText)
                 }

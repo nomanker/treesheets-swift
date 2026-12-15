@@ -451,7 +451,14 @@ protocol SystemPasteboardControlling: AnyObject {
     func readString() -> String?
     func readCTSData() -> Data?
     func readImageData() -> Data?
+    func readImageWithScale() -> (data: Data, scale: Double)?
     func readSVGData() -> Data?
+}
+
+extension SystemPasteboardControlling {
+    func readImageWithScale() -> (data: Data, scale: Double)? {
+        readImageData().map { ($0, 1.0) }
+    }
 }
 
 @MainActor
@@ -515,7 +522,37 @@ final class LiveNSPasteboardAdapter: SystemPasteboardControlling {
     }
 
     func readImageData() -> Data? {
-        pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
+        readImageWithScale()?.data
+    }
+
+    /// Mirrors `GetImageFromMacClipboard()` in `upstream/src/macos.mm:4-41`:
+    /// checks PNG, `public.jpeg`, and TIFF in order and extracts Retina `pixelWidth / pointSize.width`.
+    func readImageWithScale() -> (data: Data, scale: Double)? {
+        let supportedTypes: [NSPasteboard.PasteboardType] = [
+            .png,
+            NSPasteboard.PasteboardType("public.jpeg"),
+            .tiff
+        ]
+        guard let bestType = pasteboard.availableType(from: supportedTypes),
+              let data = pasteboard.data(forType: bestType),
+              !data.isEmpty else {
+            return nil
+        }
+        var scaleFactor = 1.0
+        if let items = pasteboard.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
+           let nsImage = items.first {
+            let pointSize = nsImage.size
+            for rep in nsImage.representations {
+                if let bitmapRep = rep as? NSBitmapImageRep, pointSize.width > 0, bitmapRep.pixelsWide > 0 {
+                    let computed = Double(bitmapRep.pixelsWide) / Double(pointSize.width)
+                    if computed.isFinite && computed > 0 {
+                        scaleFactor = computed
+                    }
+                    break
+                }
+            }
+        }
+        return (data, scaleFactor)
     }
 
     func readSVGData() -> Data? {
@@ -538,6 +575,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
     private(set) var storedHTML: String? = nil
     private(set) var storedCTSData: Data? = nil
     private(set) var storedImageData: Data? = nil
+    private(set) var storedImageScale: Double = 1.0
     private(set) var storedSVGData: Data? = nil
 
     func writeRich(text: String, html: String?, ctsData: Data?) throws {
@@ -592,18 +630,22 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
         storedSVGData = (behavior == .plainTextOnly) ? nil : Data(svgString.utf8)
     }
 
-    func setExternalContent(string: String? = nil, html: String? = nil, ctsData: Data? = nil, imageData: Data? = nil, svgData: Data? = nil) {
+    func setExternalContent(string: String? = nil, html: String? = nil, ctsData: Data? = nil, imageData: Data? = nil, imageScale: Double = 1.0, svgData: Data? = nil) {
         changeCount += 1
         storedString = string
         storedHTML = html
         storedCTSData = ctsData
         storedImageData = imageData
+        storedImageScale = imageScale
         storedSVGData = svgData
     }
 
     func readString() -> String? { storedString }
     func readCTSData() -> Data? { storedCTSData }
     func readImageData() -> Data? { storedImageData }
+    func readImageWithScale() -> (data: Data, scale: Double)? {
+        storedImageData.map { ($0, storedImageScale) }
+    }
     func readSVGData() -> Data? { storedSVGData }
 }
 
@@ -3061,9 +3103,9 @@ final class WorkbenchState: ObservableObject {
                 try doc.pasteSheet(internalClip.payload.sheet)
                 return
             }
-            // R068: Import PNG/TIFF bitmap from system clipboard when no plain text accompanies it (`io.ts:351`).
-            if (plainStr ?? "").isEmpty, let imageBytes = pasteboard.readImageData() {
-                let pic = try makePicture(fromImageData: imageBytes)
+            // R068 & `upstream/src/macos.mm:4-41`: Import PNG/JPEG/TIFF bitmap with Retina scaleFactor when no plain text accompanies it.
+            if (plainStr ?? "").isEmpty, let clipboardImage = pasteboard.readImageWithScale() {
+                let pic = try makePicture(fromImageData: clipboardImage.data, scale: clipboardImage.scale)
                 doc.putPicture(pic)
                 lastPicture = doc.lastInsertedPicture ?? pic
                 return
@@ -3075,26 +3117,52 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    func makePicture(fromImageData imageBytes: Data) throws -> TreeSheetsCore.Picture {
+    func makePicture(fromImageData imageBytes: Data, scale rawScale: Double = 1.0) throws -> TreeSheetsCore.Picture {
+        let scale = (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
         let bytes = [UInt8](imageBytes)
         let isPNG = bytes.count >= 8 && bytes.prefix(8).elementsEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
         let isJPEG = bytes.count >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff
 
         if isPNG && !settings.defaultJPEG {
-            let pic = TreeSheetsCore.Picture(format: .png, scale: 1.0, bytes: imageBytes)
+            let pic = TreeSheetsCore.Picture(format: .png, scale: scale, bytes: imageBytes)
             let (w, h) = TreeSheetsPictures.pixels(pic)
             if w > 0 && h > 0 { return pic }
         }
         if isJPEG {
             let rgba = try TreeSheetsImageResampler.decodeRGBA(imageBytes)
             let encoded = try TreeSheetsImageResampler.encode(rgba, format: .jpeg)
-            return TreeSheetsCore.Picture(format: .jpeg, scale: 1.0, bytes: encoded)
+            return TreeSheetsCore.Picture(format: .jpeg, scale: scale, bytes: encoded)
         }
 
         let rgba = try TreeSheetsImageResampler.decodeRGBA(imageBytes)
         let targetFmt: PictureFormat = settings.defaultJPEG ? .jpeg : .png
         let encoded = try TreeSheetsImageResampler.encode(rgba, format: targetFmt)
-        return TreeSheetsCore.Picture(format: targetFmt, scale: 1.0, bytes: encoded)
+        return TreeSheetsCore.Picture(format: targetFmt, scale: scale, bytes: encoded)
+    }
+
+    /// Mirrors `case A_DEFBGCOL` in `upstream/src/document.h:2792-2805`:
+    /// propagates the new document background top-down to every cell whose background matched the
+    /// previous document background and whose parent now has the new background, while preserving
+    /// cells with custom background colors (and their subtrees).
+    func applyDocumentBackgroundColor(_ color: UInt32, to doc: SheetDocument) {
+        let masked = color & 0xffffff
+        let oldBg = doc.doc.root.background
+        doc.change {
+            func propagate(_ cell: inout Cell, isRoot: Bool, parentHasNewColor: Bool) {
+                if cell.background == oldBg && (isRoot || parentHasNewColor) {
+                    cell.background = masked
+                }
+                let thisHasNewColor = (cell.background == masked)
+                if cell.grid != nil {
+                    for idx in cell.grid!.cells.indices {
+                        propagate(&cell.grid!.cells[idx], isRoot: false, parentHasNewColor: thisHasNewColor)
+                    }
+                }
+            }
+            propagate(&doc.doc.root, isRoot: true, parentHasNewColor: true)
+        }
+        syncLinkedViews(from: doc)
+        bumpRevision()
     }
 
     // MARK: - Picture, Symbol Icon, Color & Layout Queries
@@ -3344,7 +3412,7 @@ final class WorkbenchState: ObservableObject {
         case "SEARCH": return "FIND"
         case "TUTORIAL": return "HELP"
         case "OPREF", "OPERATIONREFERENCE": return "HELP_OP_REF"
-        case "PREFERENCES": return "SELECT_FONT"
+        case "PREFERENCES", "SETFONT": return "SELECT_FONT"
         default: return id
         }
     }

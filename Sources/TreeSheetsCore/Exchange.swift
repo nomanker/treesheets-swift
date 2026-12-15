@@ -517,6 +517,10 @@ public enum TreeSheetsExchange {
                         }
                         let runText = childEl.fullTextContent
                         let size = runText.unicodeScalars.count
+                        // `upstream/src/system.h:757`: skip empty `<run>` nodes.
+                        if size == 0 {
+                            continue
+                        }
                         let fgColor: UInt32? = (childEl.attributeValue("colorfg") != nil)
                             ? UInt32(bitPattern: Int32(truncatingIfNeeded: intField(childEl, "colorfg", fallback: 0))) & 0xffffff
                             : nil
@@ -565,13 +569,23 @@ public enum TreeSheetsExchange {
             if tagName == "cell" {
                 c.color = UInt32(bitPattern: Int32(truncatingIfNeeded: intField(el, "colorfg", fallback: 0))) & 0xffffff
                 c.background = UInt32(bitPattern: Int32(truncatingIfNeeded: intField(el, "colorbg", fallback: 0xffffff))) & 0xffffff
-                c.type = UInt8(clamping: max(0, intField(el, "type", fallback: 0)))
+                let parsedType = intField(el, "type", fallback: 0)
+                c.type = (0...6).contains(parsedType) ? UInt8(parsedType) : 0
+                // `upstream/src/system.h:802` + `cell.h:486` (`SyncFormula`): ensure formula cells start with `=`.
+                if c.type == 6 && !c.text.hasPrefix("=") {
+                    c.text = "=" + c.text
+                }
                 c.style = UInt32(clamping: max(0, intField(el, "stylebits", fallback: 0)))
                 let relSize = max(-512, min(512, intField(el, "relsize", fallback: 0)))
                 c.size = Int32(-relSize)
-                c.align = UInt8(clamping: max(0, intField(el, "align", fallback: 0)))
-                c.valign = UInt8(clamping: max(0, intField(el, "valign", fallback: 0)))
+                // `upstream/src/system.h:803-808`: reject out-of-range align/valign back to AUTO (0).
+                let parsedAlign = intField(el, "align", fallback: 0)
+                c.align = (0...3).contains(parsedAlign) ? UInt8(parsedAlign) : 0
+                let parsedVAlign = intField(el, "valign", fallback: 0)
+                c.valign = (0...3).contains(parsedVAlign) ? UInt8(parsedVAlign) : 0
             }
+            // `upstream/src/system.h:810`: normalize imported runs against cell style.
+            TreeSheetsRichText.normalizeRuns(&c)
 
             var ge = el
             if children.count == 1 && children[0].name == "grid" {

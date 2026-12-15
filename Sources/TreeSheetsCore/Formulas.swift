@@ -902,4 +902,177 @@ public enum TreeSheetsFormulas {
         }
         return result
     }
+
+    // MARK: - Formula Names & Completions (`upstream/src/evaluator.h:382-488`)
+
+    private static let orderedAggregateNames: [String] = [
+        "SUM", "MIN", "MAX", "AVG", "AVERAGE", "MEDIAN", "COUNT"
+    ]
+
+    private static let orderedTextFunctionNames: [String] = [
+        "LEN", "LEFT", "RIGHT", "MID", "UPPER", "LOWER", "TRIM", "SUBSTITUTE"
+    ]
+
+    private static func isNameScalar(_ s: Unicode.Scalar) -> Bool {
+        CharacterSet.alphanumerics.contains(s) || s == "_"
+    }
+
+    private static func isLetterScalar(_ s: Unicode.Scalar) -> Bool {
+        CharacterSet.letters.contains(s)
+    }
+
+    private static func isDigitScalar(_ s: Unicode.Scalar) -> Bool {
+        s.value >= 0x30 && s.value <= 0x39
+    }
+
+    /// Matches `FormulaEvaluator::IsBareName` (`upstream/src/evaluator.h:389-392`):
+    /// words of letters, digits, and `_`, separated by ASCII spaces, not starting with a digit.
+    public static func isBareName(_ name: String) -> Bool {
+        let scalars = Array(name.unicodeScalars)
+        guard let first = scalars.first, let last = scalars.last else { return false }
+        guard !isDigitScalar(first), isNameScalar(first), isNameScalar(last) else { return false }
+        return scalars.allSatisfy { isNameScalar($0) || $0 == " " }
+    }
+
+    /// Matches `FormulaEvaluator::Names` (`upstream/src/evaluator.h:396-431`):
+    /// up to 100 unique grid names nearest to `path` first (skipping `CT_VARD`), followed by
+    /// sorted variable names assigned by `CT_VARD` cells in the document.
+    public static func availableNames(
+        in sheet: Sheet,
+        from path: CellPath,
+        evaluated: [CellPath: String]? = nil
+    ) -> [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+
+        func add(_ raw: String) -> Bool {
+            if !raw.isEmpty && !raw.contains("\"") && seen.insert(raw).inserted {
+                names.append(raw)
+            }
+            return names.count >= 100
+        }
+
+        // Breadth-first ancestor-by-ancestor walk matching `FormulaEvaluator::ForNearest` (`evaluator.h:337-352`)
+        var visited = Set<CellPath>()
+        var n = path.count - 1
+        outer: while n >= 0 {
+            let prefix = Array(path.prefix(n))
+            if let startCell = sheet.root.cell(at: prefix) {
+                var queue: [(cell: Cell, path: CellPath)] = [(startCell, prefix)]
+                var idx = 0
+                while idx < queue.count {
+                    let current = queue[idx]
+                    idx += 1
+                    if visited.contains(current.path) { continue }
+                    visited.insert(current.path)
+                    guard let g = current.cell.grid else { continue }
+                    if current.cell.type != 2 {
+                        let label = evaluated?[current.path] ?? current.cell.text
+                        if add(label) { break outer }
+                    }
+                    for (childIdx, child) in g.cells.enumerated() {
+                        queue.append((child, current.path + [childIdx]))
+                    }
+                }
+            }
+            n -= 1
+        }
+
+        if names.count < 100 {
+            var assigned = Set<String>()
+            sheet.root.walk { c, _ in
+                if c.type == 2 {
+                    if !c.text.isEmpty { assigned.insert(c.text) }
+                    if let g = c.grid {
+                        for child in g.cells where !child.text.isEmpty {
+                            assigned.insert(child.text)
+                        }
+                    }
+                }
+            }
+            for varName in assigned.sorted() {
+                if add(varName) { break }
+            }
+        }
+        return names
+    }
+
+    /// Matches `FormulaEvaluator::Completions` (`upstream/src/evaluator.h:435-488`):
+    /// suggests functions and grid/variable names for an in-progress formula string `input`.
+    public static func completions(names: [String], input s: String) -> [String] {
+        let scalars = Array(s.unicodeScalars)
+        guard scalars.first == "=" else { return [] }
+        let quoteCount = scalars.reduce(0) { $0 + ($1 == "'" ? 1 : 0) }
+        if quoteCount % 2 != 0 { return [] }
+
+        var res: [String] = []
+        let lastOpen = scalars.lastIndex(of: "(")
+        let lastClose = scalars.lastIndex(of: ")")
+        if let open = lastOpen, (lastClose == nil || lastClose! < open), open > 0, isLetterScalar(scalars[open - 1]) {
+            var start = open + 1
+            while start < scalars.count && TreeSheetsTextNavigation.isJSWhitespace(scalars[start]) {
+                start += 1
+            }
+            let prefixStr = TreeSheetsTextNavigation.string(from: scalars[0..<start])
+            let typed = TreeSheetsTextNavigation.string(from: scalars[start..<scalars.count])
+            var fnStart = open
+            while fnStart > 0 && isLetterScalar(scalars[fnStart - 1]) {
+                fnStart -= 1
+            }
+            let called = TreeSheetsTextNavigation.string(from: scalars[fnStart..<open]).uppercased()
+            let isSubset = (called == "SUBSET" || called == "TREESUBSET")
+            let textArgs = textArity[called] ?? 0
+            let typedUpper = typed.uppercased()
+            for f in ["SUBSET(", "TREESUBSET("] where f.hasPrefix(typedUpper) {
+                res.append(prefixStr + f)
+            }
+            let quote = typed.hasPrefix("\"") ? "\"" : ""
+            let typedNeedle = quote.isEmpty ? typed : String(typed.dropFirst())
+            let suffix = (isSubset || textArgs > 1) ? ", " : ")"
+            for n in names {
+                let allowedWithoutQuote: Bool
+                if textArgs > 0 {
+                    allowedWithoutQuote = isBareName(n)
+                } else {
+                    allowedWithoutQuote = !n.contains(isSubset ? "," : ")")
+                }
+                if n.hasPrefix(typedNeedle) && (!quote.isEmpty || allowedWithoutQuote) {
+                    res.append(prefixStr + quote + n + quote + suffix)
+                }
+            }
+            return res
+        }
+
+        var start = scalars.count
+        while start > 1 && (isNameScalar(scalars[start - 1]) || scalars[start - 1] == " ") {
+            start -= 1
+        }
+        let triggerChars: Set<Unicode.Scalar> = ["=", "+", "-", "*", "/", "(", "&"]
+        guard start > 0, triggerChars.contains(scalars[start - 1]) else { return [] }
+        while start < scalars.count && scalars[start] == " " {
+            start += 1
+        }
+        let prefixStr = TreeSheetsTextNavigation.string(from: scalars[0..<start])
+        let typed = TreeSheetsTextNavigation.string(from: scalars[start..<scalars.count])
+        let upper = typed.uppercased()
+
+        for fnPrefix in ["", "TREE"] {
+            for fnName in orderedAggregateNames {
+                let full = fnPrefix + fnName
+                if full.hasPrefix(upper) {
+                    res.append(prefixStr + full + "(")
+                }
+            }
+        }
+        for fnName in orderedTextFunctionNames where fnName.hasPrefix(upper) {
+            res.append(prefixStr + fnName + "(")
+        }
+        for f in ["SUBSET(", "TREESUBSET(", "TITLE()"] where f.hasPrefix(upper) {
+            res.append(prefixStr + f)
+        }
+        for n in names where n.hasPrefix(typed) && isBareName(n) {
+            res.append(prefixStr + n)
+        }
+        return res
+    }
 }

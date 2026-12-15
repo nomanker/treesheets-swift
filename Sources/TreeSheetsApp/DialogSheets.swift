@@ -573,10 +573,7 @@ struct WorkbenchDialogSheetView: View {
             dialogButtons(primaryTitle: localization.tr("Apply")) {
                 if let doc = workbench.activeDocument {
                     let native = FormatInspectorView.nativeColor(from: colorSelection)
-                    doc.change {
-                        doc.doc.root.background = native
-                    }
-                    workbench.bumpRevision()
+                    workbench.applyDocumentBackgroundColor(native, to: doc)
                 }
                 closeSheet()
             }
