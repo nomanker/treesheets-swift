@@ -80,11 +80,20 @@ struct WorkbenchDialogSheetView: View {
     @State private var errorBanner: String = ""
     @State private var isRunningScript: Bool = false
 
+    private var isOpenEncryptedDialog: Bool {
+        if case .openEncryptedPassword = dialog { return true }
+        return false
+    }
+
+    private var activeEncryptedErrorBanner: String {
+        !workbench.encryptedDialogErrorMessage.isEmpty ? workbench.encryptedDialogErrorMessage : errorBanner
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             dialogBody
 
-            if !errorBanner.isEmpty {
+            if !isOpenEncryptedDialog && !errorBanner.isEmpty {
                 Text(errorBanner)
                     .font(.system(size: 12))
                     .foregroundStyle(.red)
@@ -144,11 +153,12 @@ struct WorkbenchDialogSheetView: View {
 
     private func closeSheet(wasCancelled: Bool = false) {
         stopRecordingKeystroke()
-        if wasCancelled, case .openEncryptedPassword(let fileURL, let data, let isReload) = dialog, isReload {
-            workbench.cancelEncryptedReload(fileURL: fileURL, encryptedData: data)
+        if wasCancelled, case .openEncryptedPassword = dialog {
+            _ = workbench.cancelPendingEncryptedDialog()
             workbench.focusActiveCanvas()
             return
         }
+        workbench.encryptedDialogErrorMessage = ""
         workbench.activeDialog = nil
         workbench.focusActiveCanvas()
     }
@@ -223,7 +233,7 @@ struct WorkbenchDialogSheetView: View {
     @ViewBuilder
     private var dialogBody: some View {
         switch dialog {
-        case .openEncryptedPassword(let fileURL, let data, let isReload):
+        case .openEncryptedPassword(let fileURL, _, _, _, _, _, _):
             Text(localization.tr("Password"))
                 .font(.headline)
             Text(localization.tr("Enter the password for %s").replacingOccurrences(of: "%s", with: fileURL.lastPathComponent))
@@ -233,10 +243,16 @@ struct WorkbenchDialogSheetView: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focusedField, equals: .primary)
                 .onSubmit {
-                    submitOpenEncrypted(fileURL: fileURL, data: data, isReload: isReload)
+                    submitOpenEncrypted()
                 }
+            if !activeEncryptedErrorBanner.isEmpty {
+                Text(activeEncryptedErrorBanner)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             dialogButtons(primaryTitle: localization.tr("OK")) {
-                submitOpenEncrypted(fileURL: fileURL, data: data, isReload: isReload)
+                submitOpenEncrypted()
             }
 
         case .setPassword:
@@ -880,12 +896,14 @@ struct WorkbenchDialogSheetView: View {
         isRecordingKeystroke = false
     }
 
-    private func submitOpenEncrypted(fileURL: URL, data: Data, isReload: Bool) {
-        do {
-            try workbench.completeEncryptedOpen(fileURL: fileURL, encryptedData: data, password: passwordInput, isReload: isReload)
+    private func submitOpenEncrypted() {
+        if workbench.attemptUnlockPendingEncryptedDialog(password: passwordInput) {
+            errorBanner = ""
             closeSheet()
-        } catch {
-            errorBanner = localization.tr(error.localizedDescription)
+        } else {
+            errorBanner = workbench.encryptedDialogErrorMessage
+            passwordInput = ""
+            scheduleInitialFocusAndSelectAll()
         }
     }
 

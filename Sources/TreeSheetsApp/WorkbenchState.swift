@@ -319,7 +319,15 @@ struct GridSizePromptState: Equatable, Sendable {
 // MARK: - Modal Sheet Requests
 
 enum WorkbenchDialog: Identifiable {
-    case openEncryptedPassword(fileURL: URL, data: Data, isReload: Bool)
+    case openEncryptedPassword(
+        fileURL: URL,
+        data: Data,
+        diskDigest: String?,
+        isReload: Bool,
+        isRecoveredCopy: Bool = false,
+        asTemplate: Bool = false,
+        addToRecent: Bool = true
+    )
     case setPassword
     case editHyperlink(initialTarget: String, initialInternal: Bool)
     case editNote(initialNote: String)
@@ -344,7 +352,7 @@ enum WorkbenchDialog: Identifiable {
 
     var id: String {
         switch self {
-        case .openEncryptedPassword(let url, _, _): return "openEncrypted:\(url.path)"
+        case .openEncryptedPassword(let url, _, _, _, _, _, _): return "openEncrypted:\(url.path)"
         case .setPassword: return "setPassword"
         case .editHyperlink: return "editHyperlink"
         case .editNote: return "editNote"
@@ -371,7 +379,7 @@ enum WorkbenchDialog: Identifiable {
 
     var kindName: String {
         switch self {
-        case .openEncryptedPassword(_, _, let isReload): return isReload ? "encryptedReloadPassword" : "openEncryptedPassword"
+        case .openEncryptedPassword(_, _, _, let isReload, _, _, _): return isReload ? "encryptedReloadPassword" : "openEncryptedPassword"
         case .setPassword: return "setPassword"
         case .editHyperlink: return "editHyperlink"
         case .editNote: return "editNote"
@@ -645,8 +653,11 @@ final class WorkbenchState: ObservableObject {
     @Published var showPrintPreview: Bool = false
     @Published var statusMessage: String = ""
     @Published var activeDialog: WorkbenchDialog? = nil
+    @Published var encryptedDialogErrorMessage: String = ""
     @Published var gridSizePromptDraft: GridSizePromptState = GridSizePromptState()
     @Published var agentServerRunning: Bool = false
+    /// Scripted `Autosave load` dialog choices (`"yes"`, `"no"`, `"cancel"`) dequeued in `openDocument` for deterministic E2E testing.
+    var queuedRecoveryChoices: [String] = []
 
     // Tab drag-and-drop & window lifecycle state
     @Published var draggingTabID: String? = nil
@@ -691,6 +702,17 @@ final class WorkbenchState: ObservableObject {
 
     var hasPendingSaveAs: Bool {
         pendingSaveAsSnapshot != nil
+    }
+
+    func queueRecoveryChoice(_ choice: String) {
+        let normalized = choice.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !normalized.isEmpty {
+            queuedRecoveryChoices.append(normalized)
+        }
+    }
+
+    func clearQueuedRecoveryChoices() {
+        queuedRecoveryChoices.removeAll()
     }
 
     init(
@@ -1051,7 +1073,12 @@ final class WorkbenchState: ObservableObject {
             for path in session.openFiles {
                 let url = URL(fileURLWithPath: path).standardizedFileURL
                 guard FileManager.default.isReadableFile(atPath: url.path) else { continue }
-                _ = try? openDocument(at: url, password: nil, addToRecent: false)
+                _ = try? openDocument(
+                    at: url,
+                    password: nil,
+                    addToRecent: false,
+                    allowPasswordPrompt: !launchConfig.headless
+                )
                 if let savedView = session.perFileViews[url.path],
                    let opened = documents.first(where: { $0.fileURL?.standardizedFileURL.path == url.path }),
                    opened.doc.view.isEmpty && !savedView.isEmpty && opened.doc.cell(at: savedView)?.grid != nil {
@@ -1535,7 +1562,16 @@ final class WorkbenchState: ObservableObject {
                     reloadedData = decrypted.data
                     updatedProtection = decrypted.protection
                 } else {
-                    activeDialog = .openEncryptedPassword(fileURL: fileURL, data: diskData, isReload: true)
+                    encryptedDialogErrorMessage = ""
+                    activeDialog = .openEncryptedPassword(
+                        fileURL: fileURL,
+                        data: diskData,
+                        diskDigest: digest,
+                        isReload: true,
+                        isRecoveredCopy: false,
+                        asTemplate: false,
+                        addToRecent: false
+                    )
                     bumpRevision()
                     return
                 }
@@ -1838,7 +1874,8 @@ final class WorkbenchState: ObservableObject {
         at rawURL: URL,
         password: String? = nil,
         asTemplate: Bool = false,
-        addToRecent: Bool = true
+        addToRecent: Bool = true,
+        allowPasswordPrompt: Bool = true
     ) throws -> SheetDocument? {
         let fileURL = rawURL.standardizedFileURL
         let canonicalPath = Self.canonicalFileURL(fileURL).path
@@ -1880,18 +1917,33 @@ final class WorkbenchState: ObservableObject {
             ? siblingRecURL
             : (FileManager.default.isReadableFile(atPath: hashedRecURL.path) ? hashedRecURL : nil)
 
-        if !asTemplate && !launchConfig.headless && password == nil, let recCandidate = availableRecoveryURL {
-            let alert = NSAlert()
-            alert.messageText = localization.tr("Recovery File Found")
-            alert.informativeText = localization
-                .tr("A newer auto-save recovery copy exists for \"%s\". Load the recovery copy?")
-                .replacingOccurrences(of: "%s", with: fileURL.lastPathComponent)
-            alert.addButton(withTitle: localization.tr("Load Recovery Copy"))
-            alert.addButton(withTitle: localization.tr("Open Disk File"))
-            if alert.runModal() == .alertFirstButtonReturn,
-               let recBytes = try? Data(contentsOf: recCandidate) {
-                workingData = recBytes
-                usedRecovery = true
+        if !asTemplate, let recCandidate = availableRecoveryURL {
+            if !queuedRecoveryChoices.isEmpty {
+                let scriptedChoice = queuedRecoveryChoices.removeFirst()
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if scriptedChoice == "cancel" {
+                    return nil
+                } else if scriptedChoice == "yes",
+                          let recBytes = try? Data(contentsOf: recCandidate) {
+                    workingData = recBytes
+                    usedRecovery = true
+                }
+            } else if !launchConfig.headless && password == nil {
+                let alert = NSAlert()
+                alert.messageText = localization.tr("Autosave load")
+                alert.informativeText = localization.tr("A temporary autosave file exists, would you like to load it instead?")
+                alert.addButton(withTitle: localization.tr("Yes"))
+                alert.addButton(withTitle: localization.tr("No"))
+                alert.addButton(withTitle: localization.tr("Cancel"))
+                let response = alert.runModal()
+                if response == .alertThirdButtonReturn {
+                    return nil
+                } else if response == .alertFirstButtonReturn,
+                          let recBytes = try? Data(contentsOf: recCandidate) {
+                    workingData = recBytes
+                    usedRecovery = true
+                }
             }
         }
 
@@ -1902,10 +1954,20 @@ final class WorkbenchState: ObservableObject {
                 let decrypted = try TreeSheetsEncryption.unprotect(encryptedData: workingData, password: password)
                 workingData = decrypted.data
                 derivedProtection = decrypted.protection
-            } else if launchConfig.headless {
+            } else if !allowPasswordPrompt {
                 throw TreeSheetsError.passwordRequired
             } else {
-                activeDialog = .openEncryptedPassword(fileURL: fileURL, data: workingData, isReload: false)
+                encryptedDialogErrorMessage = ""
+                activeDialog = .openEncryptedPassword(
+                    fileURL: fileURL,
+                    data: workingData,
+                    diskDigest: asTemplate ? nil : Self.sha256Hex(rawData),
+                    isReload: false,
+                    isRecoveredCopy: usedRecovery,
+                    asTemplate: asTemplate,
+                    addToRecent: addToRecent
+                )
+                bumpRevision()
                 return nil
             }
         }
@@ -1950,10 +2012,20 @@ final class WorkbenchState: ObservableObject {
         syncLinkedViews(from: doc)
     }
 
-    func completeEncryptedOpen(fileURL: URL, encryptedData: Data, password: String, isReload: Bool) throws {
+    func completeEncryptedOpen(
+        fileURL: URL,
+        encryptedData: Data,
+        diskDigest: String? = nil,
+        password: String,
+        isReload: Bool,
+        isRecoveredCopy: Bool = false,
+        asTemplate: Bool = false,
+        addToRecent: Bool = true
+    ) throws {
         let decrypted = try TreeSheetsEncryption.unprotect(encryptedData: encryptedData, password: password)
         let sheet = try TreeSheetsCTS.readCTS(decrypted.data)
         let canonicalPath = Self.canonicalFileURL(fileURL).path
+        let resolvedDigest = diskDigest ?? Self.sha256Hex(encryptedData)
         if isReload, let existing = documents.first(where: { $0.fileURL.map { Self.canonicalFileURL($0).path } == canonicalPath }) {
             let previousView = existing.doc.view
             existing.finish(cancel: true)
@@ -1964,25 +2036,87 @@ final class WorkbenchState: ObservableObject {
             existing.maintainView()
             existing.protection = decrypted.protection
             documentPasswords[linkedClusterID(for: existing.id)] = password
-            existing.diskDigest = Self.sha256Hex(encryptedData)
+            existing.diskDigest = resolvedDigest
             existing.saved = existing.saveVersion
             existing.markWritten(existing.saveVersion, recovery: false)
             syncLinkedViews(from: existing)
             discardRecoveryCopy(for: existing)
+            encryptedDialogErrorMessage = ""
             activeDialog = nil
             statusMessage = localization.tr("File has been re-loaded because of modifications of another program / computer")
             bumpRevision()
             return
         }
-        let doc = SheetDocument(doc: sheet, name: fileURL.lastPathComponent, fileURL: fileURL.standardizedFileURL)
+        let doc = SheetDocument(
+            doc: sheet,
+            name: asTemplate ? "" : fileURL.lastPathComponent,
+            fileURL: asTemplate ? nil : fileURL.standardizedFileURL
+        )
         doc.protection = decrypted.protection
-        documentPasswords[linkedClusterID(for: doc.id)] = password
-        doc.diskDigest = Self.sha256Hex(encryptedData)
+        if !password.isEmpty && !asTemplate {
+            documentPasswords[linkedClusterID(for: doc.id)] = password
+        }
+        doc.diskDigest = asTemplate ? nil : resolvedDigest
+        if isRecoveredCopy {
+            doc.saved = nil
+            doc.markWritten(doc.saveVersion, recovery: true)
+        }
+        encryptedDialogErrorMessage = ""
         activeDialog = nil
         addDocument(doc, insertFirst: false, activate: true)
-        recordRecentFile(fileURL)
+        if addToRecent && !asTemplate {
+            recordRecentFile(fileURL)
+        }
         statusMessage = "\(localization.tr("Loaded")) \(fileURL.lastPathComponent)"
         bumpRevision(persistSession: true)
+    }
+
+    @discardableResult
+    func attemptUnlockPendingEncryptedDialog(password: String) -> Bool {
+        guard case .openEncryptedPassword(
+            let fileURL,
+            let data,
+            let diskDigest,
+            let isReload,
+            let isRecoveredCopy,
+            let asTemplate,
+            let addToRecent
+        ) = activeDialog else {
+            return false
+        }
+        do {
+            try completeEncryptedOpen(
+                fileURL: fileURL,
+                encryptedData: data,
+                diskDigest: diskDigest,
+                password: password,
+                isReload: isReload,
+                isRecoveredCopy: isRecoveredCopy,
+                asTemplate: asTemplate,
+                addToRecent: addToRecent
+            )
+            return true
+        } catch {
+            statusMessage = error.localizedDescription
+            encryptedDialogErrorMessage = error.localizedDescription
+            bumpRevision()
+            return false
+        }
+    }
+
+    @discardableResult
+    func cancelPendingEncryptedDialog() -> Bool {
+        guard case .openEncryptedPassword(let fileURL, let data, _, let isReload, _, _, _) = activeDialog else {
+            return false
+        }
+        encryptedDialogErrorMessage = ""
+        if isReload {
+            cancelEncryptedReload(fileURL: fileURL, encryptedData: data)
+        } else {
+            activeDialog = nil
+            bumpRevision()
+        }
+        return true
     }
 
     @discardableResult

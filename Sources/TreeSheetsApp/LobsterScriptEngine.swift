@@ -1059,9 +1059,13 @@ final class LobsterScriptEngine {
         case "LoadDocument":
             guard let rawFile = stringArg(args, 0), !rawFile.isEmpty else { return false }
             let fileURL = resolveFilePath(rawFile)
-            let pw = stringArg(args, 1)
+            let explicitPW: String? = (args.count >= 2) ? stringArg(args, 1) : nil
             do {
-                guard let opened = try workbench.openDocument(at: fileURL, password: pw) else {
+                guard let opened = try workbench.openDocument(
+                    at: fileURL,
+                    password: explicitPW,
+                    allowPasswordPrompt: false
+                ) else {
                     return false
                 }
                 drawnState = nil
@@ -1542,6 +1546,22 @@ final class AgentSocketServer {
                 }
             }
 
+        case "queueRecoveryChoice":
+            if (args["clear"] as? Bool) == true {
+                workbench.clearQueuedRecoveryChoices()
+            }
+            if let choice = args["choice"] as? String {
+                workbench.queueRecoveryChoice(choice)
+            }
+            if let choices = args["choices"] as? [String] {
+                for c in choices {
+                    workbench.queueRecoveryChoice(c)
+                }
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["queuedRecoveryChoices"] = workbench.queuedRecoveryChoices
+            return state
+
         case "runBundledScript":
             guard let scriptName = (args["name"] as? String), !scriptName.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing bundled script name.")
@@ -1580,7 +1600,16 @@ final class AgentSocketServer {
             }
             inspectedPath = nil
             let pw = args["password"] as? String
-            _ = try workbench.openDocument(at: URL(fileURLWithPath: filePath), password: pw)
+            let allowPrompt = (args["allowPasswordPrompt"] as? Bool) ?? true
+            let openedDoc = try workbench.openDocument(
+                at: URL(fileURLWithPath: filePath),
+                password: pw,
+                allowPasswordPrompt: allowPrompt
+            )
+            var state = buildStateInspection(inspectedPath: nil)
+            state["opened"] = (openedDoc != nil)
+            state["openedDocumentID"] = openedDoc?.id ?? NSNull()
+            return state
 
         case "openExample":
             guard let exName = args["name"] as? String, !exName.isEmpty else {
@@ -2082,17 +2111,29 @@ final class AgentSocketServer {
             }
             workbench.resolveActiveReloadConflict(reloadFromDisk: reloadFromDisk)
 
-        case "submitEncryptedPassword":
+        case "submitEncryptedPassword", "attemptUnlockPendingEncryptedDialog", "attemptUnlockEncryptedDialog":
             let pw = (args["password"] as? String) ?? ""
-            guard case .openEncryptedPassword(let fileURL, let data, let isReload) = workbench.activeDialog else {
+            guard case .openEncryptedPassword = workbench.activeDialog else {
                 throw TreeSheetsError.scriptError("No encrypted password prompt is active.")
             }
-            try workbench.completeEncryptedOpen(fileURL: fileURL, encryptedData: data, password: pw, isReload: isReload)
+            inspectedPath = nil
+            let unlocked = workbench.attemptUnlockPendingEncryptedDialog(password: pw)
+            var state = buildStateInspection(inspectedPath: nil)
+            state["unlocked"] = unlocked
+            state["dialogError"] = workbench.encryptedDialogErrorMessage
+            return state
+
+        case "cancelPendingEncryptedDialog":
+            let cancelled = workbench.cancelPendingEncryptedDialog()
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["cancelled"] = cancelled
+            return state
 
         case "dismissDialog":
-            if case .openEncryptedPassword(let fileURL, let data, let isReload) = workbench.activeDialog, isReload {
-                workbench.cancelEncryptedReload(fileURL: fileURL, encryptedData: data)
+            if case .openEncryptedPassword = workbench.activeDialog {
+                _ = workbench.cancelPendingEncryptedDialog()
             } else {
+                workbench.encryptedDialogErrorMessage = ""
                 workbench.activeDialog = nil
                 workbench.bumpRevision()
             }
@@ -2356,12 +2397,53 @@ final class AgentSocketServer {
     }
 
     private func buildStateInspection(inspectedPath: CellPath?) -> [String: Any] {
+        let activeDialogDict: Any = {
+            guard let dlg = workbench.activeDialog else { return NSNull() }
+            var info: [String: Any] = [
+                "id": dlg.id,
+                "kind": dlg.kindName,
+                "title": dlg.accessibilityTitle(using: workbench.localization)
+            ]
+            switch dlg {
+            case .dirtyReloadConflict(let docID, let url):
+                info["documentID"] = docID
+                info["filePath"] = url.path
+            case .openEncryptedPassword(let url, _, _, let isReload, let isRecoveredCopy, let asTemplate, _):
+                info["filePath"] = url.path
+                info["isReload"] = isReload
+                info["isRecoveredCopy"] = isRecoveredCopy
+                info["asTemplate"] = asTemplate
+                info["errorBanner"] = workbench.encryptedDialogErrorMessage
+            case .editHyperlink(let initTarget, let initInternal):
+                info["initialTarget"] = initTarget
+                info["initialInternal"] = initInternal
+            case .editNote(let initNote):
+                info["initialNote"] = initNote
+            case .gridSizePrompt(let isSubgrid):
+                info["isSubgrid"] = isSubgrid
+                info["rows"] = workbench.gridSizePromptDraft.rowsText
+                info["columns"] = workbench.gridSizePromptDraft.columnsText
+                info["syncColumnsWithRows"] = workbench.gridSizePromptDraft.syncColumnsWithRows
+            case .languagePrompt(let currentPref):
+                info["currentPreference"] = currentPref
+                info["options"] = workbench.localization.supportedLanguageOptions().map(\.code)
+            case .applyTagPrompt(let tags):
+                info["tags"] = tags
+            default:
+                break
+            }
+            return info
+        }()
+
         guard let doc = workbench.activeDocument else {
             return [
                 "windowTitle": workbench.windowTitle,
                 "openCount": 0,
                 "windowMinimized": workbench.isWindowMinimized,
-                "statusMessage": workbench.statusMessage
+                "statusMessage": workbench.statusMessage,
+                "activeDialog": activeDialogDict,
+                "dialogError": workbench.encryptedDialogErrorMessage,
+                "queuedRecoveryChoices": workbench.queuedRecoveryChoices
             ]
         }
 
@@ -2410,41 +2492,6 @@ final class AgentSocketServer {
                 ] as [String: Any]
             }
         }
-
-        let activeDialogDict: Any = {
-            guard let dlg = workbench.activeDialog else { return NSNull() }
-            var info: [String: Any] = [
-                "id": dlg.id,
-                "kind": dlg.kindName,
-                "title": dlg.accessibilityTitle(using: workbench.localization)
-            ]
-            switch dlg {
-            case .dirtyReloadConflict(let docID, let url):
-                info["documentID"] = docID
-                info["filePath"] = url.path
-            case .openEncryptedPassword(let url, _, let isReload):
-                info["filePath"] = url.path
-                info["isReload"] = isReload
-            case .editHyperlink(let initTarget, let initInternal):
-                info["initialTarget"] = initTarget
-                info["initialInternal"] = initInternal
-            case .editNote(let initNote):
-                info["initialNote"] = initNote
-            case .gridSizePrompt(let isSubgrid):
-                info["isSubgrid"] = isSubgrid
-                info["rows"] = workbench.gridSizePromptDraft.rowsText
-                info["columns"] = workbench.gridSizePromptDraft.columnsText
-                info["syncColumnsWithRows"] = workbench.gridSizePromptDraft.syncColumnsWithRows
-            case .languagePrompt(let currentPref):
-                info["currentPreference"] = currentPref
-                info["options"] = workbench.localization.supportedLanguageOptions().map(\.code)
-            case .applyTagPrompt(let tags):
-                info["tags"] = tags
-            default:
-                break
-            }
-            return info
-        }()
 
         let simPasteboard = workbench.pasteboard as? SimulatedPasteboardAdapter
 
@@ -2532,6 +2579,8 @@ final class AgentSocketServer {
             "inspectorOpen": workbench.inspectorOpen,
             "inspectorPicker": workbench.activeInspectorPicker?.rawValue ?? NSNull(),
             "activeDialog": activeDialogDict,
+            "dialogError": workbench.encryptedDialogErrorMessage,
+            "queuedRecoveryChoices": workbench.queuedRecoveryChoices,
             "pendingSaveAs": workbench.hasPendingSaveAs,
             "filteredPaths": (doc.filtered ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
             "baseSize": workbench.settings.viewOptions.baseSize,
