@@ -1,0 +1,44 @@
+# TreeSheets Swift + Metal — 1:1 UX Parity Iteration Roadmap
+
+Reference baseline: `/Users/nomanker/workspace/handdrawn-video-iterations/round-17/project/treesheet` (`TreeSheets TS` `fix/editor-reliability` + `design/macos-interface`).
+Supervisor cadence: **Every 30 minutes** (`*/30 * * * *`), merging verified branches, repackaging `release/TreeSheets.app`, and dispatching the next parity wave.
+
+## Wave 3 — Interactive Canvas Semantics & Native Workbench 1:1 UX Alignment (In Progress)
+
+### Track 3A (`wave3/canvas-zoom-visual` — `Sources/TreeSheetsCore/*`, `Sources/TreeSheetsMetal/*`, `Tests/TreeSheetsMetalTests/*`)
+- [ ] **9-Checkpoint `desktop-zoom.ts` Parity**:
+  - Auto-unfold folded ancestor grids when selection moves inside them (`ts.select()` / search jump / internal link jump).
+  - `zoomTiny`: auto-zoom `doc.view` inward when selecting a deep cell (`>8` levels) whose rendered text shrinks into `tiny` micro-text mode (`R099` & `desktop-zoom.ts` checkpoint 9).
+  - Exact cumulative wheel/pinch zoom thresholds (`100px` per level for `⌘+wheel`, `log(1.4)` for pinch) and `ZOOMSCR` (`zoomWheel`) inversion behavior (`desktop-zoom.ts` lines 141–180).
+  - Exact pointer-anchored zoom coordinate preservation (cell point `(fx, fy)` under cursor remains at the same screen coordinates before and after hierarchy zoom).
+- [ ] **Inline Editing & Keyboard Parity (`desktop-navigation.ts` & `desktop-selection.ts`)**:
+  - Single-character direct typing on a selected cell replaces/begins editing (`main.tsx` line 106), `F2` / `Enter` enters editing, `Ctrl/Cmd+Shift+Enter` (`ENTERGRIDN`), `Alt/Option+Shift+Enter` splits cell title preserving subgrid & image.
+  - Scattered `⌘+click` multi-selection preservation across formatting commands (`keepsMultiSelection`), `Shift+click` on toolbar/inspector formatting applies recursively to descendants in a single Undo step.
+  - Drag-selection continuous edge auto-scrolling & bottom-right black selection knob drag.
+- [ ] **Metal Visual Fidelity vs `Drawing.tsx` & `style.css`**:
+  - Match exact classic TreeSheets & `TreeSheets TS` cell border strokes, bubble/line mind-map tree connectors, note top-right corner indicator, folded grid `+` badge, thin-selection line rendering, active selection `2px` border + corner fill handle, and 8-point white-filled dark-stroked photo resize handles.
+
+### Track 3B (`wave3/workbench-ux-parity` — `Sources/TreeSheetsApp/*`, `Tests/TreeSheetsCoreTests/*`)
+- [ ] **Drag-Tab-to-Canvas-Edge Splitting & Keyboard Divider Resize (`Notebook.tsx` & `desktop-tabs.ts`)**:
+  - Dragging a tab onto the left / right / top / bottom edge zone of any canvas pane shows a live translucent split preview overlay and splits that pane horizontally or vertically on drop.
+  - Dragging a tab onto another pane's tab bar reorders/merges tabs; closing the last tab in a split pane collapses the split cleanly.
+  - Focusing a `.tab-divider` split bar supports `ArrowLeft`/`ArrowRight` (or `ArrowUp`/`ArrowDown`) 5% (`0.05`) keyboard resizing + persists split fractions in session state.
+- [ ] **Toolbar, FindBar, FormatInspector & StatusBar Exact UX (`Toolbar.tsx`, `FindBar.tsx`, `FormatInspector.tsx`, `main.tsx`, `style.css`)**:
+  - `48pt` compact Toolbar with `29×29` tinted rounded-rect outline badge, auto-scrolling breadcrumbs to current level, responsive compact layout at narrow widths (`<820`, `<720` floating overlay inspector, `<560`, `<420`).
+  - `FindBar` right-aligned compact layout (`maxWidth: 640`), `Enter`/`Shift+Enter` next/prev match, `Replace` toggle (`Replace next`, `Replace all`), `Escape` closes FindBar and restores first-responder focus directly to active `MetalCanvasView`.
+  - `FormatInspector` (`253pt` width): `Image` section (`Size in this view` vs `Original pixels` + `Resize in this view…`), `Text style` & `Alignment` segmented bars, `Cell appearance` 2×2 swatch buttons (`Cell fill`, `Text color`, `Grid border`, `Symbol` showing last Nuvola icon) with inline collapsible 41-color palette + Custom Color + scrollable Nuvola icon picker (`Escape` closes open swatch popover first, then closes inspector and restores focus to `MetalCanvasView`!), and bottom `Formula bar` (`Enter` commits & updates `=` formula type `6` and focuses canvas; `Escape` reverts and focuses canvas).
+  - `StatusBar` exact fields matching `main.tsx`: status message, `Edited <date> <time>`, `Width <min[-max]>`, `Size <min[-max]>`, and `<N> characters` (when selecting text in editor) or `<W*H> cells`.
+- [ ] **Interactive Print Preview Modal (`PrintPreview.tsx`)**:
+  - `PRINTPREVIEW` opens an in-window Print Preview modal displaying the live vector page via `PDFKit.PDFView` (`TreeSheetsVectorPDFRenderer` with `PrintSettings` paper size, orientation, margins, scale) + `Page Setup…`, `Print…`, and `Close` (`Escape`).
+- [ ] **Upstream Menu Hierarchy, Templates & Custom Shortcuts (`menus.ts`, `resources.ts`, `R057`–`R059`, `R100`)**:
+  - Top-level menus matching `TreeSheets TS` (`File`, `Edit`, `Search`, `View`, `Options`, `Script`, `Program`, `Help`), Templates submenu (`Save as Template`, template list), Scripts submenu (`Add Script`, bundled & user `.lobster` scripts), and customizable keyboard shortcuts (`settings.shortcuts` with `+` key support `R058`, layout-independent physical keycode fallback `R057`, unique rebinding `R100`).
+- [ ] **Window Lifecycle & Global Hotkey (`desktop/window.ts` & `desktop-window.ts`)**:
+  - `MINCLOSE` (red close button minimizes window; `⌘Q` quits), `STARTMINIMIZED`, `SAVEDISMISS` (auto-writes named dirty `.cts` files—including committing in-progress inline cell formula/text edits while preserving caret—on minimize/exit, while keeping untitled dirty tabs open on minimize and prompting Save/Discard/Cancel on exit), and `GLOBALKEY` (`Ctrl+Alt+Shift+Space` global Carbon hotkey to toggle window minimize/restore).
+
+## Wave 4 — Full 9-Suite `desktop-*.ts` Native Integration Parity & R001–R100 Complete Audit (Pending)
+- [ ] Port and verify scenarios from all 9 `treesheet/tests/desktop-*.ts` suites (`desktop.ts`, `desktop-export.ts`, `desktop-images.ts`, `desktop-navigation.ts`, `desktop-reload.ts`, `desktop-selection.ts`, `desktop-tabs.ts`, `desktop-window.ts`, `desktop-zoom.ts`).
+- [ ] Audit every item `R001`–`R100` in `treesheet/BUG-AUDIT.md` with dedicated Swift regression coverage.
+
+## Wave 5 — Visual Side-by-Side Pixel Audit, Dark Mode Polish & 120Hz Large-Sheet Benchmarks (Pending)
+- [ ] Capture side-by-side screenshots of `TreeSheets TS` and `TreeSheets.app` across light/dark mode, `tutorial-zh.cts`, `personel_file.cts`, `todo_calendar.cts`, split panes, Format Inspector, FindBar, and Print Preview; eliminate any typography, spacing, border, or contrast discrepancies.
+- [ ] Profile 50,000-cell nested sheet layout & 120Hz Metal frame time (<2ms/frame) and memory footprint.
