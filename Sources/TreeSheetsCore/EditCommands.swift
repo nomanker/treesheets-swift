@@ -2,6 +2,7 @@ import Foundation
 
 public struct EditCommandOptions {
     public var zoomTiny: (() -> Void)?
+    public var zoomTinyThrough: (() -> Void)?
     public var visualLines: (() -> [WrappedLine]?)?
     public var shrink: Bool
     public var recursive: Bool
@@ -12,6 +13,7 @@ public struct EditCommandOptions {
 
     public init(
         zoomTiny: (() -> Void)? = nil,
+        zoomTinyThrough: (() -> Void)? = nil,
         visualLines: (() -> [WrappedLine]?)? = nil,
         shrink: Bool = true,
         recursive: Bool = false,
@@ -21,6 +23,7 @@ public struct EditCommandOptions {
         message: @escaping (String) -> Void = { _ in }
     ) {
         self.zoomTiny = zoomTiny
+        self.zoomTinyThrough = zoomTinyThrough
         self.visualLines = visualLines
         self.shrink = shrink
         self.recursive = recursive
@@ -867,37 +870,104 @@ public enum TreeSheetsEditCommands {
             try d.apply { $0.image = -1 }
 
         case "LINK", "LINKREV", "LINKIMG", "LINKIMGREV":
+            // Matches `Document::Action` (`upstream/src/document.h:3851-3873`),
+            // `Cell::FindLink` (`upstream/src/cell.h:677-699`), and `Grid::FindLink` (`upstream/src/grid.h:457-467`).
             guard let c, let currentPath = d.onePath else {
                 throw TreeSheetsError.invalidDimensions("Single cell required.")
             }
-            let matchImage = id.contains("IMG")
-            let targetImageName: String? = (matchImage && c.image >= 0 && c.image < d.doc.images.count)
-                ? TreeSheetsPictures.pictureName(d.doc.images[c.image])
-                : nil
+            let matchImage = (id == "LINKIMG" || id == "LINKIMGREV")
+            let forward = (id == "LINK" || id == "LINKIMG")
+            let needleText: String
+            let targetImageName: String?
 
-            var items: [CellPath] = []
-            d.doc.root.walk { k, p in
-                guard !p.isEmpty else { return }
-                if matchImage {
-                    if let targetImageName,
-                       k.image >= 0,
-                       k.image < d.doc.images.count,
-                       TreeSheetsPictures.pictureName(d.doc.images[k.image]) == targetImageName {
-                        items.append(p)
-                    }
-                } else if k.text == c.text {
-                    items.append(p)
+            if matchImage {
+                guard c.image >= 0 && c.image < d.doc.images.count else {
+                    options.message("No image in this cell.")
+                    return true
                 }
-            }
-            if items.count > 1, let curIdx = items.firstIndex(of: currentPath) {
-                let step = id.hasSuffix("REV") ? -1 : 1
-                let nextPath = items[(curIdx + items.count + step) % items.count]
-                d.reveal(nextPath)
-                if let cb = options.zoomTiny {
-                    cb()
+                needleText = ""
+                targetImageName = TreeSheetsPictures.pictureName(d.doc.images[c.image])
+            } else {
+                guard !c.text.isEmpty else {
+                    options.message("No text in this cell.")
+                    return true
+                }
+                if let range = textRange(in: d) {
+                    let scalars = Array(c.text.unicodeScalars)
+                    let lo = max(0, min(scalars.count, range.0))
+                    let hi = max(lo, min(scalars.count, range.1))
+                    needleText = TreeSheetsTextNavigation.string(from: scalars[lo..<hi])
                 } else {
-                    d.zoomTiny(options: ViewOptions(shrink: options.shrink))
+                    needleText = c.text
                 }
+                guard !needleText.isEmpty else {
+                    options.message("No text in this cell.")
+                    return true
+                }
+                targetImageName = nil
+            }
+
+            var lastThis = false
+            var styleMatch = false
+
+            func findLink(in cell: Cell, path: CellPath, best currentBest: CellPath?) -> CellPath? {
+                var best = currentBest
+                if let g = cell.grid {
+                    if forward {
+                        for idx in 0..<g.cells.count {
+                            best = findLink(in: g.cells[idx], path: path + [idx], best: best)
+                        }
+                    } else {
+                        for idx in stride(from: g.cells.count - 1, through: 0, by: -1) {
+                            best = findLink(in: g.cells[idx], path: path + [idx], best: best)
+                        }
+                    }
+                }
+                if path == currentPath {
+                    lastThis = true
+                    return best
+                }
+                // `document.h:3867`: root cell (`path.isEmpty`) is never a valid navigation target.
+                guard !path.isEmpty else { return best }
+
+                let matched: Bool
+                if matchImage {
+                    matched = cell.image >= 0
+                        && cell.image < d.doc.images.count
+                        && (cell.image == c.image
+                            || (targetImageName != nil && TreeSheetsPictures.pictureName(d.doc.images[cell.image]) == targetImageName))
+                } else {
+                    matched = (cell.text == needleText)
+                }
+
+                if matched {
+                    // `cell.h:686-692`: prefer matching cells with different style/colors over identically styled ones.
+                    if c.style != cell.style || c.background != cell.background || c.color != cell.color {
+                        if !styleMatch { best = nil }
+                        styleMatch = true
+                    } else if styleMatch {
+                        return best
+                    }
+                    if best == nil || lastThis {
+                        lastThis = false
+                        return path
+                    }
+                }
+                return best
+            }
+
+            guard let nextPath = findLink(in: d.doc.root, path: [], best: nil) else {
+                options.message("No matching cell found!")
+                return true
+            }
+            d.reveal(nextPath)
+            if let cb = options.zoomTinyThrough {
+                cb()
+            } else if let cb = options.zoomTiny {
+                cb()
+                d.zoomTiny(through: true, options: ViewOptions(shrink: options.shrink))
+            } else {
+                d.zoomTiny(through: true, options: ViewOptions(shrink: options.shrink))
             }
 
         default:

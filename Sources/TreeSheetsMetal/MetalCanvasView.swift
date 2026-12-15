@@ -2293,8 +2293,11 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         notifyDocumentMutatedAndRender()
     }
 
-    public func pasteFromPasteboard(styleOnly: Bool = false, forceTable: Bool = false) {
-        let pb = NSPasteboard.general
+    public func pasteFromPasteboard(
+        styleOnly: Bool = false,
+        forceTable: Bool = false,
+        pasteboard pb: NSPasteboard = .general
+    ) {
 
         if styleOnly {
             if let ctsData = pb.data(forType: Self.structuredPasteboardType),
@@ -2341,8 +2344,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
 
         let plainText = pb.string(forType: .string)
         if (plainText == nil || plainText?.isEmpty == true),
-           let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff),
-           let pic = Self.decodePicture(from: imgData) {
+           let (imgData, imgScale) = Self.readImageWithScale(from: pb),
+           let pic = Self.decodePicture(from: imgData, scale: imgScale) {
             document.putPicture(pic)
             if let inserted = document.lastInsertedPicture {
                 delegate?.canvas(document, didInsertPicture: inserted)
@@ -2745,21 +2748,52 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         return .copy
     }
 
-    public static func decodePicture(from imageData: Data) -> TreeSheetsCore.Picture? {
+    /// Mirrors `GetImageFromMacClipboard()` in `upstream/src/macos.mm:4-41`:
+    /// checks PNG, `public.jpeg`, and TIFF in order and extracts Retina `pixelWidth / pointSize.width`.
+    public static func readImageWithScale(from pasteboard: NSPasteboard) -> (data: Data, scale: Double)? {
+        let supportedTypes: [NSPasteboard.PasteboardType] = [
+            .png,
+            NSPasteboard.PasteboardType("public.jpeg"),
+            .tiff
+        ]
+        guard let bestType = pasteboard.availableType(from: supportedTypes),
+              let data = pasteboard.data(forType: bestType),
+              !data.isEmpty else {
+            return nil
+        }
+        var scaleFactor = 1.0
+        if let items = pasteboard.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
+           let nsImage = items.first {
+            let pointSize = nsImage.size
+            for rep in nsImage.representations {
+                if let bitmapRep = rep as? NSBitmapImageRep, pointSize.width > 0, bitmapRep.pixelsWide > 0 {
+                    let computed = Double(bitmapRep.pixelsWide) / Double(pointSize.width)
+                    if computed.isFinite && computed > 0 {
+                        scaleFactor = computed
+                    }
+                    break
+                }
+            }
+        }
+        return (data, scaleFactor)
+    }
+
+    public static func decodePicture(from imageData: Data, scale rawScale: Double = 1.0) -> TreeSheetsCore.Picture? {
         guard imageData.count >= 4 else { return nil }
+        let scale = (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
         let b0 = imageData[imageData.startIndex]
         let b1 = imageData[imageData.startIndex + 1]
         if b0 == 0x89 && b1 == 0x50 {
-            return Picture(format: .png, scale: 1.0, bytes: imageData)
+            return Picture(format: .png, scale: scale, bytes: imageData)
         }
         if b0 == 0xff && b1 == 0xd8 {
-            return Picture(format: .jpeg, scale: 1.0, bytes: imageData)
+            return Picture(format: .jpeg, scale: scale, bytes: imageData)
         }
         guard let rgba = try? TreeSheetsImageResampler.decodeRGBA(imageData),
               let pngBytes = try? TreeSheetsImageResampler.encode(rgba, format: .png) else {
             return nil
         }
-        return Picture(format: .png, scale: 1.0, bytes: pngBytes)
+        return Picture(format: .png, scale: scale, bytes: pngBytes)
     }
 
     // MARK: - Native macOS Accessibility (NSAccessibility)

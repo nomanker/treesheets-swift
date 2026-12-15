@@ -910,29 +910,108 @@ public final class SheetDocument {
         return (first.valign, false)
     }
 
+    public func horizontalAlignmentMenuState(for align: UInt8) -> FormattingState {
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard !targets.isEmpty else { return .off }
+        var matched = 0
+        for entry in targets {
+            if doc.cell(at: entry.path)?.align == align {
+                matched += 1
+            }
+        }
+        if matched == 0 { return .off }
+        return matched == targets.count ? .on : .mixed
+    }
+
+    public func verticalAlignmentMenuState(for valign: UInt8) -> FormattingState {
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard !targets.isEmpty else { return .off }
+        var matched = 0
+        for entry in targets {
+            if doc.cell(at: entry.path)?.valign == valign {
+                matched += 1
+            }
+        }
+        if matched == 0 { return .off }
+        return matched == targets.count ? .on : .mixed
+    }
+
+    /// Tri-state cell type matching `Document::SelectionHasCellType` (`upstream/src/document.h:4740-4743`):
+    /// `.on` when all selected cells have `type`, `.mixed` when some do, `.off` when none do.
+    public func cellTypeState(for type: UInt8) -> FormattingState {
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard !targets.isEmpty else { return .off }
+        var matched = 0
+        for entry in targets {
+            if doc.cell(at: entry.path)?.type == type {
+                matched += 1
+            }
+        }
+        if matched == 0 { return .off }
+        return matched == targets.count ? .on : .mixed
+    }
+
+    /// Tri-state todo checkbox state across all selected cells.
+    public func checkboxState() -> FormattingState {
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard !targets.isEmpty else { return .off }
+        var matched = 0
+        for entry in targets {
+            if doc.cell(at: entry.path)?.text.hasPrefix("☑") == true {
+                matched += 1
+            }
+        }
+        if matched == 0 { return .off }
+        return matched == targets.count ? .on : .mixed
+    }
+
+    /// Tri-state layout/render style state across all selected cells (`V_GS`..`H_LS`, `GS`/`BS`/`LS`, `TEXTGRID`).
+    public func layoutRenderState(for command: String) -> FormattingState {
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard !targets.isEmpty else { return .off }
+        let predicate: (Cell) -> Bool
+        switch command {
+        case "STYLEGRID", "GS": predicate = { $0.draw == 0 }
+        case "STYLEBUBBLE", "BS": predicate = { $0.draw == 1 }
+        case "STYLELINE", "LS": predicate = { $0.draw == 2 }
+        case "V_GS": predicate = { $0.vertical && $0.draw == 0 }
+        case "V_BS": predicate = { $0.vertical && $0.draw == 1 }
+        case "V_LS": predicate = { $0.vertical && $0.draw == 2 }
+        case "H_GS": predicate = { !$0.vertical && $0.draw == 0 }
+        case "H_BS": predicate = { !$0.vertical && $0.draw == 1 }
+        case "H_LS": predicate = { !$0.vertical && $0.draw == 2 }
+        case "ORIENTATION", "TEXTGRID": predicate = { !$0.vertical }
+        default: return .off
+        }
+        var matched = 0
+        for entry in targets {
+            if let c = doc.cell(at: entry.path), predicate(c) {
+                matched += 1
+            }
+        }
+        if matched == 0 { return .off }
+        return matched == targets.count ? .on : .mixed
+    }
+
     /// Returns whether a toolbar/menu toggle command is uniformly active across all selections (`R096`).
     public func isCommandChecked(_ id: String) -> Bool {
         if let bit = TreeSheetsEditCommands.styleBits[id] {
             return styleState(for: TextStyleFlags(rawValue: bit)) == .on
         }
-        if id.hasPrefix("BORD"), let digit = Int(id.suffix(1)), let g = grid {
+        if id.count == 5, id.hasPrefix("BORD"), let digit = Int(id.dropFirst(4)), let g = grid {
             return doc.selection != nil && g.spacing == digit + 1
         }
-        if id.hasPrefix("MARK") {
-            let marks = TreeSheetsEditCommands.cellTypeCommands
-            guard let t = one?.type, Int(t) < marks.count else { return false }
-            return marks[Int(t)] == id
+        if let markIndex = TreeSheetsEditCommands.cellTypeCommands.firstIndex(of: id) {
+            return cellTypeState(for: UInt8(markIndex)) == .on
         }
         if id == "TOGGLECHECK" {
-            return one?.text.hasPrefix("☑") == true
+            return checkboxState() == .on
         }
         if let hIndex = TreeSheetsEditCommands.horizontalAlignCommands.firstIndex(of: id) {
-            let state = horizontalAlignmentState()
-            return !state.mixed && state.align == UInt8(hIndex)
+            return horizontalAlignmentMenuState(for: UInt8(hIndex)) == .on
         }
         if let vIndex = TreeSheetsEditCommands.verticalAlignCommands.firstIndex(of: id) {
-            let state = verticalAlignmentState()
-            return !state.mixed && state.valign == UInt8(vIndex)
+            return verticalAlignmentMenuState(for: UInt8(vIndex)) == .on
         }
         return false
     }

@@ -389,6 +389,28 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
     // MARK: - NSMenuItemValidation (Live Checkmarks & Enabled States)
 
+    private static func isBorderSpacingCommand(_ cmd: String) -> Bool {
+        cmd.count == 5 && cmd.hasPrefix("BORD") && Int(cmd.dropFirst(4)) != nil
+    }
+
+    private static let layoutRenderCommands: Set<String> = [
+        "STYLEGRID", "STYLEBUBBLE", "STYLELINE", "GS", "BS", "LS",
+        "V_GS", "V_BS", "V_LS", "H_GS", "H_BS", "H_LS",
+        "ORIENTATION", "TEXTGRID"
+    ]
+
+    private static let globalOptionToggleCommands: Set<String> = [
+        "SHOWTBAR", "SHOWSBAR", "BOTTOMTABS", "CENTERED", "THINSELC",
+        "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
+        "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
+        "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINCLOSE", "MINIMIZEONCLOSE",
+        "STARTMINIMIZED", "GLOBALKEY", "TOTRAY", "SINGLETRAY",
+        "HOVERZOOM", "HOVERSHADOW", "ZOOMSCR", "FLATCOPY",
+        "FILTERSHOWROWS", "FILTERSHOWSUBGRIDS", "FILTERUNION",
+        "DEFAULTIMAGE_PNG", "DEFAULTIMAGE_JPEG", "DEFAULTJPEG", "AGENTSERVER",
+        "ROUND0", "ROUND1", "ROUND2", "ROUND3", "ROUND4", "ROUND5", "ROUND6"
+    ]
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let cmd = menuItem.representedObject as? String else {
             return true
@@ -396,8 +418,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
         if Self.checkableCommands.contains(cmd)
             || cmd.hasPrefix("ROUND")
-            || cmd.hasPrefix("BORD")
-            || cmd.hasPrefix("MARK")
+            || Self.isBorderSpacingCommand(cmd)
+            || TreeSheetsEditCommands.cellTypeCommands.contains(cmd)
             || cmd.hasPrefix("AUTOEXPORT_")
             || cmd.hasPrefix("lang:") {
             if cmd == "BOLD" {
@@ -410,12 +432,16 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                 menuItem.state = triState(workbench.activeDocument?.styleState(for: .strikethrough) ?? .off)
             } else if cmd == "TT" {
                 menuItem.state = triState(workbench.activeDocument?.styleState(for: .fixed) ?? .off)
+            } else if cmd == "TOGGLECHECK" {
+                menuItem.state = triState(workbench.activeDocument?.checkboxState() ?? .off)
             } else if let hIndex = TreeSheetsEditCommands.horizontalAlignCommands.firstIndex(of: cmd) {
-                let hState = workbench.activeDocument?.horizontalAlignmentState() ?? (align: nil, mixed: false)
-                menuItem.state = hState.mixed ? .mixed : (hState.align == UInt8(hIndex) ? .on : .off)
+                menuItem.state = triState(workbench.activeDocument?.horizontalAlignmentMenuState(for: UInt8(hIndex)) ?? .off)
             } else if let vIndex = TreeSheetsEditCommands.verticalAlignCommands.firstIndex(of: cmd) {
-                let vState = workbench.activeDocument?.verticalAlignmentState() ?? (valign: nil, mixed: false)
-                menuItem.state = vState.mixed ? .mixed : (vState.valign == UInt8(vIndex) ? .on : .off)
+                menuItem.state = triState(workbench.activeDocument?.verticalAlignmentMenuState(for: UInt8(vIndex)) ?? .off)
+            } else if let markIndex = TreeSheetsEditCommands.cellTypeCommands.firstIndex(of: cmd) {
+                menuItem.state = triState(workbench.activeDocument?.cellTypeState(for: UInt8(markIndex)) ?? .off)
+            } else if Self.layoutRenderCommands.contains(cmd) {
+                menuItem.state = triState(workbench.activeDocument?.layoutRenderState(for: cmd) ?? .off)
             } else {
                 menuItem.state = workbench.isCommandChecked(cmd) ? .on : .off
             }
@@ -441,25 +467,47 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         }
 
         guard let doc = workbench.activeDocument else {
-            return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "ABOUT", "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES", "CUSTKEY", "SETLANG"].contains(cmd)
+            return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "DETTEMPLATE", "ABOUT", "CHECKUPDATES",
+                    "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES",
+                    "TUTORIALWEBPAGE", "SCRIPTREFERENCE", "CUSTKEY", "SETLANG", "SELECT_FONT",
+                    "SET_FIXED_FONT", "COLORS", "DEFAULTMAXCOLWIDTH", "RESETPERSPECTIVE",
+                    "ADDSCRIPT", "DETSCRIPT"].contains(cmd)
+                || Self.globalOptionToggleCommands.contains(cmd)
                 || cmd.hasPrefix("example:")
                 || cmd.hasPrefix("template:")
+                || cmd.hasPrefix("recent:")
                 || cmd.hasPrefix("lang:")
         }
 
-        let inNativeTextField = ((NSApp.keyWindow ?? workbench.mainWindow)?.firstResponder is NSTextView)
+        let nativeTextView = (NSApp.keyWindow ?? workbench.mainWindow)?.firstResponder as? NSTextView
+        let inNativeTextField = (nativeTextView != nil)
         let hasSel = (doc.doc.selection != nil)
         let hasCells = (doc.doc.selection.map { $0.w > 0 && $0.h > 0 } ?? false) || !doc.extraSelections.isEmpty
 
         if cmd.hasPrefix("tag:") {
             return hasCells
         }
+        if Self.isBorderSpacingCommand(cmd) {
+            return hasSel
+        }
+        if TreeSheetsEditCommands.cellTypeCommands.contains(cmd) || cmd == "CONVERTDATA" {
+            return hasCells
+        }
+        if Self.layoutRenderCommands.contains(cmd) {
+            return hasCells
+        }
 
         switch cmd {
         case "UNDO":
-            return inNativeTextField || doc.canUndo
+            if let tv = nativeTextView {
+                return tv.undoManager?.canUndo ?? false
+            }
+            return doc.canUndo
         case "REDO":
-            return inNativeTextField || doc.canRedo
+            if let tv = nativeTextView {
+                return tv.undoManager?.canRedo ?? false
+            }
+            return doc.canRedo
         case "CUT", "COPY":
             return inNativeTextField || hasCells
         case "PASTE":
@@ -472,20 +520,41 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
              "ALIGNAUTO", "ALIGNLEFT", "ALIGNCENTER", "ALIGNRIGHT",
              "VALIGNAUTO", "ALIGNTOP", "ALIGNMIDDLE", "ALIGNBOTTOM",
              "RESETSTYLE", "RESETCOLOR", "LASTCELLCOLOR", "LASTTEXTCOLOR", "LASTBORDCOLOR",
-             "FOLD", "FOLDALL", "UNFOLDALL", "DELGRID", "WRAP", "TRANSPOSE":
+             "INCSIZE", "DECSIZE", "INCSIZENH", "DECSIZENH", "RESETSIZE", "MINISIZE",
+             "INCWIDTH", "DECWIDTH", "INCWIDTHNH", "DECWIDTHNH", "RESETWIDTH",
+             "COLCELL", "WRAP", "TRANSPOSE", "BROWSE", "BROWSEF", "OPENLINK":
             return hasCells
+        case "DELGRID":
+            // `upstream/src/document.h:3611-3615`: enabled only when at least one selected cell owns a subgrid.
+            return hasCells && doc.multiSelectedCellPaths(recursive: false).contains {
+                doc.doc.cell(at: $0.path)?.grid != nil
+            }
+        case "FOLD", "FOLDALL", "UNFOLDALL":
+            return hasCells && doc.multiSelectedCellPaths(recursive: cmd != "FOLD").contains {
+                doc.doc.cell(at: $0.path)?.grid != nil
+            }
+        case "HIFY", "FLATTEN":
+            // `upstream/src/document.h:3806-3843`: requires selected cell with a grid, or full-grid selection.
+            let isFullGrid = doc.doc.selection.map { sel in
+                doc.grid.map { !sel.isThin && sel.w == $0.cols && sel.h == $0.rows } ?? false
+            } ?? false
+            return hasCells && (doc.one?.grid != nil || isFullGrid)
         case "PASTETEXT", "PASTETSV", "DELETE", "BACKSPACE",
              "INSROW", "INSROWBELOW", "INSCOL", "INSCOLR", "DELROW", "DELCOL",
-             "ENTERGRID", "ENTERGRIDN", "IMAGE", "LASTIMAGE":
+             "ENTERGRID", "ENTERGRIDN", "IMAGE":
             return hasSel
+        case "LASTIMAGE":
+            return hasSel && (workbench.lastPicture != nil || doc.lastInsertedPicture != nil)
         case "COLLAPSE":
-            return (doc.doc.selection.map { $0.w * $0.h >= 2 } ?? false)
+            return doc.doc.selection.map { !$0.isThin && $0.w * $0.h >= 2 } ?? false
         case "SORT", "SORTD":
-            return (doc.doc.selection?.h ?? 0) > 1
+            return doc.doc.selection.map { !$0.isThin && $0.h > 1 } ?? false
         case "ZOOMOUT":
             return !doc.doc.view.isEmpty
-        case "SEARCHNEXT", "SEARCHPREV", "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL":
+        case "SEARCHNEXT", "SEARCHPREV", "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL", "FILTERS":
             return !workbench.settings.viewOptions.search.isEmpty
+        case "FILTERBYCELLBG", "FILTERBYSTYLE", "FILTERBYTEXT":
+            return doc.one != nil
         case "FILTEROFF", "FILTERCLEAR", "FILTERMATCHNEXT":
             return doc.filtered != nil
         case "CLOSESPLIT":
@@ -494,12 +563,20 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return !workbench.settings.templates.isEmpty
         case "DETSCRIPT":
             return !workbench.settings.userScripts.isEmpty
-        case "HYPERLINK", "EDITNOTE", "BROWSE", "BROWSEF", "OPENLINK", "LINK", "LINKREV", "LINKIMG", "LINKIMGREV", "GOTOIMAGE", "HSWAP":
+        case "SPLITCELL":
+            return doc.one != nil && doc.editing != nil
+        case "LINK", "LINKREV":
+            return doc.one != nil && !(doc.one?.text.isEmpty ?? true)
+        case "LINKIMG", "LINKIMGREV", "GOTOIMAGE":
+            return (doc.one?.image ?? -1) >= 0
+        case "HYPERLINK", "EDITNOTE", "HSWAP":
             return doc.one != nil
         case "IMGRESIZE":
             return (doc.one?.image ?? -1) >= 0
         case "IMAGESVA", "IMAGECOPY", "IMAGESCP", "IMAGESCW", "IMAGESCF", "IMAGESCN", "SAVE_AS_JPEG", "SAVE_AS_PNG", "IMAGER":
-            return doc.doc.selectedCells(recursive: true).contains { $0.image >= 0 }
+            return doc.multiSelectedCellPaths(recursive: true).contains {
+                (doc.doc.cell(at: $0.path)?.image ?? -1) >= 0
+            }
         default:
             return true
         }
@@ -563,7 +640,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "STARTMINIMIZED", "GLOBALKEY",
         "HOVERZOOM", "HOVERSHADOW", "ZOOMSCR", "FLATCOPY",
         "FILTERSHOWROWS", "FILTERSHOWSUBGRIDS", "FILTERUNION",
-        "DEFAULTIMAGE_PNG", "DEFAULTIMAGE_JPEG", "AGENTSERVER",
+        "DEFAULTIMAGE_PNG", "DEFAULTIMAGE_JPEG", "DEFAULTJPEG", "AGENTSERVER",
         "FORMAT", "FIND", "SEARCH", "REPLACE", "TOTRAY", "SINGLETRAY",
         "ROUND0", "ROUND1", "ROUND2", "ROUND3", "ROUND4", "ROUND5", "ROUND6"
     ]

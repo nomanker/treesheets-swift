@@ -333,4 +333,76 @@ public enum TreeSheetsRichText {
             cell.grid!.border = TreeSheetsConstants.defaultGridBorder
         }
     }
+
+    /// Matches `Text::HasURLScheme` (`upstream/src/text.h:173-180`):
+    /// RFC 3986 scheme with at least 2 characters (`[A-Za-z][A-Za-z0-9+.-]+:`) so single-letter Windows drive paths do not match.
+    public static func hasURLScheme(_ s: String) -> Bool {
+        let scalars = Array(s.unicodeScalars)
+        guard let colon = scalars.firstIndex(of: ":"), colon >= 2 else { return false }
+        let first = scalars[0]
+        let isASCIIAlpha: (Unicode.Scalar) -> Bool = { ($0.value >= 65 && $0.value <= 90) || ($0.value >= 97 && $0.value <= 122) }
+        let isASCIIDigit: (Unicode.Scalar) -> Bool = { $0.value >= 48 && $0.value <= 57 }
+        guard isASCIIAlpha(first) else { return false }
+        for i in 0..<colon {
+            let c = scalars[i]
+            if !(isASCIIAlpha(c) || isASCIIDigit(c) || c == "+" || c == "-" || c == ".") {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Extracts a launchable URL from plain cell text for `A_BROWSE` (`upstream/src/document.h:3748`, `text.h:159-180`):
+    /// returns the trimmed string directly if it has no whitespace and a valid URL scheme with non-empty body,
+    /// extracts an embedded `scheme://...` / `mailto:...` / `www....` token if present, or prefixes `https://` for bare `www.` URLs.
+    public static func extractURL(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if !trimmed.contains(where: \.isWhitespace),
+           hasURLScheme(trimmed),
+           let colonIdx = trimmed.firstIndex(of: ":"),
+           trimmed.index(after: colonIdx) < trimmed.endIndex,
+           let direct = URL(string: trimmed) {
+            return direct
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("www."), !trimmed.contains(where: \.isWhitespace), let url = URL(string: "https://" + trimmed) {
+            return url
+        }
+        let tokens = trimmed.components(separatedBy: .whitespacesAndNewlines)
+        for rawToken in tokens where !rawToken.isEmpty {
+            let cleaned = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: "<>\"'()[]{}.,;!?"))
+            guard !cleaned.isEmpty else { continue }
+            if hasURLScheme(cleaned),
+               (cleaned.contains("://") || cleaned.lowercased().hasPrefix("mailto:")),
+               let colonIdx = cleaned.firstIndex(of: ":"),
+               cleaned.index(after: colonIdx) < cleaned.endIndex,
+               let url = URL(string: cleaned) {
+                return url
+            }
+            if cleaned.lowercased().hasPrefix("www."), let url = URL(string: "https://" + cleaned) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    /// Resolves a local file path relative to `documentURL`'s parent directory, matching
+    /// `Document::OpenFile` (`upstream/src/document.h:1274-1278`).
+    public static func resolveLocalFileURL(_ rawPath: String, relativeTo documentURL: URL?) -> URL? {
+        var cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.count >= 2,
+           (cleaned.hasPrefix("\"") && cleaned.hasSuffix("\""))
+            || (cleaned.hasPrefix("'") && cleaned.hasSuffix("'")) {
+            cleaned = String(cleaned.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !cleaned.isEmpty else { return nil }
+        let expanded = (cleaned as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") {
+            return URL(fileURLWithPath: expanded).standardizedFileURL
+        }
+        let baseDir = documentURL?.deletingLastPathComponent()
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        return URL(fileURLWithPath: expanded, relativeTo: baseDir).standardizedFileURL
+    }
 }

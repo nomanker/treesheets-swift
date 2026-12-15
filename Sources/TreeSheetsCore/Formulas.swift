@@ -1076,3 +1076,127 @@ public enum TreeSheetsFormulas {
         return res
     }
 }
+
+/// Manages live formula-bar completion suggestions, keyboard selection, caret-preserving acceptance,
+/// two-stage Escape dismissal, and IME composition suppression (`upstream/src/tsframe.h:28-41, 1210-1252, 2017-2060`,
+/// `upstream/src/evaluator.h:382-488`).
+public struct FormulaAutocompleteState: Equatable, Sendable {
+    public var availableNames: [String] = []
+    public var suggestions: [String] = []
+    public var selectedIndex: Int? = nil
+    public var dismissed: Bool = false
+
+    public init(availableNames: [String] = []) {
+        self.availableNames = availableNames
+    }
+
+    public var isVisible: Bool {
+        !dismissed && !suggestions.isEmpty
+    }
+
+    public mutating func reset(availableNames: [String]) {
+        self.availableNames = availableNames
+        self.suggestions = []
+        self.selectedIndex = nil
+        self.dismissed = false
+    }
+
+    /// Recomputes suggestions for the prefix of `text` up to `caretUTF16` (defaults to end of `text`).
+    /// While `isComposing` (CJK IME `hasMarkedText()`) is true, hides suggestions so the native IME
+    /// candidate window is never obstructed or intercepted.
+    public mutating func update(
+        text: String,
+        caretUTF16: Int? = nil,
+        isFocused: Bool = true,
+        isComposing: Bool = false,
+        resetDismissed: Bool = true
+    ) {
+        if resetDismissed {
+            dismissed = false
+        }
+        guard isFocused, !isComposing, text.hasPrefix("=") else {
+            suggestions = []
+            selectedIndex = nil
+            return
+        }
+        let ns = text as NSString
+        let clampedCaret = max(0, min(ns.length, caretUTF16 ?? ns.length))
+        let prefix = ns.substring(to: clampedCaret)
+        let raw = TreeSheetsFormulas.completions(names: availableNames, input: prefix)
+        let filtered = raw.filter { $0 != prefix }
+        suggestions = filtered
+        if let idx = selectedIndex {
+            if filtered.isEmpty {
+                selectedIndex = nil
+            } else {
+                selectedIndex = min(idx, filtered.count - 1)
+            }
+        }
+    }
+
+    /// Moves keyboard highlight down (or selects first item if none highlighted). Returns `true` if handled.
+    @discardableResult
+    public mutating func moveDown() -> Bool {
+        guard isVisible else { return false }
+        if let idx = selectedIndex {
+            selectedIndex = (idx + 1) % suggestions.count
+        } else {
+            selectedIndex = 0
+        }
+        return true
+    }
+
+    /// Moves keyboard highlight up (or selects last item if none highlighted). Returns `true` if handled.
+    @discardableResult
+    public mutating func moveUp() -> Bool {
+        guard isVisible else { return false }
+        if let idx = selectedIndex {
+            selectedIndex = (idx - 1 + suggestions.count) % suggestions.count
+        } else {
+            selectedIndex = suggestions.count - 1
+        }
+        return true
+    }
+
+    /// Dismisses the popup without modifying text. Returns `true` if the popup was visible and dismissed.
+    @discardableResult
+    public mutating func dismiss() -> Bool {
+        guard isVisible else { return false }
+        dismissed = true
+        selectedIndex = nil
+        return true
+    }
+
+    /// Accepts either the explicit `index` (from click), or `selectedIndex` (for Return when
+    /// `requireExplicitSelection == true`, or defaulting to `0` for Tab when `requireExplicitSelection == false`).
+    /// Returns the updated formula string and new UTF-16 caret offset right after the inserted completion,
+    /// preserving any suffix after the previous caret position.
+    public mutating func accept(
+        index: Int? = nil,
+        requireExplicitSelection: Bool = false,
+        text: String,
+        caretUTF16: Int? = nil
+    ) -> (text: String, caretUTF16: Int)? {
+        guard isVisible else { return nil }
+        let chosenIndex: Int
+        if let explicit = index {
+            guard explicit >= 0, explicit < suggestions.count else { return nil }
+            chosenIndex = explicit
+        } else if let highlighted = selectedIndex {
+            chosenIndex = highlighted
+        } else if !requireExplicitSelection {
+            chosenIndex = 0
+        } else {
+            return nil
+        }
+        let completion = suggestions[chosenIndex]
+        let ns = text as NSString
+        let clampedCaret = max(0, min(ns.length, caretUTF16 ?? ns.length))
+        let suffix = ns.substring(from: clampedCaret)
+        let nextText = completion + suffix
+        let nextCaret = (completion as NSString).length
+        selectedIndex = nil
+        update(text: nextText, caretUTF16: nextCaret, isFocused: true, isComposing: false, resetDismissed: true)
+        return (nextText, nextCaret)
+    }
+}

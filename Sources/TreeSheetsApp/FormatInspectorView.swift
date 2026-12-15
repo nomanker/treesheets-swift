@@ -18,6 +18,11 @@ struct FormatInspectorView: View {
     @State private var formulaFocused: Bool = false
     @State private var formulaRequestToken: Int = 0
     @State private var shouldFocusFormula: Bool = false
+    @State private var formulaAutocomplete = FormulaAutocompleteState()
+    @State private var formulaCaretUTF16: Int = 0
+    @State private var formulaApplyCaretUTF16: Int? = nil
+    @State private var formulaApplyCaretToken: Int = 0
+    @State private var hoveredCompletionIndex: Int? = nil
     @FocusState private var focusedSwatch: InspectorAppearancePickerKind?
 
     var body: some View {
@@ -185,59 +190,119 @@ struct FormatInspectorView: View {
                         appearanceContent(doc: doc, one: one, hasSelection: hasSelection)
                     }
 
-                    // 5. Formula Bar Section (`FormatInspector.tsx` lines 173–193)
+                    // 5. Formula Bar Section (`FormatInspector.tsx` lines 173–193 & `upstream/src/tsframe.h:28-41, 1210-1252`)
                     formatSection(title: localization.label("Formula bar"), showBottomBorder: false) {
-                        HStack(spacing: 0) {
-                            WorkbenchTextField(
-                                fieldIdentifier: "formula",
-                                text: $formulaDraft,
-                                accessibilityLabelText: localization.label("Formula bar"),
-                                isDisabled: one == nil,
-                                focusToken: formulaRequestToken,
-                                shouldRequestFocus: shouldFocusFormula,
-                                onFocusChange: { isFocused in
-                                    formulaFocused = isFocused
-                                    if isFocused {
-                                        if workbench.activeInspectorPicker != nil {
-                                            workbench.activeInspectorPicker = nil
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 0) {
+                                WorkbenchTextField(
+                                    fieldIdentifier: "formula",
+                                    text: $formulaDraft,
+                                    accessibilityLabelText: localization.label("Formula bar"),
+                                    isDisabled: one == nil,
+                                    focusToken: formulaRequestToken,
+                                    shouldRequestFocus: shouldFocusFormula,
+                                    applyCaretUTF16: formulaApplyCaretUTF16,
+                                    applyCaretToken: formulaApplyCaretToken,
+                                    onFocusChange: { isFocused in
+                                        formulaFocused = isFocused
+                                        if isFocused {
+                                            if workbench.activeInspectorPicker != nil {
+                                                workbench.activeInspectorPicker = nil
+                                            }
+                                            formulaAutocomplete.reset(availableNames: computeFormulaAvailableNames())
+                                            formulaCaretUTF16 = (formulaDraft as NSString).length
+                                            formulaAutocomplete.update(
+                                                text: formulaDraft,
+                                                caretUTF16: formulaCaretUTF16,
+                                                isFocused: true,
+                                                isComposing: false,
+                                                resetDismissed: true
+                                            )
+                                        } else {
+                                            shouldFocusFormula = false
+                                            formulaAutocomplete.suggestions = []
+                                            formulaAutocomplete.selectedIndex = nil
+                                            formulaAutocomplete.dismissed = false
+                                            hoveredCompletionIndex = nil
+                                            syncDrafts()
                                         }
-                                    } else {
+                                    },
+                                    onTextAndCaretChange: { nextText, caret, isComposing in
+                                        if !formulaFocused {
+                                            formulaFocused = true
+                                            formulaAutocomplete.reset(availableNames: computeFormulaAvailableNames())
+                                        }
+                                        formulaCaretUTF16 = caret
+                                        formulaAutocomplete.update(
+                                            text: nextText,
+                                            caretUTF16: caret,
+                                            isFocused: true,
+                                            isComposing: isComposing,
+                                            resetDismissed: true
+                                        )
+                                    },
+                                    onMoveUp: {
+                                        formulaAutocomplete.moveUp()
+                                    },
+                                    onMoveDown: {
+                                        formulaAutocomplete.moveDown()
+                                    },
+                                    onReturn: { _ in
+                                        if let accepted = formulaAutocomplete.accept(
+                                            requireExplicitSelection: true,
+                                            text: formulaDraft,
+                                            caretUTF16: formulaCaretUTF16
+                                        ) {
+                                            applyFormulaCompletion(accepted)
+                                            return
+                                        }
+                                        commitFormulaBar()
+                                    },
+                                    onEscape: {
+                                        if formulaAutocomplete.dismiss() {
+                                            return
+                                        }
+                                        formulaDraft = workbench.activeDocument?.one?.text ?? ""
+                                        formulaFocused = false
                                         shouldFocusFormula = false
-                                        syncDrafts()
+                                        workbench.focusActiveCanvas()
+                                    },
+                                    onTab: { _ in
+                                        if let accepted = formulaAutocomplete.accept(
+                                            requireExplicitSelection: false,
+                                            text: formulaDraft,
+                                            caretUTF16: formulaCaretUTF16
+                                        ) {
+                                            applyFormulaCompletion(accepted)
+                                            return
+                                        }
+                                        formulaDraft = workbench.activeDocument?.one?.text ?? ""
+                                        formulaFocused = false
+                                        shouldFocusFormula = false
+                                        workbench.focusActiveCanvas()
                                     }
-                                },
-                                onReturn: { _ in
-                                    commitFormulaBar()
-                                },
-                                onEscape: {
-                                    formulaDraft = workbench.activeDocument?.one?.text ?? ""
-                                    formulaFocused = false
-                                    shouldFocusFormula = false
-                                    workbench.focusActiveCanvas()
-                                },
-                                onTab: { _ in
-                                    formulaDraft = workbench.activeDocument?.one?.text ?? ""
-                                    formulaFocused = false
-                                    shouldFocusFormula = false
-                                    workbench.focusActiveCanvas()
-                                }
-                            )
-                            .frame(maxWidth: .infinity)
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(WorkbenchPalette.surface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(
-                                    formulaFocused ? WorkbenchPalette.accent : WorkbenchPalette.line,
-                                    lineWidth: formulaFocused ? 1.5 : 1
                                 )
-                        )
-                        .opacity(one == nil ? 0.5 : 1.0)
+                                .frame(maxWidth: .infinity)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(WorkbenchPalette.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(
+                                        formulaFocused ? WorkbenchPalette.accent : WorkbenchPalette.line,
+                                        lineWidth: formulaFocused ? 1.5 : 1
+                                    )
+                            )
+                            .opacity(one == nil ? 0.5 : 1.0)
+
+                            if formulaFocused && formulaAutocomplete.isVisible {
+                                formulaCompletionPopup
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -291,6 +356,9 @@ struct FormatInspectorView: View {
             return
         }
         if formulaFocused {
+            if formulaAutocomplete.dismiss() {
+                return
+            }
             formulaDraft = workbench.activeDocument?.one?.text ?? ""
             formulaFocused = false
             shouldFocusFormula = false
@@ -300,14 +368,107 @@ struct FormatInspectorView: View {
         workbench.closeInspector()
     }
 
+    private func computeFormulaAvailableNames() -> [String] {
+        guard let doc = workbench.activeDocument, let path = doc.onePath else {
+            return []
+        }
+        let evaluated = doc.evaluatedFormulas(variables: workbench.variables(for: doc))
+        return TreeSheetsFormulas.availableNames(in: doc.doc, from: path, evaluated: evaluated)
+    }
+
+    private func applyFormulaCompletion(_ accepted: (text: String, caretUTF16: Int)) {
+        formulaDraft = accepted.text
+        formulaCaretUTF16 = accepted.caretUTF16
+        formulaApplyCaretUTF16 = accepted.caretUTF16
+        formulaApplyCaretToken &+= 1
+    }
+
+    private var formulaCompletionPopup: some View {
+        let items = formulaAutocomplete.suggestions
+        let rowHeight: CGFloat = 24
+        let listHeight = min(CGFloat(items.count) * rowHeight + 8, 168)
+
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { idx, suggestion in
+                        let isSelected = (formulaAutocomplete.selectedIndex == idx)
+                        let isHovered = (hoveredCompletionIndex == idx)
+                        HStack(spacing: 6) {
+                            Text(suggestion)
+                                .font(.system(size: 12, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                                .foregroundStyle(isSelected ? Color.white : WorkbenchPalette.text)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: rowHeight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(
+                                    isSelected
+                                        ? WorkbenchPalette.accent
+                                        : (isHovered ? WorkbenchPalette.subtle : Color.clear)
+                                )
+                        )
+                        .contentShape(Rectangle())
+                        .id(idx)
+                        .onHover { hovering in
+                            hoveredCompletionIndex = hovering ? idx : (hoveredCompletionIndex == idx ? nil : hoveredCompletionIndex)
+                        }
+                        .onTapGesture {
+                            if let accepted = formulaAutocomplete.accept(
+                                index: idx,
+                                requireExplicitSelection: false,
+                                text: formulaDraft,
+                                caretUTF16: formulaCaretUTF16
+                            ) {
+                                applyFormulaCompletion(accepted)
+                            }
+                        }
+                    }
+                }
+                .padding(4)
+            }
+            .frame(height: listHeight)
+            .onChange(of: formulaAutocomplete.selectedIndex) { _, nextIdx in
+                if let nextIdx {
+                    proxy.scrollTo(nextIdx, anchor: .center)
+                }
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(WorkbenchPalette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(WorkbenchPalette.line, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 6, x: 0, y: 3)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localization.tr("Formula completions"))
+    }
+
     private func syncDrafts() {
         formulaDraft = workbench.activeDocument?.one?.text ?? ""
+        formulaCaretUTF16 = (formulaDraft as NSString).length
+        if !formulaFocused {
+            formulaAutocomplete.suggestions = []
+            formulaAutocomplete.selectedIndex = nil
+            formulaAutocomplete.dismissed = false
+        }
     }
 
     private func commitFormulaBar() {
         defer {
             formulaFocused = false
             shouldFocusFormula = false
+            formulaAutocomplete.suggestions = []
+            formulaAutocomplete.selectedIndex = nil
+            formulaAutocomplete.dismissed = false
             workbench.focusActiveCanvas()
         }
         guard let doc = workbench.activeDocument,

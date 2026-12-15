@@ -528,31 +528,7 @@ final class LiveNSPasteboardAdapter: SystemPasteboardControlling {
     /// Mirrors `GetImageFromMacClipboard()` in `upstream/src/macos.mm:4-41`:
     /// checks PNG, `public.jpeg`, and TIFF in order and extracts Retina `pixelWidth / pointSize.width`.
     func readImageWithScale() -> (data: Data, scale: Double)? {
-        let supportedTypes: [NSPasteboard.PasteboardType] = [
-            .png,
-            NSPasteboard.PasteboardType("public.jpeg"),
-            .tiff
-        ]
-        guard let bestType = pasteboard.availableType(from: supportedTypes),
-              let data = pasteboard.data(forType: bestType),
-              !data.isEmpty else {
-            return nil
-        }
-        var scaleFactor = 1.0
-        if let items = pasteboard.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
-           let nsImage = items.first {
-            let pointSize = nsImage.size
-            for rep in nsImage.representations {
-                if let bitmapRep = rep as? NSBitmapImageRep, pointSize.width > 0, bitmapRep.pixelsWide > 0 {
-                    let computed = Double(bitmapRep.pixelsWide) / Double(pointSize.width)
-                    if computed.isFinite && computed > 0 {
-                        scaleFactor = computed
-                    }
-                    break
-                }
-            }
-        }
-        return (data, scaleFactor)
+        MetalCanvasView.readImageWithScale(from: pasteboard)
     }
 
     func readSVGData() -> Data? {
@@ -756,6 +732,8 @@ final class WorkbenchState: ObservableObject {
     var pasteboard: SystemPasteboardControlling = LiveNSPasteboardAdapter()
     /// Workbench-wide last inserted image or Nuvola symbol icon (`treesheet/src/ui/io.ts:171-185` & `workbench.ts:890, 1353`).
     var lastPicture: TreeSheetsCore.Picture? = nil
+    /// Records URLs/file paths launched by `BROWSE`, `BROWSEF`, and `openLinkTarget` (for status diagnostics & headless tests).
+    private(set) var lastOpenedLinks: [String] = []
     private var internalClipboard: (changeCount: Int, payload: StructuredClipboard)? = nil
     private var periodicTimer: Timer? = nil
     private var lastAutoSaveCheckTime: Date = .distantPast
@@ -3276,7 +3254,7 @@ final class WorkbenchState: ObservableObject {
         case "FILTERSHOWSUBGRIDS": return p.filterShowSubgrids
         case "FILTERUNION": return p.filterUnion
         case "DEFAULTIMAGE_PNG": return !p.defaultJPEG
-        case "DEFAULTIMAGE_JPEG": return p.defaultJPEG
+        case "DEFAULTIMAGE_JPEG", "DEFAULTJPEG": return p.defaultJPEG
         case "AGENTSERVER": return agentServerRunning
         case "FORMAT": return inspectorOpen
         case "FIND", "SEARCH": return findMode == .find
@@ -4086,9 +4064,69 @@ final class WorkbenchState: ObservableObject {
             )
             return
         case "BROWSE", "BROWSEF":
-            guard doc.one != nil else { return }
-            let resolved = doc.linkAtCaret(forceCellText: id == "BROWSEF", variables: variables(for: doc))
-            openLinkTarget(resolved.target, internalLink: resolved.internalLink, in: doc)
+            // Matches `Document::Action` `A_BROWSE` / `A_BROWSEF` (`upstream/src/document.h:3731-3772`, `main.cpp:18`).
+            let targets = doc.multiSelectedCellPaths(recursive: false)
+            guard !targets.isEmpty else { return }
+            lastOpenedLinks = []
+            let vars = variables(for: doc)
+            let maxLaunches = 20
+
+            if id == "BROWSE", let c = doc.one, !c.links.isEmpty {
+                let link: TextLink?
+                if let editState = doc.editing {
+                    let focusUTF16 = editState.caret.backward ? editState.caret.start : editState.caret.end
+                    let pos = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: focusUTF16)
+                    let linkAt: (Int) -> TextLink? = { p in
+                        c.links.first { $0.start <= p && p < $0.start + $0.length }
+                    }
+                    link = linkAt(pos) ?? (pos > 0 ? linkAt(pos - 1) : nil)
+                } else {
+                    link = c.links.first
+                }
+                if let link {
+                    openLinkTarget(link.target, internalLink: link.internalLink, in: doc)
+                    return
+                }
+            }
+
+            let editSlice: String? = {
+                guard doc.one != nil, let c = doc.one, let range = TreeSheetsEditCommands.textRange(in: doc) else {
+                    return nil
+                }
+                let scalars = Array(c.text.unicodeScalars)
+                let lo = max(0, min(scalars.count, range.0))
+                let hi = max(lo, min(scalars.count, range.1))
+                return TreeSheetsTextNavigation.string(from: scalars[lo..<hi])
+            }()
+
+            var launched = 0
+            var returnMessage = ""
+            for entry in targets {
+                if launched >= maxLaunches {
+                    returnMessage = localization.tr("Maximum number of launches reached.")
+                    break
+                }
+                let rawText = (targets.count == 1 ? editSlice : nil)
+                    ?? doc.cellDisplayText(at: entry.path, variables: vars)
+                let ok: Bool
+                if id == "BROWSEF" {
+                    ok = openLocalFileTarget(rawText, in: doc)
+                    if !ok {
+                        returnMessage = localization.tr("At least one file could not be opened.")
+                    }
+                } else {
+                    ok = openBrowserOrFileTarget(rawText, in: doc)
+                    if !ok {
+                        returnMessage = localization.tr("The browser could not open at least one link.")
+                    }
+                }
+                if ok {
+                    launched += 1
+                }
+            }
+            if !returnMessage.isEmpty {
+                statusMessage = returnMessage
+            }
             return
         case "EDITNOTE":
             guard let c = doc.one else { throw TreeSheetsError.invalidDimensions("Single cell required.") }
@@ -4270,6 +4308,11 @@ final class WorkbenchState: ObservableObject {
                 guard let self else { return }
                 doc.zoomTiny(options: self.settings.viewOptions)
             },
+            zoomTinyThrough: { [weak self] in
+                guard let self else { return }
+                let evaluated = doc.evaluatedFormulas(variables: self.variables(for: doc))
+                doc.zoomTiny(through: true, options: self.settings.viewOptions, evaluated: evaluated)
+            },
             visualLines: { [weak self] in
                 guard let self, let path = doc.onePath else { return nil }
                 let evaluated = doc.evaluatedFormulas(variables: self.variables(for: doc))
@@ -4368,6 +4411,7 @@ final class WorkbenchState: ObservableObject {
         case "FILTERUNION": settings.filterUnion.toggle()
         case "DEFAULTIMAGE_PNG": settings.defaultJPEG = false
         case "DEFAULTIMAGE_JPEG": settings.defaultJPEG = true
+        case "DEFAULTJPEG": settings.defaultJPEG.toggle()
         default:
             if id.hasPrefix("ROUND"), let r = Int(id.dropFirst(5)), (0...6).contains(r) {
                 settings.viewOptions.roundness = Double(r)
@@ -4607,6 +4651,54 @@ final class WorkbenchState: ObservableObject {
             : "Images in selected cells converted to PNG."
     }
 
+    /// Mirrors `Document::OpenFile` (`upstream/src/document.h:1274-1278`):
+    /// resolves relative paths against the current document's directory (with `docs/` bundle fallback)
+    /// and opens `.cts` documents in-app or other existing files via `NSWorkspace`.
+    @discardableResult
+    func openLocalFileTarget(_ rawTarget: String, in doc: SheetDocument) -> Bool {
+        let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        if trimmed.hasPrefix("docs/") {
+            let base = (trimmed as NSString).lastPathComponent
+            if let docURL = AppResources.docFileURL(named: base) {
+                lastOpenedLinks.append(docURL.absoluteString)
+                return launchConfig.headless ? true : NSWorkspace.shared.open(docURL)
+            }
+        }
+
+        guard let resolvedURL = TreeSheetsRichText.resolveLocalFileURL(trimmed, relativeTo: doc.fileURL) else {
+            return false
+        }
+        guard FileManager.default.fileExists(atPath: resolvedURL.path) else {
+            return false
+        }
+        lastOpenedLinks.append(resolvedURL.absoluteString)
+        if resolvedURL.pathExtension.lowercased() == "cts" {
+            return (try? openDocument(at: resolvedURL)) != nil
+        }
+        return launchConfig.headless ? true : NSWorkspace.shared.open(resolvedURL)
+    }
+
+    /// Mirrors `A_BROWSE` plain-text fallback (`upstream/src/document.h:3748`):
+    /// launches URLs with a scheme or embedded URL in the default browser, falling back to an existing local file.
+    @discardableResult
+    private func openBrowserOrFileTarget(_ rawTarget: String, in doc: SheetDocument) -> Bool {
+        let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        if let url = TreeSheetsRichText.extractURL(from: trimmed) {
+            if url.isFileURL {
+                return openLocalFileTarget(url.path, in: doc)
+            }
+            lastOpenedLinks.append(url.absoluteString)
+            return launchConfig.headless ? true : NSWorkspace.shared.open(url)
+        }
+        return openLocalFileTarget(trimmed, in: doc)
+    }
+
+    /// Mirrors `Document::FollowLink` (`upstream/src/document.h:1282-1293`):
+    /// jumps to the nearest matching cell for internal links, or opens URLs / local files relative to `doc.fileURL`.
     func openLinkTarget(_ target: String, internalLink: Bool, in doc: SheetDocument) {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -4617,37 +4709,29 @@ final class WorkbenchState: ObservableObject {
                 viewOptions: settings.viewOptions
             )
             if !found {
-                statusMessage = localization.tr("No matching cell found.")
+                statusMessage = localization.tr("No matching cell found!")
             }
             bumpRevision()
             return
         }
 
-        if trimmed.lowercased().hasPrefix("http://")
-            || trimmed.lowercased().hasPrefix("https://")
-            || trimmed.lowercased().hasPrefix("mailto:") {
+        let opened: Bool
+        if TreeSheetsRichText.hasURLScheme(trimmed) {
             if let url = URL(string: trimmed) {
-                NSWorkspace.shared.open(url)
+                if url.isFileURL {
+                    opened = openLocalFileTarget(url.path, in: doc)
+                } else {
+                    lastOpenedLinks.append(url.absoluteString)
+                    opened = launchConfig.headless ? true : NSWorkspace.shared.open(url)
+                }
+            } else {
+                opened = false
             }
-            return
+        } else {
+            opened = openLocalFileTarget(trimmed, in: doc)
         }
-
-        if trimmed.hasPrefix("docs/") {
-            let base = (trimmed as NSString).lastPathComponent
-            if let url = AppResources.docFileURL(named: base) {
-                NSWorkspace.shared.open(url)
-                return
-            }
-        }
-
-        let baseDir = doc.fileURL?.deletingLastPathComponent()
-            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        let resolvedURL = URL(fileURLWithPath: trimmed, relativeTo: baseDir).standardizedFileURL
-        if resolvedURL.pathExtension.lowercased() == "cts" {
-            _ = try? openDocument(at: resolvedURL)
-        } else if !launchConfig.headless {
-            NSWorkspace.shared.open(resolvedURL)
+        if !opened {
+            statusMessage = localization.tr("The link could not be opened.")
         }
     }
 

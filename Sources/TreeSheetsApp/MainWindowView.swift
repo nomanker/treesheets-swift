@@ -510,4 +510,116 @@ extension MainWindowView {
         _ = args
         return report
     }
+
+    @MainActor
+    static func exerciseFormulaAutocomplete(
+        for workbench: WorkbenchState,
+        args: [String: Any]
+    ) async -> [String: Any] {
+        let offWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        offWindow.isReleasedWhenClosed = false
+        let previousMainWindow = workbench.mainWindow
+        workbench.mainWindow = offWindow
+        workbench.inspectorOpen = true
+        defer {
+            workbench.mainWindow = previousMainWindow
+            offWindow.close()
+        }
+
+        let hosting = NSHostingView(rootView: MainWindowView(workbench: workbench))
+        hosting.frame = NSRect(x: 0, y: 0, width: 1120, height: 740)
+        offWindow.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        try? await Task.sleep(nanoseconds: 35_000_000)
+        hosting.layoutSubtreeIfNeeded()
+
+        func pumpUI() async {
+            hosting.layoutSubtreeIfNeeded()
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            hosting.layoutSubtreeIfNeeded()
+        }
+
+        var report: [String: Any] = [:]
+        guard let formulaTF = WorkbenchFocusHelper.findTextField(withIdentifier: "formula", in: offWindow) else {
+            report["foundFormulaField"] = false
+            return report
+        }
+        report["foundFormulaField"] = true
+
+        func focusAndSet(_ value: String, caret: Int? = nil) async -> NSTextView? {
+            _ = offWindow.makeFirstResponder(formulaTF)
+            await pumpUI()
+            formulaTF.stringValue = value
+            guard let ed = formulaTF.currentEditor() as? NSTextView else { return nil }
+            ed.string = value
+            let loc = caret ?? (value as NSString).length
+            ed.setSelectedRange(NSRange(location: loc, length: 0))
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: formulaTF)
+            await pumpUI()
+            return ed
+        }
+
+        // 1. Type "=SU", press Down, then Tab -> accepts "=SUM(" preserving caret at 5 & keeping focus in formula bar
+        if let ed = await focusAndSet("=SU") {
+            let downHandled = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.moveDown(_:))) ?? false
+            await pumpUI()
+            let tabHandled = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.insertTab(_:))) ?? false
+            await pumpUI()
+            report["downHandled"] = downHandled
+            report["tabHandled"] = tabHandled
+            report["afterFirstTabText"] = formulaTF.stringValue
+            report["afterFirstTabCaret"] = (formulaTF.currentEditor() as? NSTextView)?.selectedRange().location ?? -1
+            report["stillInFormulaAfterTab"] = !(offWindow.firstResponder is MetalCanvasView)
+        }
+
+        // 2. Complete inside parens: "=SUM(Inc" + Tab -> "=SUM(Income)" with caret at 12
+        if let ed = await focusAndSet("=SUM(Inc") {
+            _ = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.insertTab(_:)))
+            await pumpUI()
+            report["afterArgTabText"] = formulaTF.stringValue
+            report["afterArgTabCaret"] = (formulaTF.currentEditor() as? NSTextView)?.selectedRange().location ?? -1
+        }
+
+        // 3. Two-stage Escape: "=S" -> 1st Esc dismisses suggestions ONLY (stays in formula bar with "=S"),
+        //    2nd Esc reverts draft and focuses MetalCanvasView
+        if let ed = await focusAndSet("=S") {
+            _ = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+            await pumpUI()
+            report["afterFirstEscText"] = formulaTF.stringValue
+            report["canvasFocusedAfterFirstEsc"] = (offWindow.firstResponder is MetalCanvasView)
+            if let ed2 = formulaTF.currentEditor() as? NSTextView {
+                _ = formulaTF.delegate?.control?(formulaTF, textView: ed2, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+                await pumpUI()
+            }
+            report["canvasFocusedAfterSecondEsc"] = (offWindow.firstResponder is MetalCanvasView)
+        }
+
+        // 4. CJK IME composition (`hasMarkedText() == true`): Down/Tab/Escape MUST NOT be intercepted!
+        if let ed = await focusAndSet("=S") {
+            ed.setMarkedText("す", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            await pumpUI()
+            let imeDown = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.moveDown(_:))) ?? false
+            let imeTab = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.insertTab(_:))) ?? false
+            let imeEsc = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.cancelOperation(_:))) ?? false
+            ed.unmarkText()
+            report["imeHasMarkedTextBlocksIntercept"] = (!imeDown && !imeTab && !imeEsc)
+        }
+
+        // 5. Commit "=SUM(Income)" via Return -> cell gets formula & canvas regains focus
+        if let ed = await focusAndSet("=SUM(Income)") {
+            _ = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+            await pumpUI()
+            report["committedText"] = workbench.activeDocument?.one?.text ?? ""
+            report["committedType"] = Int(workbench.activeDocument?.one?.type ?? 0)
+            report["canvasFocusedAfterCommit"] = (offWindow.firstResponder is MetalCanvasView)
+        }
+
+        _ = args
+        return report
+    }
 }

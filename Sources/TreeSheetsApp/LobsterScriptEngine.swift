@@ -2085,6 +2085,12 @@ final class AgentSocketServer {
             state["microUXReport"] = report
             return state
 
+        case "testFormulaAutocomplete":
+            let report = await MainWindowView.exerciseFormulaAutocomplete(for: workbench, args: args)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["formulaAutocompleteReport"] = report
+            return state
+
         case "setPreference":
             guard let prefID = args["id"] as? String, !prefID.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing preference id.")
@@ -3002,6 +3008,7 @@ final class AgentSocketServer {
             "editingCaret": editingCaretDict,
             "photo": photoDict,
             "statusMessage": workbench.statusMessage,
+            "lastOpenedLinks": workbench.lastOpenedLinks,
             "statusBarFields": workbench.statusBarFields(for: doc),
             "revisionToken": workbench.revisionToken,
             "searchQuery": workbench.settings.viewOptions.search,

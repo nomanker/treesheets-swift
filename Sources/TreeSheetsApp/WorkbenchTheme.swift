@@ -814,7 +814,12 @@ struct WorkbenchTextField: NSViewRepresentable {
     var isDisabled: Bool = false
     var focusToken: Int = 0
     var shouldRequestFocus: Bool = false
+    var applyCaretUTF16: Int? = nil
+    var applyCaretToken: Int = 0
     var onFocusChange: ((Bool) -> Void)? = nil
+    var onTextAndCaretChange: ((String, Int, Bool) -> Void)? = nil
+    var onMoveUp: (() -> Bool)? = nil
+    var onMoveDown: (() -> Bool)? = nil
     var onReturn: ((Bool) -> Void)? = nil
     var onEscape: (() -> Void)? = nil
     var onTab: ((Bool) -> Void)? = nil
@@ -824,6 +829,7 @@ struct WorkbenchTextField: NSViewRepresentable {
         var parent: WorkbenchTextField
         var isUpdatingProgrammatically: Bool = false
         var lastAppliedFocusToken: Int = -1
+        var lastAppliedCaretToken: Int = 0
 
         init(parent: WorkbenchTextField) {
             self.parent = parent
@@ -831,6 +837,10 @@ struct WorkbenchTextField: NSViewRepresentable {
 
         func controlTextDidBeginEditing(_ obj: Notification) {
             parent.onFocusChange?(true)
+            if let tf = obj.object as? NSTextField,
+               let editor = tf.currentEditor() as? NSTextView {
+                parent.onTextAndCaretChange?(tf.stringValue, editor.selectedRange().location, editor.hasMarkedText())
+            }
         }
 
         func controlTextDidChange(_ obj: Notification) {
@@ -838,8 +848,14 @@ struct WorkbenchTextField: NSViewRepresentable {
                   let tf = obj.object as? NSTextField else {
                 return
             }
-            if parent.text != tf.stringValue {
-                parent.text = tf.stringValue
+            let nextVal = tf.stringValue
+            if parent.text != nextVal {
+                parent.text = nextVal
+            }
+            if let editor = tf.currentEditor() as? NSTextView {
+                parent.onTextAndCaretChange?(nextVal, editor.selectedRange().location, editor.hasMarkedText())
+            } else {
+                parent.onTextAndCaretChange?(nextVal, (nextVal as NSString).length, false)
             }
         }
 
@@ -849,15 +865,24 @@ struct WorkbenchTextField: NSViewRepresentable {
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             // Match `!e.nativeEvent.isComposing` in `FindBar.tsx` & `FormatInspector.tsx`:
-            // never intercept Return/Escape/Tab while macOS IME composition is active!
+            // never intercept Return/Escape/Tab/Up/Down while macOS IME composition is active!
             if textView.hasMarkedText() {
                 return false
             }
 
             switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)):
+                parent.onTextAndCaretChange?(textView.string, textView.selectedRange().location, false)
+                return parent.onMoveUp?() ?? false
+
+            case #selector(NSResponder.moveDown(_:)):
+                parent.onTextAndCaretChange?(textView.string, textView.selectedRange().location, false)
+                return parent.onMoveDown?() ?? false
+
             case #selector(NSResponder.insertNewline(_:)),
                  #selector(NSResponder.insertLineBreak(_:)),
                  #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                parent.onTextAndCaretChange?(textView.string, textView.selectedRange().location, false)
                 let isShift = (NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
                     || (commandSelector == #selector(NSResponder.insertLineBreak(_:)))
                 parent.onReturn?(isShift)
@@ -869,6 +894,7 @@ struct WorkbenchTextField: NSViewRepresentable {
                 return true
 
             case #selector(NSResponder.insertTab(_:)):
+                parent.onTextAndCaretChange?(textView.string, textView.selectedRange().location, false)
                 if let onTab = parent.onTab {
                     onTab(false)
                     return true
@@ -876,6 +902,7 @@ struct WorkbenchTextField: NSViewRepresentable {
                 return false
 
             case #selector(NSResponder.insertBacktab(_:)):
+                parent.onTextAndCaretChange?(textView.string, textView.selectedRange().location, false)
                 if let onTab = parent.onTab {
                     onTab(true)
                     return true
@@ -924,14 +951,30 @@ struct WorkbenchTextField: NSViewRepresentable {
         nsView.textColor = WorkbenchPalette.textNS
         nsView.setAccessibilityLabel(accessibilityLabelText)
 
+        let caretRequested = (applyCaretToken != context.coordinator.lastAppliedCaretToken)
         let editor = nsView.currentEditor() as? NSTextView
-        if !(editor?.hasMarkedText() ?? false), nsView.stringValue != text {
+        if !(editor?.hasMarkedText() ?? false), (nsView.stringValue != text || caretRequested) {
             context.coordinator.isUpdatingProgrammatically = true
             nsView.stringValue = text
-            if let editor, editor.string != text {
-                editor.string = text
-                let end = (text as NSString).length
-                editor.setSelectedRange(NSRange(location: end, length: 0))
+            let activeEditor: NSTextView?
+            if caretRequested, nsView.currentEditor() == nil, let win = nsView.window, !isDisabled {
+                win.makeFirstResponder(nsView)
+                activeEditor = nsView.currentEditor() as? NSTextView
+            } else {
+                activeEditor = editor
+            }
+            if let activeEditor {
+                if activeEditor.string != text {
+                    activeEditor.string = text
+                }
+                let maxLoc = (text as NSString).length
+                let targetLoc = caretRequested
+                    ? max(0, min(maxLoc, applyCaretUTF16 ?? maxLoc))
+                    : maxLoc
+                activeEditor.setSelectedRange(NSRange(location: targetLoc, length: 0))
+            }
+            if caretRequested {
+                context.coordinator.lastAppliedCaretToken = applyCaretToken
             }
             context.coordinator.isUpdatingProgrammatically = false
         }
