@@ -89,6 +89,9 @@ struct PrintPreviewSheetView: View {
         .accessibilityAddTraits(.isModal)
         .accessibilityLabel(localization.tr("Print Preview"))
         .onAppear {
+            if workbench.mainWindow?.firstResponder is MetalCanvasView {
+                workbench.mainWindow?.makeFirstResponder(nil)
+            }
             regeneratePreview()
         }
         .onChange(of: workbench.revisionToken) { _, _ in

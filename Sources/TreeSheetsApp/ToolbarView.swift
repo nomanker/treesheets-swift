@@ -529,7 +529,8 @@ private final class MenuCommandTarget: NSObject {
     }
 
     @objc func invoke(_ sender: NSMenuItem) {
-        workbench?.runCommand(commandID)
+        let recursive = NSEvent.modifierFlags.contains(.shift)
+        workbench?.runCommand(commandID, recursive: recursive)
     }
 
     static func makeItem(title: String, commandID: String, enabled: Bool, workbench: WorkbenchState) -> NSMenuItem {

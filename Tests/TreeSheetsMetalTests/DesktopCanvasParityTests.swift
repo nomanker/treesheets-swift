@@ -1995,6 +1995,7 @@ final class DesktopCanvasParityTests: XCTestCase {
             .deletingLastPathComponent()
         let tutorialCandidates = [
             repoRoot.deletingLastPathComponent().appendingPathComponent("treesheet/upstream/TS/examples/tutorial-zh.cts"),
+            repoRoot.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("treesheet/upstream/TS/examples/tutorial-zh.cts"),
             repoRoot.appendingPathComponent("release/TreeSheets.app/Contents/Resources/examples/tutorial-zh.cts")
         ]
         let tutorialPath = try XCTUnwrap(tutorialCandidates.first { FileManager.default.fileExists(atPath: $0.path) })
@@ -2161,5 +2162,157 @@ final class DesktopCanvasParityTests: XCTestCase {
         sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> row 3 (step 4)
         XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 3, w: 1, h: 1))
         XCTAssertEqual(view.controller.buildRenderScene(caretVisible: true).sheet.selection, doc.doc.selection)
+    }
+
+    // MARK: - 11. Wave 13: Wrapped CJK Caret Boundaries, `SheetDocument.arrow` Matrix & `PictureResizer` Keyboard Nudge
+
+    func testWave13WrappedCJKCaretArrowParitySheetArrowEdgeCasesAndPictureResizerKeys() throws {
+        // --- Part A: `TextNavigation.moveCaret` on wrapped CJK lines with zero space between lines (`lines[i+1].start == lines[i].start + len`) ---
+        let cjkText = "一二三四五六七八九"
+        let wrapped = TreeSheetsTextNavigation.wrapLines(cjkText, limit: 6)
+        XCTAssertEqual(wrapped.count, 3)
+        XCTAssertEqual(wrapped[0], WrappedLine(text: "一二三", start: 0))
+        XCTAssertEqual(wrapped[1], WrappedLine(text: "四五六", start: 3))
+        XCTAssertEqual(wrapped[2], WrappedLine(text: "七八九", start: 6))
+        XCTAssertEqual(wrapped[1].start, wrapped[0].start + wrapped[0].text.unicodeScalars.count)
+        XCTAssertEqual(wrapped[2].start, wrapped[1].start + wrapped[1].text.unicodeScalars.count)
+
+        // Start at line 1, col 1 ("四|五六" -> offset 4)
+        var caret = Caret(start: 4, end: 4, backward: false)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "UP", width: 6))
+        XCTAssertEqual(caret, Caret(start: 1, end: 1, backward: false), "UP from line 1 col 1 moves to line 0 col 1")
+
+        // UP from line 0 must return false (leave inline editing to move grid selection)
+        XCTAssertFalse(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "UP", width: 6))
+
+        // DOWN from line 0 col 1 -> line 1 col 1 -> line 2 col 1 -> false
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "DOWN", width: 6))
+        XCTAssertEqual(caret, Caret(start: 4, end: 4, backward: false))
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "DOWN", width: 6))
+        XCTAssertEqual(caret, Caret(start: 7, end: 7, backward: false))
+        XCTAssertFalse(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "DOWN", width: 6))
+
+        // HOME / END on line 1 (caret at 4)
+        caret = Caret(start: 4, end: 4, backward: false)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "HOME", width: 6))
+        XCTAssertEqual(caret, Caret(start: 3, end: 3, backward: false), "HOME at line 1 lands on line 1 start (3)")
+
+        // UP from exact boundary offset 3 (start of line 1, no space between lines!) must stay in cell and move to line 0 start (0)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "UP", width: 6))
+        XCTAssertEqual(caret, Caret(start: 0, end: 0, backward: false), "UP from CJK wrap boundary offset 3 must move to line 0 start (0)")
+
+        // END from line 0 start (0) moves to 3; SDOWN from 3 extends selection down to 6; SUP from 4 extends backward to 1
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "END", width: 6))
+        XCTAssertEqual(caret, Caret(start: 3, end: 3, backward: false))
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "SDOWN", width: 6))
+        XCTAssertEqual(caret, Caret(start: 3, end: 6, backward: false))
+
+        caret = Caret(start: 4, end: 4, backward: false)
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "SUP", width: 6))
+        XCTAssertEqual(caret, Caret(start: 1, end: 4, backward: true))
+        XCTAssertTrue(TreeSheetsTextNavigation.moveCaret(in: cjkText, caret: &caret, command: "SUP", width: 6))
+        XCTAssertEqual(caret, Caret(start: 0, end: 4, backward: true), "SUP past first line clamps focus to 0 while keeping anchor 4")
+
+        // Leading-whitespace wrap fallback parity (`text-navigation.ts:44`: `content.trimEnd() || chars[i]`)
+        let wsWrapped = TreeSheetsTextNavigation.wrapLines("   abc", limit: 2)
+        XCTAssertEqual(wsWrapped.first?.text, " ")
+
+        // --- Part B: `SheetDocument.arrow` parity matrix (1x1 nested subgrid, (0,0) thin parent exit, multi-row wrap, thin==false) ---
+        var s = Sheet.makeEmpty(cols: 2, rows: 3, defaultWidth: 80)
+        var nested1x1 = try Grid(cols: 1, rows: 1, defaultWidth: 80)
+        nested1x1.cells[0].text = "Leaf"
+        s.root.modifyCell(at: [0]) { $0.text = "Parent"; $0.grid = nested1x1 }
+        let arrowDoc = SheetDocument(doc: s, name: "arrow-matrix.cts")
+
+        // 1. Inside 1x1 nested subgrid `[0]`:
+        arrowDoc.choose(GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1))
+        arrowDoc.arrow(dx: 0, dy: 1, shift: false, thin: true)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 1, w: 1, h: 0))
+        arrowDoc.arrow(dx: 0, dy: 1, shift: false, thin: true)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1), "Down from bottom thin line wraps back to (0,0) in 1x1 grid")
+
+        // Top thin line (0,0, w:1, h:0) -> Left exits to parent `[0]`!
+        arrowDoc.arrow(dx: 0, dy: -1, shift: false, thin: true)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 0))
+        arrowDoc.arrow(dx: -1, dy: 0, shift: false, thin: true)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "Left from (0,0) horizontal thin line must exit to parent")
+
+        // Left thin line (0,0, w:0, h:1) -> Up exits to parent `[0]`!
+        arrowDoc.choose(GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1))
+        arrowDoc.arrow(dx: -1, dy: 0, shift: false, thin: true)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 0, h: 1))
+        arrowDoc.arrow(dx: 0, dy: -1, shift: false, thin: true)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "Up from (0,0) vertical thin line must exit to parent")
+
+        // 2. Multi-row (2x3) thin-line wrap at top/bottom & parallel slide
+        arrowDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 0)) // top thin line
+        arrowDoc.arrow(dx: 1, dy: 0, shift: false, thin: true) // slide parallel to col 1
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 1, y: 0, w: 1, h: 0))
+        arrowDoc.arrow(dx: 0, dy: -1, shift: false, thin: true) // wrap perpendicular to bottom row (row 2)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 1, y: 2, w: 1, h: 1))
+        arrowDoc.arrow(dx: 0, dy: 1, shift: false, thin: true) // bottom thin line (y = 3)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 1, y: 3, w: 1, h: 0))
+        arrowDoc.arrow(dx: 0, dy: 1, shift: false, thin: true) // wrap back to row 0
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 1, y: 0, w: 1, h: 1))
+
+        // 3. `thin == false`: direct cell-to-cell movement clamped at grid edges
+        arrowDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        arrowDoc.arrow(dx: -1, dy: 0, shift: false, thin: false)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "thin==false clamps at left edge")
+        arrowDoc.arrow(dx: 1, dy: 0, shift: false, thin: false)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 1, y: 0, w: 1, h: 1))
+        arrowDoc.arrow(dx: 0, dy: 1, shift: false, thin: false)
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 1, y: 1, w: 1, h: 1))
+
+        // --- Part C: `PictureResizer` Keyboard & Accessibility Nudge (`PictureResizer.tsx:131-139` parity) ---
+        var photoSheet = Sheet.makeEmpty(cols: 2, rows: 1, defaultWidth: 80)
+        let pngData = try makeSolidImageData(width: 120, height: 80, format: .png, red: 90, green: 150, blue: 220)
+        let picIdx = TreeSheetsPictures.pictureIndex(in: &photoSheet, picture: Picture(format: .png, scale: 1.0, bytes: pngData))
+        var subGrid = try Grid(cols: 1, rows: 1, defaultWidth: 80)
+        subGrid.cells[0].image = picIdx
+        photoSheet.root.modifyCell(at: [0]) { $0.text = "Album"; $0.grid = subGrid }
+        photoSheet.selection = GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1)
+
+        let photoDoc = SheetDocument(doc: photoSheet, name: "photo-keys.cts")
+        let harness = mountOffscreenCanvas(document: photoDoc, size: NSSize(width: 900, height: 600))
+        let view = harness.view
+        defer { harness.window.close() }
+
+        // Zoom into [0] so detail view has its own per-view scale layer!
+        XCTAssertTrue(photoDoc.zoom(1))
+        photoDoc.choose(GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1))
+        view.renderNow()
+
+        func shownDetailWidth() -> Int {
+            let cell = photoDoc.doc.cell(at: [0, 0])!
+            let pic = photoDoc.doc.images[cell.image]
+            let (w, _) = TreeSheetsPictures.pixels(pic)
+            let sc = TreeSheetsPictures.pictureViewScale(pic, pathDepth: 2, viewDepth: photoDoc.doc.view.count)
+            return Int((Double(w) / sc).rounded())
+        }
+
+        XCTAssertEqual(shownDetailWidth(), 120)
+
+        // ⌘⌥→ grows by +1px (`PictureResizer.tsx:137`)
+        sendKeyDown(to: view, characters: "\u{F703}", keyCode: 124, modifiers: [.command, .option, .numericPad, .function])
+        XCTAssertEqual(shownDetailWidth(), 121)
+
+        // ⇧⌘⌥→ grows by +10px
+        sendKeyDown(to: view, characters: "\u{F703}", keyCode: 124, modifiers: [.command, .option, .shift, .numericPad, .function])
+        XCTAssertEqual(shownDetailWidth(), 131)
+
+        // ⇧⌘⌥← shrinks by -10px
+        sendKeyDown(to: view, characters: "\u{F702}", keyCode: 123, modifiers: [.command, .option, .shift, .numericPad, .function])
+        XCTAssertEqual(shownDetailWidth(), 121)
+
+        // Accessibility decrement shrinks by -1px back to 120, increment grows to 121
+        XCTAssertTrue(view.accessibilityPerformDecrement())
+        XCTAssertEqual(shownDetailWidth(), 120)
+        XCTAssertTrue(view.accessibilityPerformIncrement())
+        XCTAssertEqual(shownDetailWidth(), 121)
+
+        // Zoom back out to overview (`view == []`): overview width MUST remain untouched at 120px!
+        XCTAssertTrue(photoDoc.zoom(-1))
+        XCTAssertEqual(shownDetailWidth(), 120, "Per-view keyboard picture resize in detail layer must preserve overview scale")
     }
 }

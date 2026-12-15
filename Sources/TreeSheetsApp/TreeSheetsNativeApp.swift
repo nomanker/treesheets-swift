@@ -109,8 +109,36 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         workbench wb: WorkbenchState,
         mainWindow: NSWindow?
     ) -> NSEvent? {
-        // Do not intercept while a modal dialog or Print Preview sheet is active
-        if wb.activeDialog != nil || wb.showPrintPreview {
+        // Do not intercept while a modal dialog sheet is active
+        if wb.activeDialog != nil {
+            return event
+        }
+
+        // Modal in-window Print Preview (`PrintPreview.tsx` `<dialog>` parity):
+        // Escape ALWAYS closes Print Preview and restores focus to `MetalCanvasView`, `⌘P` prints,
+        // and stray keystrokes NEVER fall through to edit the underlying `MetalCanvasView`!
+        if wb.showPrintPreview {
+            let previewFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let previewCmd = previewFlags.contains(.command)
+            let previewOpt = previewFlags.contains(.option)
+            let previewShift = previewFlags.contains(.shift)
+            if event.keyCode == 53 && !previewCmd && !previewOpt {
+                wb.closePrintPreview()
+                return nil
+            }
+            if previewCmd && !previewOpt && !previewShift {
+                let rawKey = (event.charactersIgnoringModifiers ?? "").lowercased()
+                if rawKey == "p" {
+                    wb.printActiveDocument()
+                    return nil
+                }
+                if ["q", "h", "m", "w"].contains(rawKey) {
+                    return event
+                }
+            }
+            if event.window?.firstResponder is MetalCanvasView {
+                return nil
+            }
             return event
         }
 

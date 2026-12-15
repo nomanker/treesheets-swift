@@ -200,7 +200,7 @@ struct WorkbenchDialogSheetView: View {
             textFieldInput = "\(val)"
         case .backgroundColorPrompt(let current):
             colorSelection = FormatInspectorView.swiftUIColor(from: current)
-        case .customColorPrompt(let current):
+        case .customColorPrompt(let current, _, _):
             colorSelection = FormatInspectorView.swiftUIColor(from: current)
         case .fontPrompt(let isFixed):
             textFieldInput = isFixed ? workbench.settings.viewOptions.fixedFont : workbench.settings.viewOptions.font
@@ -541,14 +541,19 @@ struct WorkbenchDialogSheetView: View {
                 closeSheet()
             }
 
-        case .customColorPrompt:
+        case .customColorPrompt(_, let applyTarget, let recursive):
             Text(localization.tr("Colors…"))
                 .font(.headline)
             ColorPicker(localization.tr("Custom color"), selection: $colorSelection, supportsOpacity: false)
             dialogButtons(primaryTitle: localization.tr("Apply")) {
-                workbench.settings.customColor = FormatInspectorView.nativeColor(from: colorSelection)
-                workbench.savePreferences()
-                workbench.bumpRevision()
+                let chosen = FormatInspectorView.nativeColor(from: colorSelection)
+                workbench.settings.customColor = chosen
+                if let applyTarget {
+                    workbench.applyColor(chosen, target: applyTarget, recursive: recursive)
+                } else {
+                    workbench.savePreferences()
+                    workbench.bumpRevision()
+                }
                 closeSheet()
             }
 
@@ -928,7 +933,10 @@ struct WorkbenchDialogSheetView: View {
             errorBanner = "Enter a width between \(minW) and \(maxW) px."
             return
         }
-        workbench.activeDocument?.resizePictureInView(toPixelWidth: val)
+        if let doc = workbench.activeDocument {
+            doc.resizePictureInView(toPixelWidth: val)
+            workbench.syncLinkedViews(from: doc)
+        }
         workbench.bumpRevision()
         closeSheet()
     }
@@ -949,6 +957,7 @@ struct WorkbenchDialogSheetView: View {
             case .resamplePercent:
                 try workbench.resampleSelectedImages(in: doc, percent: val)
             }
+            workbench.syncLinkedViews(from: doc)
             workbench.bumpRevision()
             closeSheet()
         } catch {
