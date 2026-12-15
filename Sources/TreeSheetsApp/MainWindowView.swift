@@ -622,4 +622,74 @@ extension MainWindowView {
         _ = args
         return report
     }
+
+    /// Live-window E2E audit for `CLEARSEARCH` & `CLEARREPLACE` (`upstream/src/document.h:2889-2899`):
+    /// verifies that focusing search/replace fields and executing `CLEARSEARCH` / `CLEARREPLACE`
+    /// clears the corresponding string AND restores `window.firstResponder` to `MetalCanvasView`.
+    static func exerciseClearSearchReplaceFocus(
+        for workbench: WorkbenchState
+    ) async -> [String: Any] {
+        let offWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1024, height: 680),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        offWindow.isReleasedWhenClosed = false
+        let previousMainWindow = workbench.mainWindow
+        let previousFindMode = workbench.findMode
+        workbench.mainWindow = offWindow
+        defer {
+            workbench.findMode = previousFindMode
+            workbench.mainWindow = previousMainWindow
+            offWindow.close()
+        }
+
+        workbench.findMode = .replace
+        workbench.settings.viewOptions.search = "Alpha"
+        workbench.replaceText = "Omega"
+
+        let hosting = NSHostingView(rootView: MainWindowView(workbench: workbench))
+        hosting.frame = NSRect(x: 0, y: 0, width: 1024, height: 680)
+        offWindow.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        try? await Task.sleep(nanoseconds: 40_000_000)
+        hosting.layoutSubtreeIfNeeded()
+
+        func pumpUI() async {
+            hosting.layoutSubtreeIfNeeded()
+            try? await Task.sleep(nanoseconds: 35_000_000)
+            hosting.layoutSubtreeIfNeeded()
+        }
+
+        var report: [String: Any] = [:]
+
+        // 1. Focus search field -> run CLEARSEARCH -> query empty & MetalCanvasView focused
+        if let searchTF = WorkbenchFocusHelper.findTextField(withIdentifier: "search", in: offWindow) {
+            _ = offWindow.makeFirstResponder(searchTF)
+            await pumpUI()
+            report["searchFieldFocusedBeforeClear"] = !(offWindow.firstResponder is MetalCanvasView)
+            workbench.runCommand("CLEARSEARCH")
+            await pumpUI()
+            report["searchQueryAfterClear"] = workbench.settings.viewOptions.search
+            report["canvasFocusedAfterClearSearch"] = (offWindow.firstResponder is MetalCanvasView)
+        } else {
+            report["searchFieldFound"] = false
+        }
+
+        // 2. Focus replace field -> run CLEARREPLACE -> replaceText empty & MetalCanvasView focused
+        if let replaceTF = WorkbenchFocusHelper.findTextField(withIdentifier: "replace", in: offWindow) {
+            _ = offWindow.makeFirstResponder(replaceTF)
+            await pumpUI()
+            report["replaceFieldFocusedBeforeClear"] = !(offWindow.firstResponder is MetalCanvasView)
+            workbench.runCommand("CLEARREPLACE")
+            await pumpUI()
+            report["replaceTextAfterClear"] = workbench.replaceText
+            report["canvasFocusedAfterClearReplace"] = (offWindow.firstResponder is MetalCanvasView)
+        } else {
+            report["replaceFieldFound"] = false
+        }
+
+        return report
+    }
 }

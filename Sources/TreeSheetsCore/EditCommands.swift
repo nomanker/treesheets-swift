@@ -780,12 +780,13 @@ public enum TreeSheetsEditCommands {
             }
 
         case "SORT", "SORTD":
-            // `upstream/src/document.h:4335-4345`: require a 1xN or multi-row selection to sort.
+            // `upstream/src/document.h:4335-4345`: reject when `selected.xs != 1 && selected.ys <= 1`.
             if s.w != 1 && s.h <= 1 {
                 throw TreeSheetsError.invalidDimensions(
                     "Can't sort: make a 1xN selection to indicate what column to sort on, and what rows to affect"
                 )
             }
+            guard s.h > 1 else { break }
             let results = d.evaluatedFormulas(variables: options.variables)
             d.change {
                 guard var curGrid = d.doc.cell(at: s.grid)?.grid else { return }

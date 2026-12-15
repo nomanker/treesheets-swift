@@ -139,7 +139,14 @@ public struct Grid: Hashable, Codable, Sendable {
     public var border: UInt32
     public var spacing: Int
     public var folded: Bool
+    /// Runtime grid orientation matching `Grid::horiz` / `Grid::SetOrient()` (`upstream/src/grid.h:37, 140-143`).
+    /// Updated when `cols > rows` (`true`) or `rows > cols` (`false`), and preserved when `cols == rows`.
+    public var horizontal: Bool
     public var cells: [Cell]
+
+    private enum CodingKeys: String, CodingKey {
+        case cols, rows, widths, border, spacing, folded, horizontal, cells
+    }
 
     public init(
         cols: Int,
@@ -149,6 +156,7 @@ public struct Grid: Hashable, Codable, Sendable {
         border: UInt32 = TreeSheetsConstants.defaultGridBorder,
         spacing: Int = 3,
         folded: Bool = false,
+        horizontal: Bool? = nil,
         cells: [Cell]? = nil
     ) throws {
         let (cellCount, countOverflow) = cols.multipliedReportingOverflow(by: rows)
@@ -161,6 +169,7 @@ public struct Grid: Hashable, Codable, Sendable {
         self.border = border & 0xffffff
         self.spacing = max(0, min(spacing, 32))
         self.folded = folded
+        self.horizontal = horizontal ?? false
         if let cells {
             guard cells.count == cellCount else {
                 throw TreeSheetsError.invalidDimensions("Grid cells count mismatch.")
@@ -168,6 +177,33 @@ public struct Grid: Hashable, Codable, Sendable {
             self.cells = cells
         } else {
             self.cells = (0..<cellCount).map { _ in Cell(inheritingStyleFrom: styleCell) }
+        }
+        if horizontal == nil {
+            self.setOrient()
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.cols = try container.decode(Int.self, forKey: .cols)
+        self.rows = try container.decode(Int.self, forKey: .rows)
+        self.widths = try container.decode([Int].self, forKey: .widths)
+        self.border = try container.decode(UInt32.self, forKey: .border)
+        self.spacing = try container.decode(Int.self, forKey: .spacing)
+        self.folded = try container.decode(Bool.self, forKey: .folded)
+        self.cells = try container.decode([Cell].self, forKey: .cells)
+        self.horizontal = try container.decodeIfPresent(Bool.self, forKey: .horizontal) ?? (self.cols > self.rows)
+    }
+
+    /// Mirrors `Grid::SetOrient()` (`upstream/src/grid.h:140-143`):
+    /// sets `horizontal = true` when `cols > rows`, `false` when `rows > cols`,
+    /// and preserves the existing value when `cols == rows`.
+    public mutating func setOrient() {
+        if cols > rows {
+            horizontal = true
+        }
+        if rows > cols {
+            horizontal = false
         }
     }
 

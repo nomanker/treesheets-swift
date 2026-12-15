@@ -42,11 +42,11 @@ public enum TreeSheetsExchange {
 
     // MARK: - CSV / TSV Delimited Import & Export (R006, R040, R052)
 
-    public static func delimited(data: Data, separator: Character = ",") throws -> Grid {
-        try delimited(decodeTextData(data), separator: separator)
+    public static func delimited(data: Data, separator: Character = ",", defaultWidth: Int = 80) throws -> Grid {
+        try delimited(decodeTextData(data), separator: separator, defaultWidth: defaultWidth)
     }
 
-    public static func delimited(_ source: String, separator: Character = ",") throws -> Grid {
+    public static func delimited(_ source: String, separator: Character = ",", defaultWidth: Int = 80) throws -> Grid {
         var text = source
         if text.hasPrefix("\u{feff}") {
             text.removeFirst()
@@ -96,7 +96,7 @@ public enum TreeSheetsExchange {
         }
 
         let maxCols = rows.reduce(1) { max($0, $1.count) }
-        var g = try Grid(cols: maxCols, rows: max(1, rows.count))
+        var g = try Grid(cols: maxCols, rows: max(1, rows.count), defaultWidth: defaultWidth)
         for (y, r) in rows.enumerated() {
             for (x, v) in r.enumerated() {
                 g.cells[y * g.cols + x].text = cleanTreeSheetsText(v)

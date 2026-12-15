@@ -301,6 +301,7 @@ public enum TreeSheetsGrids {
         g.cols = cols
         g.rows = rows
         g.cells = cells
+        g.setOrient()
     }
 
     @discardableResult
@@ -388,6 +389,7 @@ public enum TreeSheetsGrids {
             g.widths.removeSubrange(start..<(start + count))
             g.cols -= count
         }
+        g.setOrient()
     }
 
     public static func removeLine(in doc: inout Sheet, before: Bool, tracker: inout CellPathTracker) throws {
@@ -1115,6 +1117,7 @@ public enum TreeSheetsGrids {
         g.rows = newRows
         g.widths = widths
         g.cells = cells
+        g.setOrient()
     }
 
     /// Sorts rows in `s.y..<(s.y + s.h)` starting comparison at column `s.x` (`R098`),

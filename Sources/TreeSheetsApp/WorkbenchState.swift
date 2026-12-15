@@ -2856,7 +2856,7 @@ final class WorkbenchState: ObservableObject {
                 sep = ","
             }
             var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
-            s.root.grid = try TreeSheetsExchange.delimited(data: data, separator: sep)
+            s.root.grid = try TreeSheetsExchange.delimited(data: data, separator: sep, defaultWidth: settings.defaultColumnWidth)
             sheet = s
         }
 
@@ -3645,7 +3645,6 @@ final class WorkbenchState: ObservableObject {
             "FIND", "REPLACE", "FORMULABAR",
             "OPENCELLCOLOR", "CELLCOLOR", "OPENTEXTCOLOR", "TEXTCOLOR",
             "OPENBORDCOLOR", "BORDCOLOR", "OPENIMGDROPDOWN", "DDIMAGE",
-            "CLEARSEARCH", "CLEARREPLACE",
             "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL"
         ]
         if !launchConfig.headless,
@@ -4408,10 +4407,16 @@ final class WorkbenchState: ObservableObject {
             savePreferences()
             return
         case "CLEARSEARCH":
+            // `upstream/src/document.h:2895-2899`: clear search query and focus active canvas.
             settings.viewOptions.search = ""
+            statusMessage = ""
+            focusActiveCanvas()
             return
         case "CLEARREPLACE":
+            // `upstream/src/document.h:2889-2893`: clear replace string and focus active canvas.
             replaceText = ""
+            statusMessage = ""
+            focusActiveCanvas()
             return
         case "SEARCHNEXT", "SEARCHPREV":
             // `upstream/src/document.h:2807-2821`: when search string is empty, seed search from the single selected cell.
@@ -4438,12 +4443,10 @@ final class WorkbenchState: ObservableObject {
                 viewOptions: settings.viewOptions,
                 variables: variables(for: doc)
             )
-            if match == nil {
-                statusMessage = localization.tr("No matching cell found.")
-            }
+            statusMessage = (match == nil) ? localization.tr("No matches for search.") : ""
             return
         case "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL":
-            // `upstream/src/document.h:2866-2887`: report missing search/selection and replacement result.
+            // `upstream/src/document.h:2866-2887`: report missing search/selection and replacement / SearchNext result.
             if settings.viewOptions.search.isEmpty {
                 statusMessage = localization.tr("No search.")
                 return
@@ -4453,7 +4456,7 @@ final class WorkbenchState: ObservableObject {
                 return
             }
             if let mode = ReplaceMode(rawValue: id) {
-                let count = doc.replace(
+                let outcome = doc.replaceDetailed(
                     mode: mode,
                     term: settings.viewOptions.search,
                     replacement: replaceText,
@@ -4462,7 +4465,10 @@ final class WorkbenchState: ObservableObject {
                     viewOptions: settings.viewOptions,
                     variables: variables(for: doc)
                 )
-                if mode != .onceAndNext && count > 0 {
+                if mode == .onceAndNext {
+                    // `upstream/src/document.h:2884`: `return SearchNext(false, true, false);`
+                    statusMessage = (outcome.nextMatch == nil) ? localization.tr("No matches for search.") : ""
+                } else {
                     statusMessage = localization.tr("Text has been replaced.")
                 }
             }
@@ -4783,7 +4789,12 @@ final class WorkbenchState: ObservableObject {
         case "FASTRENDER": settings.viewOptions.fast.toggle()
         case "INNERBORDERCOLOR": settings.viewOptions.innerBorder.toggle()
         case "INVERTRENDER": settings.inverted.toggle()
-        case "SCALED": settings.viewOptions.scaled.toggle()
+        case "SCALED":
+            // `upstream/src/document.h:2901-2906`
+            settings.viewOptions.scaled.toggle()
+            statusMessage = settings.viewOptions.scaled
+                ? localization.tr("Now viewing TreeSheet to fit to the screen exactly, press F12 to return to normal.")
+                : localization.tr("1:1 scale restored.")
         case "CASESENSITIVESEARCH": settings.viewOptions.caseSensitive.toggle()
         case "RESTRICTVIEW": settings.restrictSearchToView.toggle()
         case "MAKEBAKS": settings.backupOnSave.toggle()

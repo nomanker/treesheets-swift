@@ -111,15 +111,6 @@ public enum TreeSheetsHierarchy {
         var pathTree = trackPaths ? PathNode.build(from: base, relPath: []) : PathNode(origins: [], grid: nil)
 
         var aliases: [String: String] = [:]
-        // Tracks whether a grid (keyed by path relative to `base`) had grown horizontally before shrinking to 1x1.
-        var horizontal: [CellPath: Bool] = [:]
-
-        func isHorizontal(_ g: Grid, relativePath: CellPath) -> Bool {
-            if g.cols == g.rows {
-                return horizontal[relativePath] ?? false
-            }
-            return g.cols > g.rows
-        }
 
         func insertPathSlot(in pg: inout PathGrid, across: Bool, node: PathNode) {
             let newCols = pg.cols + (across ? 1 : 0)
@@ -202,7 +193,7 @@ public enum TreeSheetsHierarchy {
                 pg?.cells[existingIdx] = existingNode
                 return existingIdx
             } else {
-                let across = isHorizontal(g, relativePath: relativePath)
+                let across = g.horizontal
                 let index = across ? g.cols : (g.rows * g.cols)
                 try TreeSheetsGrids.insert(
                     in: &g,
@@ -278,24 +269,22 @@ public enum TreeSheetsHierarchy {
                     continue
                 }
 
-                horizontal[relOwnerPath] = isHorizontal(g, relativePath: relOwnerPath)
                 let x = index % g.cols
                 let y = index / g.cols
                 g.cells[index] = Cell()
 
-                var removedLinearIndex: Int? = nil
                 var removeMode = 0 // 0 = blank, 1 = row, 2 = col
                 if g.rows > 1 && (g.cols == 1 || g.cells[(y * g.cols)..<((y + 1) * g.cols)].allSatisfy(\.isVacant)) {
                     g.cells.removeSubrange((y * g.cols)..<((y + 1) * g.cols))
                     g.rows -= 1
-                    if g.cols == 1 { removedLinearIndex = y }
+                    g.setOrient()
                     removeMode = 1
                 } else if g.rows == 1 || g.cells.enumerated().allSatisfy({ i, c in (i % g.cols != x) || c.isVacant }) {
                     let oldCols = g.cols
                     g.cells = g.cells.enumerated().compactMap { i, c in (i % oldCols != x) ? c : nil }
                     g.widths.remove(at: x)
                     g.cols -= 1
-                    if g.rows == 1 { removedLinearIndex = x }
+                    g.setOrient()
                     removeMode = 2
                 }
 
@@ -313,25 +302,6 @@ public enum TreeSheetsHierarchy {
                         }
                         ownerNode.grid = pg
                     }
-                }
-
-                if let removedIdx = removedLinearIndex {
-                    var shiftedHorizontal: [CellPath: Bool] = [:]
-                    for (hPath, flag) in horizontal {
-                        if hPath.count > relOwnerPath.count && Array(hPath.prefix(relOwnerPath.count)) == relOwnerPath {
-                            let childIdx = hPath[relOwnerPath.count]
-                            if childIdx == removedIdx {
-                                continue
-                            } else if childIdx > removedIdx {
-                                var updated = hPath
-                                updated[relOwnerPath.count] = childIdx - 1
-                                shiftedHorizontal[updated] = flag
-                                continue
-                            }
-                        }
-                        shiftedHorizontal[hPath] = flag
-                    }
-                    horizontal = shiftedHorizontal
                 }
 
                 base.modifyCell(at: relOwnerPath) { $0.grid = g }

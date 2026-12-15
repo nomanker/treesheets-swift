@@ -343,13 +343,14 @@ final class LobsterScriptEngine {
             ? drawnState!.path
             : oldView
 
-        var tracker = CellPathTracker()
+        var tracker = d.makeFilterPathTracker()
         tracker["cursor"] = currentPath
         tracker["selectionGrid"] = oldSelection?.grid
         tracker["drawn"] = lastDrawnPath
 
         try mutateDocument(d) { doc in
             try action(doc, &tracker)
+            doc.applyFilterPathTracker(tracker)
         }
 
         if let mappedCursor = tracker["cursor"], d.doc.cell(at: mappedCursor) != nil {
@@ -783,18 +784,17 @@ final class LobsterScriptEngine {
             let evalResults = d.evaluatedFormulas(variables: workbench.variables(for: d))
             mutateGrid(d) { doc, tracker in
                 var updated = g
-                var nextFilter = doc.filtered
+                var unusedFilter: Set<CellPath>? = nil
                 TreeSheetsGrids.sortGrid(
                     &updated,
                     selection: sel,
                     descending: flag,
                     gridPath: sel.grid,
                     evaluated: evalResults,
-                    filtered: &nextFilter,
+                    filtered: &unusedFilter,
                     tracker: &tracker
                 )
                 doc.doc.root.modifyCell(at: sel.grid) { $0.grid = updated }
-                doc.filtered = nextFilter
             }
             return true
 
@@ -1773,7 +1773,9 @@ final class AgentSocketServer {
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
-            if let path = inspectedPath, !path.isEmpty {
+            if (args["clear"] as? Bool) == true {
+                doc.choose(nil)
+            } else if let path = inspectedPath, !path.isEmpty {
                 doc.reveal(path)
             } else {
                 let gridPath = Self.parseCellPath(args["grid"]) ?? []
@@ -2173,6 +2175,12 @@ final class AgentSocketServer {
             let report = await MainWindowView.exerciseFormulaAutocomplete(for: workbench, args: args)
             var state = buildStateInspection(inspectedPath: inspectedPath)
             state["formulaAutocompleteReport"] = report
+            return state
+
+        case "testClearSearchReplaceFocus":
+            let report = await MainWindowView.exerciseClearSearchReplaceFocus(for: workbench)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["clearSearchReplaceFocusReport"] = report
             return state
 
         case "setPreference":
@@ -3121,6 +3129,8 @@ final class AgentSocketServer {
             "statusBarFields": workbench.statusBarFields(for: doc),
             "revisionToken": workbench.revisionToken,
             "searchQuery": workbench.settings.viewOptions.search,
+            "replaceText": workbench.replaceText,
+            "scaled": workbench.settings.viewOptions.scaled,
             "windowMinimized": workbench.isWindowMinimized,
             "trayVisible": workbench.trayIconController.isVisible,
             "recentFiles": workbench.settings.recentFiles,

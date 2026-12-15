@@ -345,11 +345,11 @@ public final class SheetDocument {
 
     // MARK: - Undo / Redo & Atomic Transactions (R002, R064)
 
-    internal func makeFilterPathTracker() -> CellPathTracker {
+    public func makeFilterPathTracker() -> CellPathTracker {
         CellPathTracker(trackedSet: filtered, secondaryTrackedSet: filteredRaw)
     }
 
-    internal func applyFilterPathTracker(_ tracker: CellPathTracker) {
+    public func applyFilterPathTracker(_ tracker: CellPathTracker) {
         if filtered != nil || filteredRaw != nil {
             updateFilteredWithinChange(tracker.trackedSet, raw: tracker.secondaryTrackedSet)
         }
@@ -2240,10 +2240,11 @@ public final class SheetDocument {
         return nil
     }
 
-    /// Performs literal search-and-replace (`R019`, `R021`, `R022`, `R023`, `upstream/src/document.h:2866-2887`),
-    /// returning the number of modified cells.
+    /// Performs literal search-and-replace (`R019`, `R021`, `R022`, `R023`, `upstream/src/document.h:2866-2887`,
+    /// `grid.h:492-497, 1076-1084`, `cell.h:701-710`, `text.h:1386-1405`),
+    /// returning both the number of modified cells and the next search match (for `.onceAndNext`).
     @discardableResult
-    public func replace(
+    public func replaceDetailed(
         mode: ReplaceMode,
         term: String,
         replacement rawReplacement: String,
@@ -2251,32 +2252,27 @@ public final class SheetDocument {
         restrictToView: Bool = false,
         viewOptions: ViewOptions = ViewOptions(),
         variables: [String: Cell] = [:]
-    ) -> Int {
-        guard !term.isEmpty else { return 0 }
-        // `upstream/src/document.h:2871` (`Text::FilterControls(replaces)`): strip control characters.
+    ) -> (replacedCount: Int, nextMatch: CellPath?) {
+        guard !term.isEmpty else { return (0, nil) }
+        // `upstream/src/document.h:2871` & `text.h:24-29` (`Text::FilterControls`):
+        // replace ASCII control chars (`< 0x20`) with `' '` 1-for-1 to preserve rich-text offsets.
         let replacement = cleanTreeSheetsText(rawReplacement)
         let results = evaluatedFormulas(variables: variables)
-        let scopePaths: Set<CellPath>?
-        if mode == .all || restrictToView {
-            scopePaths = Set(searchableCells(restrictToView: restrictToView, options: viewOptions, evaluated: results).map(\.path))
-        } else {
-            scopePaths = nil
-        }
 
         var targetPaths: [CellPath] = []
         if mode == .all {
+            // `upstream/src/cell.h:701-710` (`FindReplaceAllStart`) & `grid.h:492-497`:
+            // start at `restrictToView ? doc.view : []`, skip start node's own text,
+            // and skip `restrictToView && tiny` and `restrictToView && grid.folded` subtrees.
             let searchable = searchableCells(restrictToView: restrictToView, options: viewOptions, evaluated: results)
             targetPaths = searchable.map(\.path)
         } else if let s = doc.selection, s.w > 0, s.h > 0, let g = grid {
+            // `upstream/src/grid.h:1076-1084` (`Grid::ReplaceStr`):
+            // replace in the direct selected cells (`foreachcellinsel(c, sel)`), NOT recursively into subgrids.
             for y in max(0, s.y)..<min(g.rows, s.y + s.h) {
                 for x in max(0, s.x)..<min(g.cols, s.x + s.w) {
                     let topIdx = y * g.cols + x
-                    let topPath = s.grid + [topIdx]
-                    g.cells[topIdx].walk(prefix: topPath) { _, path in
-                        if scopePaths == nil || scopePaths!.contains(path) {
-                            targetPaths.append(path)
-                        }
-                    }
+                    targetPaths.append(s.grid + [topIdx])
                 }
             }
         }
@@ -2317,8 +2313,9 @@ public final class SheetDocument {
             }
         }
 
+        let nextMatch: CellPath?
         if mode == .onceAndNext {
-            _ = findNext(
+            nextMatch = findNext(
                 term: term,
                 caseSensitive: caseSensitive,
                 restrictToView: restrictToView,
@@ -2326,8 +2323,33 @@ public final class SheetDocument {
                 viewOptions: viewOptions,
                 variables: variables
             )
+        } else {
+            nextMatch = nil
         }
-        return edits.count
+        return (edits.count, nextMatch)
+    }
+
+    /// Performs literal search-and-replace (`R019`, `R021`, `R022`, `R023`, `upstream/src/document.h:2866-2887`),
+    /// returning the number of modified cells.
+    @discardableResult
+    public func replace(
+        mode: ReplaceMode,
+        term: String,
+        replacement rawReplacement: String,
+        caseSensitive: Bool = true,
+        restrictToView: Bool = false,
+        viewOptions: ViewOptions = ViewOptions(),
+        variables: [String: Cell] = [:]
+    ) -> Int {
+        replaceDetailed(
+            mode: mode,
+            term: term,
+            replacement: rawReplacement,
+            caseSensitive: caseSensitive,
+            restrictToView: restrictToView,
+            viewOptions: viewOptions,
+            variables: variables
+        ).replacedCount
     }
 
     private static func parseLocalDay(_ ymd: String, timeZone: TimeZone) -> Date? {

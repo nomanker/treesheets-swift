@@ -2594,7 +2594,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         addItem("Remove Image", action: #selector(contextMenuCommand(_:)), enabled: hasImage, represented: "IMAGER")
         menu.addItem(.separator())
 
-        let canSort = (document.doc.selection?.h ?? 0) > 1
+        let canSort = document.doc.selection.map { !$0.isThin && $0.h > 1 } ?? false
         addItem("Sort Ascending", action: #selector(contextMenuCommand(_:)), enabled: canSort, represented: "SORT")
         addItem("Sort Descending", action: #selector(contextMenuCommand(_:)), enabled: canSort, represented: "SORTD")
         addItem("Transpose", action: #selector(contextMenuCommand(_:)), enabled: hasCells, represented: "TRANSPOSE")

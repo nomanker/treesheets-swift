@@ -86,8 +86,9 @@ struct FindBarView: View {
 
                         if hasQuery && focusedField == .search {
                             Button {
+                                focusedField = nil
+                                targetField = nil
                                 workbench.runCommand("CLEARSEARCH")
-                                requestFocus(.search)
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 12))
@@ -207,8 +208,9 @@ struct FindBarView: View {
 
                             if !workbench.replaceText.isEmpty && focusedField == .replace {
                                 Button {
+                                    focusedField = nil
+                                    targetField = nil
                                     workbench.runCommand("CLEARREPLACE")
-                                    requestFocus(.replace)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 12))
