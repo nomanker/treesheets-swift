@@ -140,7 +140,7 @@ public final class SheetDocument {
     public private(set) var formulaEvaluationCount: Int = 0
     private var filterPercent: Int = 5
     private var activeChangeFilterRemapped: Bool = false
-    private var lastInsertedPicture: Picture? = nil
+    public private(set) var lastInsertedPicture: Picture? = nil
 
     public init(
         doc: Sheet = Sheet.makeEmpty(),
@@ -1322,12 +1322,19 @@ public final class SheetDocument {
         }
     }
 
-    public func repeatLastPicture() {
-        guard let picture = lastInsertedPicture else { return }
-        guard let s = doc.selection, s.w > 0, s.h > 0 else { return }
-        try? apply(recursive: true) { cell in
+    public func recordLastPicture(_ picture: Picture) {
+        lastInsertedPicture = picture
+    }
+
+    public func repeatLastPicture(_ explicitPicture: Picture? = nil) {
+        guard let picture = explicitPicture ?? lastInsertedPicture else { return }
+        let targets = multiSelectedCellPaths(recursive: true)
+        guard !targets.isEmpty else { return }
+        change {
             let idx = TreeSheetsPictures.pictureIndex(in: &doc, picture: picture)
-            cell.image = idx
+            for entry in targets {
+                doc.root.modifyCell(at: entry.path) { $0.image = idx }
+            }
         }
     }
 

@@ -289,6 +289,9 @@ private struct NotebookPaneView: View {
                             onDropFiles: { targetDoc, urls in
                                 workbench.handleDroppedFiles(urls, on: targetDoc)
                             },
+                            onInsertPicture: { _, picture in
+                                workbench.lastPicture = picture
+                            },
                             onContextMenu: { targetDoc, tagPopup in
                                 if workbench.activeDocument?.id != targetDoc.id {
                                     workbench.activateDocument(targetDoc, focusCanvas: false)

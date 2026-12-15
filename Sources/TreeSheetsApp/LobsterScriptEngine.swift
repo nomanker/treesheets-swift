@@ -1002,9 +1002,15 @@ final class LobsterScriptEngine {
                 return false
             }
             let targetPath = currentPath
+            var storedPic: TreeSheetsCore.Picture? = nil
             mutateDocument(d) { doc in
                 let idx = TreeSheetsPictures.pictureIndex(in: &doc.doc, picture: pic)
+                storedPic = doc.doc.images[idx]
                 doc.doc.root.modifyCell(at: targetPath) { $0.image = idx }
+            }
+            if let storedPic {
+                d.recordLastPicture(storedPic)
+                workbench.lastPicture = storedPic
             }
             return true
 
@@ -2023,6 +2029,7 @@ final class AgentSocketServer {
 
         case "testShortcutEngine":
             var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["defaultShortcuts"] = AppMenuController.defaultShortcuts
             if let rawCombo = args["combo"] as? String {
                 state["normalizedCombo"] = ShortcutManager.combo(rawCombo)
             }
@@ -2042,6 +2049,117 @@ final class AgentSocketServer {
                 state["resolvedCommand"] = workbench.resolveCommand(forNormalizedShortcut: computed) ?? NSNull()
             }
             return state
+
+        case "insertSymbolIcon":
+            guard let iconName = args["name"] as? String, !iconName.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing Nuvola icon name.")
+            }
+            workbench.insertSymbolIcon(named: iconName)
+
+        case "applyColor":
+            let targetRaw = (args["target"] as? String)?.lowercased() ?? "cell"
+            let colorVal = UInt32((args["color"] as? NSNumber)?.intValue ?? 0xffffff) & 0xffffff
+            let recursive = (args["recursive"] as? Bool) ?? false
+            let colorTarget: ColorTarget
+            switch targetRaw {
+            case "text": colorTarget = .text
+            case "border": colorTarget = .border
+            default: colorTarget = .cell
+            }
+            workbench.applyColor(colorVal, target: colorTarget, recursive: recursive)
+
+        case "sendCanvasKeyDown":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let chars = (args["characters"] as? String) ?? ""
+            let charsIgnoring = (args["charactersIgnoringModifiers"] as? String) ?? chars
+            let keyCode = UInt16((args["keyCode"] as? NSNumber)?.intValue ?? 0)
+            var mods: NSEvent.ModifierFlags = []
+            if (args["cmd"] as? Bool) == true { mods.insert(.command) }
+            if (args["ctrl"] as? Bool) == true { mods.insert(.control) }
+            if (args["opt"] as? Bool) == true { mods.insert(.option) }
+            if (args["shift"] as? Bool) == true { mods.insert(.shift) }
+            let useMonitor = (args["useLocalMonitor"] as? Bool) ?? true
+
+            let offWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            offWindow.isReleasedWhenClosed = false
+            defer { offWindow.close() }
+
+            let delegate = ClosureMetalCanvasDelegate(
+                onActivate: { activated in
+                    if self.workbench.activeDocument?.id != activated.id {
+                        self.workbench.activateDocument(activated, focusCanvas: false)
+                    }
+                },
+                onMutate: { mutated in
+                    self.workbench.syncLinkedViews(from: mutated)
+                    self.workbench.bumpRevision()
+                },
+                onCommand: { targetDoc, cmdID, recursive in
+                    if self.workbench.activeDocument?.id != targetDoc.id {
+                        self.workbench.activateDocument(targetDoc, focusCanvas: false)
+                    }
+                    self.workbench.runCommand(cmdID, recursive: recursive)
+                },
+                onOpenExternalLink: { targetDoc, urlStr in
+                    self.workbench.openLinkTarget(urlStr, internalLink: false, in: targetDoc)
+                },
+                onDropFiles: { targetDoc, urls in
+                    self.workbench.handleDroppedFiles(urls, on: targetDoc)
+                },
+                onInsertPicture: { _, picture in
+                    self.workbench.lastPicture = picture
+                },
+                onContextMenu: { targetDoc, tagPopup in
+                    if self.workbench.activeDocument?.id != targetDoc.id {
+                        self.workbench.activateDocument(targetDoc, focusCanvas: false)
+                    }
+                    return self.workbench.makeCanvasContextMenu(tagPopup: tagPopup)
+                }
+            )
+            let canvas = MetalCanvasView(
+                frame: NSRect(x: 0, y: 0, width: 960, height: 640),
+                document: doc,
+                configuration: workbench.canvasConfiguration(for: doc),
+                delegate: delegate
+            )
+            offWindow.contentView = canvas
+            offWindow.layoutIfNeeded()
+            _ = offWindow.makeFirstResponder(canvas)
+
+            guard let keyEvent = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: mods,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: offWindow.windowNumber,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: charsIgnoring,
+                isARepeat: false,
+                keyCode: keyCode
+            ) else {
+                throw TreeSheetsError.invalidDimensions("Failed to synthesize NSEvent.")
+            }
+
+            if useMonitor {
+                if let forwarded = TreeSheetsApplicationDelegate.handleMonitoredKeyDown(
+                    keyEvent,
+                    workbench: workbench,
+                    mainWindow: offWindow
+                ) {
+                    canvas.keyDown(with: forwarded)
+                }
+            } else {
+                canvas.keyDown(with: keyEvent)
+            }
+            inspectedPath = nil
 
         case "saveTemplate":
             inspectedPath = nil
@@ -2610,6 +2728,11 @@ final class AgentSocketServer {
         var targetNote = ""
         var targetImageIndex = -1
         var targetStyle = 0
+        var targetBackground = 0xffffff
+        var targetColor = 0x000000
+        var targetSize = 0
+        var targetRunColor: Any = NSNull()
+        var targetImageName: Any = NSNull()
         var targetLinks: [[String: Any]] = []
         if let p = targetPath, let c = doc.doc.cell(at: p) {
             targetText = c.text
@@ -2617,6 +2740,15 @@ final class AgentSocketServer {
             targetNote = c.note
             targetImageIndex = c.image
             targetStyle = Int(c.style)
+            targetBackground = Int(c.background)
+            targetColor = Int(c.color)
+            targetSize = Int(c.size)
+            if let firstColoredRun = c.runs.first(where: { $0.color != nil })?.color {
+                targetRunColor = Int(firstColoredRun)
+            }
+            if c.image >= 0 && c.image < doc.doc.images.count {
+                targetImageName = TreeSheetsPictures.pictureName(doc.doc.images[c.image])
+            }
             targetLinks = c.links.map {
                 [
                     "start": $0.start,
@@ -2687,6 +2819,12 @@ final class AgentSocketServer {
             return NSNull()
         }()
         let pasteboardPlainText: Any = workbench.pasteboard.readString() ?? NSNull()
+        var pasteboardPNGSize: [Int] = []
+        if let imgBytes = workbench.pasteboard.readImageData(),
+           let rgba = try? TreeSheetsImageResampler.decodeRGBA(imgBytes) {
+            pasteboardPNGSize = [rgba.width, rgba.height]
+        }
+        let activeGridBorder = Int(doc.grid?.border ?? 0xa0a0a0)
 
         return [
             "windowTitle": workbench.windowTitle,
@@ -2734,13 +2872,21 @@ final class AgentSocketServer {
             "tags": doc.doc.tags.map(\.name),
             "imageCount": doc.doc.images.count,
             "cellImage": targetImageIndex,
+            "cellImageName": targetImageName,
             "cellStyle": targetStyle,
+            "cellBackground": targetBackground,
+            "cellColor": targetColor,
+            "cellRunColor": targetRunColor,
+            "cellSize": targetSize,
+            "gridBorder": activeGridBorder,
             "cellLinks": targetLinks,
             "checkedBOLD": workbench.isCommandChecked("BOLD"),
             "pasteboardText": simPasteboard?.storedString ?? pasteboardPlainText,
             "pasteboardHTML": simPasteboard?.storedHTML ?? NSNull(),
             "pasteboardSVG": pasteboardSVGString,
             "pasteboardHasSVGType": workbench.pasteboard.readSVGData() != nil,
+            "pasteboardPNGSize": pasteboardPNGSize,
+            "lastIconName": s.lastIconName,
             "availableLanguages": AppResources.availableTranslationCatalogs(),
             "printPreviewOpen": workbench.showPrintPreview,
             "preferences": prefsDict,

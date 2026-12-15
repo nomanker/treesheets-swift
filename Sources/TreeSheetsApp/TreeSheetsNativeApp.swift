@@ -100,69 +100,91 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
             guard let self, let wb = self.workbench, !wb.isTerminating else {
                 return event
             }
-            // Do not intercept while a modal dialog or Print Preview sheet is active
-            if wb.activeDialog != nil || wb.showPrintPreview {
-                return event
-            }
+            return Self.handleMonitoredKeyDown(event, workbench: wb, mainWindow: self.window)
+        }
+    }
 
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let hasCmdOrCtrl = flags.contains(.command) || flags.contains(.control)
-            let hasOpt = flags.contains(.option)
-            let firstResponder = event.window?.firstResponder
-            let inNativeTextField = (firstResponder is NSTextView) && !(firstResponder is MetalCanvasView)
-
-            // Match `FormatInspector.tsx:41-47`: pressing Escape while an inline inspector swatch picker popup is open
-            // dismisses that picker popup without altering the document selection.
-            if event.keyCode == 53,
-               !inNativeTextField,
-               !hasCmdOrCtrl,
-               !hasOpt,
-               wb.inspectorOpen,
-               wb.activeInspectorPicker != nil {
-                wb.activeInspectorPicker = nil
-                wb.bumpRevision()
-                return nil
-            }
-
-            // Match `main.tsx:55-110`: whenever the main window is active and focus is NOT inside a Find/Formula `NSTextView`,
-            // guarantee `MetalCanvasView` is `firstResponder` so arrow keys, typing, and Chinese IME NEVER get eaten by SwiftUI chrome!
-            if !inNativeTextField,
-               let mainWin = self.window,
-               event.window === mainWin,
-               !(firstResponder is MetalCanvasView) {
-                _ = WorkbenchFocusHelper.focusCanvasSynchronously(in: mainWin, activeDocumentID: wb.activeDocument?.id)
-            }
-
-            let comboKey = ShortcutManager.shortcut(from: event)
-            guard !comboKey.isEmpty else { return event }
-
-            // Let focused FindBar / FormulaBar `NSTextView` field editors handle standard text editing keys natively
-            if inNativeTextField {
-                if !hasCmdOrCtrl && !hasOpt {
-                    return event
-                }
-                if ["CTRL+A", "CTRL+C", "CTRL+X", "CTRL+V", "CTRL+Z", "CTRL+SHIFT+Z", "CTRL+Y"].contains(comboKey) {
-                    return event
-                }
-            }
-
-            // Intercept custom user bindings (`R058`, `R100`) AND non-Latin layout Command/Option shortcuts (`R057`)
-            let isCustomBinding = wb.settings.shortcuts.values.contains { !$0.isEmpty && ShortcutManager.combo($0) == comboKey }
-            let isNonASCIIPhysicalCmd: Bool = {
-                guard hasCmdOrCtrl || hasOpt else { return false }
-                guard let raw = event.charactersIgnoringModifiers, let scalar = raw.unicodeScalars.first else { return false }
-                return scalar.value > 127
-            }()
-
-            if isCustomBinding || isNonASCIIPhysicalCmd {
-                if let commandID = wb.resolveCommand(forNormalizedShortcut: comboKey) {
-                    wb.runCommand(commandID)
-                    return nil
-                }
-            }
-
+    static func handleMonitoredKeyDown(
+        _ event: NSEvent,
+        workbench wb: WorkbenchState,
+        mainWindow: NSWindow?
+    ) -> NSEvent? {
+        // Do not intercept while a modal dialog or Print Preview sheet is active
+        if wb.activeDialog != nil || wb.showPrintPreview {
             return event
         }
+
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let hasCmdOrCtrl = flags.contains(.command) || flags.contains(.control)
+        let hasOpt = flags.contains(.option)
+        let hasShift = flags.contains(.shift)
+        let firstResponder = event.window?.firstResponder
+
+        // Never steal keystrokes from active CJK/dead-key IME composition (`main.tsx:57`)
+        if let canvas = firstResponder as? MetalCanvasView, canvas.hasMarkedText() {
+            return event
+        }
+
+        let inNativeTextField = (firstResponder is NSTextView) && !(firstResponder is MetalCanvasView)
+
+        // Match `FormatInspector.tsx:41-47`: pressing Escape while an inline inspector swatch picker popup is open
+        // dismisses that picker popup without altering the document selection.
+        if event.keyCode == 53,
+           !inNativeTextField,
+           !hasCmdOrCtrl,
+           !hasOpt,
+           wb.inspectorOpen,
+           wb.activeInspectorPicker != nil {
+            wb.activeInspectorPicker = nil
+            wb.bumpRevision()
+            return nil
+        }
+
+        // Match `main.tsx:55-110`: whenever the main window is active and focus is NOT inside a Find/Formula `NSTextView`,
+        // guarantee `MetalCanvasView` is `firstResponder` so arrow keys, typing, and Chinese IME NEVER get eaten by SwiftUI chrome!
+        if !inNativeTextField,
+           let mainWin = mainWindow,
+           event.window === mainWin,
+           !(firstResponder is MetalCanvasView) {
+            _ = WorkbenchFocusHelper.focusCanvasSynchronously(in: mainWin, activeDocumentID: wb.activeDocument?.id)
+        }
+
+        let comboKey = ShortcutManager.shortcut(from: event)
+        guard !comboKey.isEmpty else { return event }
+
+        // Let focused FindBar / FormulaBar `NSTextView` field editors handle standard text editing keys natively (`main.tsx:74-77`)
+        if inNativeTextField {
+            if !hasCmdOrCtrl {
+                return event
+            }
+            if ["CTRL+A", "CTRL+C", "CTRL+X", "CTRL+V", "CTRL+Z", "CTRL+SHIFT+Z", "CTRL+Y"].contains(comboKey) {
+                return event
+            }
+        }
+
+        // Intercept custom user bindings (`R058`, `R100`), non-Latin layout Command/Option shortcuts (`R057`),
+        // AND default `ALT+SHIFT` shortcuts not bound on `NSMenuItem` (`LASTCELLCOLOR`, `LASTTEXTCOLOR`, `LASTBORDCOLOR`, `LASTIMAGE`, `SPLITCELL`)
+        // so `⌥⇧C/T/B/I` execute their TreeSheets commands instead of typing `"Ç"`, `"ˇ"`, `"ı"`, `"ˆ"`.
+        let isCustomBinding = wb.settings.shortcuts.values.contains { !$0.isEmpty && ShortcutManager.combo($0) == comboKey }
+        let isNonASCIIPhysicalCmd: Bool = {
+            guard hasCmdOrCtrl || hasOpt else { return false }
+            guard let raw = event.charactersIgnoringModifiers, let scalar = raw.unicodeScalars.first else { return false }
+            return scalar.value > 127
+        }()
+        let isUnboundAltShiftDefault = !inNativeTextField
+            && !hasCmdOrCtrl
+            && hasOpt
+            && hasShift
+            && !ShortcutManager.shouldBindOnMainMenuItem(for: comboKey)
+
+        if isCustomBinding || isNonASCIIPhysicalCmd || isUnboundAltShiftDefault {
+            if let commandID = wb.resolveCommand(forNormalizedShortcut: comboKey) {
+                wb.runCommand(commandID)
+                return nil
+            }
+        }
+
+        return event
     }
 
     // MARK: - Finder File Opening (`application(_:open:)`)

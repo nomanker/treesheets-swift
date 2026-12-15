@@ -1073,19 +1073,53 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         }
 
         // Control + Command + G -> ENTERGRID
-        if hasCmd && hasCtrl, let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "g" {
+        if hasCmd && hasCtrl,
+           let gKey = Self.canonicalShortcutKey(for: event),
+           gKey == "g" {
             executeEditCommand("ENTERGRID", recursive: hasShift)
             return true
         }
 
+        // `SHIFT+ALT+C/T/B/I` (`tsframe.h:442-444, 494`): `LASTCELLCOLOR`, `LASTTEXTCOLOR`, `LASTBORDCOLOR`, `LASTIMAGE`
+        // Must execute cleanly without falling through to `interpretKeyEvents` (which would type `"Ç"`, `"ˇ"`, `"ı"`, `"ˆ"`).
+        if !hasPrimaryMod && hasOpt && hasShift,
+           let optShiftKey = Self.canonicalShortcutKey(for: event) {
+            switch optShiftKey {
+            case "c":
+                delegate?.canvas(document, didRequestCommand: "LASTCELLCOLOR", recursive: false)
+                requestRender()
+                return true
+            case "t":
+                delegate?.canvas(document, didRequestCommand: "LASTTEXTCOLOR", recursive: false)
+                requestRender()
+                return true
+            case "b":
+                delegate?.canvas(document, didRequestCommand: "LASTBORDCOLOR", recursive: false)
+                requestRender()
+                return true
+            case "i":
+                if let delegate, delegate.handlesCanvasCommands {
+                    delegate.canvas(document, didRequestCommand: "LASTIMAGE", recursive: false)
+                    requestRender()
+                } else {
+                    document.repeatLastPicture()
+                    notifyDocumentMutatedAndRender()
+                }
+                return true
+            default:
+                break
+            }
+        }
+
         guard hasCmd else { return false }
 
-        guard let key = event.charactersIgnoringModifiers?.lowercased(), !key.isEmpty else {
+        guard let key = Self.canonicalShortcutKey(for: event), !key.isEmpty else {
             return false
         }
 
         switch key {
         case "z":
+            guard !hasOpt else { return false }
             if hasShift {
                 document.redo()
             } else {
@@ -1097,27 +1131,104 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             return true
 
         case "y":
-            document.redo()
-            controller.revealSelection(animated: true)
-            resetCaretBlinkSolid()
-            notifyDocumentMutatedAndRender()
+            guard !hasOpt else { return false }
+            if hasShift {
+                executeEditCommand("ALIGNTOP")
+            } else {
+                document.redo()
+                controller.revealSelection(animated: true)
+                resetCaretBlinkSolid()
+                notifyDocumentMutatedAndRender()
+            }
             return true
 
         case "x":
-            cutToPasteboard()
+            if hasShift && !hasOpt {
+                if let delegate, delegate.handlesCanvasCommands {
+                    delegate.canvas(document, didRequestCommand: "TOGGLECHECK", recursive: false)
+                    resetCaretBlinkSolid()
+                    requestRender()
+                } else {
+                    executeEditCommand("TOGGLECHECK")
+                }
+                return true
+            }
+            guard !hasOpt && !hasShift else { return false }
+            if let delegate, delegate.handlesCanvasCommands {
+                delegate.canvas(document, didRequestCommand: "CUT", recursive: false)
+                controller.revealSelection(animated: true)
+                resetCaretBlinkSolid()
+                requestRender()
+            } else {
+                cutToPasteboard()
+            }
             return true
 
         case "c":
-            copyToPasteboard()
+            if hasShift && !hasOpt {
+                if let delegate, delegate.handlesCanvasCommands {
+                    delegate.canvas(document, didRequestCommand: "RESETCOLOR", recursive: false)
+                    resetCaretBlinkSolid()
+                    requestRender()
+                } else {
+                    executeEditCommand("RESETCOLOR")
+                }
+                return true
+            }
+            if hasOpt && !hasShift {
+                if let delegate, delegate.handlesCanvasCommands {
+                    delegate.canvas(document, didRequestCommand: "COPYWI", recursive: false)
+                } else {
+                    copyToPasteboard(mode: .withImages)
+                }
+                return true
+            }
+            guard !hasOpt && !hasShift else { return false }
+            if let delegate, delegate.handlesCanvasCommands {
+                delegate.canvas(document, didRequestCommand: "COPY", recursive: false)
+            } else {
+                copyToPasteboard(mode: .normal)
+            }
             return true
 
         case "v":
-            pasteFromPasteboard(styleOnly: hasShift && !hasOpt, forceTable: hasShift && hasOpt)
+            if hasShift && !hasOpt {
+                if let delegate, delegate.handlesCanvasCommands {
+                    delegate.canvas(document, didRequestCommand: "PASTESTYLE", recursive: false)
+                    resetCaretBlinkSolid()
+                    requestRender()
+                } else {
+                    pasteFromPasteboard(styleOnly: true, forceTable: false)
+                }
+                return true
+            }
+            if hasOpt && !hasShift {
+                if let delegate, delegate.handlesCanvasCommands {
+                    delegate.canvas(document, didRequestCommand: "PASTETSV", recursive: false)
+                    controller.revealSelection(animated: true)
+                    resetCaretBlinkSolid()
+                    requestRender()
+                } else {
+                    pasteFromPasteboard(styleOnly: false, forceTable: true)
+                }
+                return true
+            }
+            guard !hasOpt && !hasShift else { return false }
+            if let delegate, delegate.handlesCanvasCommands {
+                delegate.canvas(document, didRequestCommand: "PASTE", recursive: false)
+                controller.revealSelection(animated: true)
+                resetCaretBlinkSolid()
+                requestRender()
+            } else {
+                pasteFromPasteboard(styleOnly: false, forceTable: false)
+            }
             return true
 
         case "a":
             if hasShift && !hasOpt {
                 executeEditCommand("SCOLS")
+            } else if hasOpt && !hasShift {
+                dispatchOrExecuteEditCommand("MARKVARD")
             } else if !hasOpt {
                 executeEditCommand("SELECTALL")
             } else {
@@ -1135,48 +1246,204 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             }
             return true
 
+        case "d":
+            if hasShift && !hasOpt {
+                executeEditCommand("ALIGNAUTO")
+                return true
+            }
+            if hasOpt && !hasShift {
+                dispatchOrExecuteEditCommand("MARKDATA")
+                return true
+            }
+            return false
+
         case "i":
+            if hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: "FORMAT", recursive: false)
+                return true
+            }
+            guard !hasOpt else { return false }
             executeEditCommand("ITALIC", recursive: hasShift)
             return true
 
         case "u":
+            guard !hasOpt else { return false }
             executeEditCommand("UNDERLINE", recursive: hasShift)
             return true
 
-        case "t" where hasOpt:
-            executeEditCommand("TT", recursive: hasShift)
+        case "t":
+            if hasOpt {
+                executeEditCommand("TT", recursive: hasShift)
+            } else if hasShift {
+                executeEditCommand("TRANSPOSE")
+            } else {
+                executeEditCommand("STRIKETHROUGH", recursive: false)
+            }
+            return true
+
+        case "h":
+            if hasShift && !hasOpt {
+                executeEditCommand("ALIGNMIDDLE")
+                return true
+            }
+            return false
+
+        case "j":
+            guard !hasOpt else { return false }
+            let cmdID = hasShift ? "REPLACEONCE" : "REPLACEONCEJ"
+            delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
             return true
 
         case "k":
-            delegate?.canvas(document, didRequestCommand: "HYPERLINK", recursive: hasShift)
+            guard !hasOpt else { return false }
+            if hasShift {
+                executeEditCommand("RESETSTYLE")
+            } else {
+                delegate?.canvas(document, didRequestCommand: "HYPERLINK", recursive: false)
+            }
             return true
 
+        case "l":
+            if hasOpt {
+                let cmdID = hasShift ? "DETSCRIPT" : "ADDSCRIPT"
+                delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
+            } else if hasShift {
+                executeEditCommand("ALIGNLEFT")
+            } else {
+                dispatchOrExecuteEditCommand("COLLAPSE")
+            }
+            return true
+
+        case "m":
+            if hasShift && !hasOpt {
+                executeEditCommand("MINISIZE")
+                return true
+            }
+            return false
+
         case "e":
-            delegate?.canvas(document, didRequestCommand: "EDITNOTE", recursive: hasShift)
+            guard !hasOpt else { return false }
+            if hasShift {
+                executeEditCommand("ALIGNCENTER")
+            } else {
+                delegate?.canvas(document, didRequestCommand: "EDITNOTE", recursive: false)
+            }
             return true
 
         case "f":
-            let cmdID = hasOpt ? "REPLACE" : "FIND"
-            delegate?.canvas(document, didRequestCommand: cmdID, recursive: hasShift)
+            if hasShift && !hasOpt {
+                delegate?.canvas(document, didRequestCommand: "FILTEROFF", recursive: false)
+            } else if hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: "REPLACE", recursive: false)
+            } else if !hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: "FIND", recursive: false)
+            } else {
+                return false
+            }
             return true
 
         case "g":
-            let cmdID = hasShift ? "SEARCHPREV" : "SEARCHNEXT"
-            delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
+            guard !hasOpt && !hasShift else { return false }
+            executeEditCommand("ENTERGRID")
+            return true
+
+        case "p":
+            if hasShift && !hasOpt {
+                delegate?.canvas(document, didRequestCommand: "PAGESETUP", recursive: false)
+            } else if hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: "PRINTPREVIEW", recursive: false)
+            } else if !hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: "PRINT", recursive: false)
+            } else {
+                return false
+            }
+            return true
+
+        case "r":
+            if hasShift && !hasOpt {
+                executeEditCommand("ALIGNRIGHT")
+            } else if hasOpt && !hasShift {
+                dispatchOrExecuteEditCommand("MARKVARU")
+            } else if !hasOpt && !hasShift {
+                executeEditCommand("RESETWIDTH")
+            } else {
+                return false
+            }
             return true
 
         case "s":
-            let cmdID = hasShift ? "SAVEAS" : "SAVE"
-            delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
+            if hasShift && !hasOpt {
+                dispatchOrExecuteEditCommand("RESETSIZE")
+            } else if hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: "SAVEALL", recursive: false)
+            } else if !hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: "SAVE", recursive: false)
+            } else {
+                return false
+            }
             return true
 
         case "o":
+            if hasOpt && !hasShift {
+                dispatchOrExecuteEditCommand("MARKCODE")
+                return true
+            }
+            guard !hasOpt && !hasShift else { return false }
             delegate?.canvas(document, didRequestCommand: "OPEN", recursive: false)
             return true
 
         case "n":
-            delegate?.canvas(document, didRequestCommand: "NEW", recursive: false)
+            guard !hasOpt else { return false }
+            if hasShift {
+                executeEditCommand("ALIGNBOTTOM")
+            } else {
+                delegate?.canvas(document, didRequestCommand: "NEW", recursive: false)
+            }
             return true
+
+        case "w":
+            guard !hasOpt && !hasShift else { return false }
+            delegate?.canvas(document, didRequestCommand: "CLOSE", recursive: false)
+            return true
+
+        case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
+            guard !hasOpt else { return false }
+            if hasShift {
+                let borderMap: [String: String] = [
+                    "1": "BORD1", "2": "BORD2", "3": "BORD3", "4": "BORD4", "5": "BORD5", "9": "BORD0"
+                ]
+                guard let bordCmd = borderMap[key] else { return false }
+                executeEditCommand(bordCmd)
+                return true
+            }
+            let layoutMap: [String: String] = [
+                "1": "V_GS", "2": "V_BS", "3": "V_LS",
+                "4": "H_GS", "5": "H_BS", "6": "H_LS",
+                "7": "GS", "8": "BS", "9": "LS", "0": "TEXTGRID"
+            ]
+            if let layCmd = layoutMap[key] {
+                executeEditCommand(layCmd)
+                return true
+            }
+            return false
+
+        case ".", ",":
+            if hasOpt && !hasShift {
+                dispatchOrExecuteEditCommand(key == "." ? "MARKVIEWH" : "MARKVIEWV")
+                return true
+            }
+            if !hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: key == "." ? "INCFONTSIZE" : "DECFONTSIZE", recursive: false)
+                return true
+            }
+            return false
+
+        case "[", "]":
+            if hasShift && !hasOpt {
+                delegate?.canvas(document, didRequestCommand: key == "]" ? "NEXTFILE" : "PREVFILE", recursive: false)
+                return true
+            }
+            return false
 
         case "=", "+":
             if controller.zoomSteps(at: CGPoint(x: bounds.midX, y: bounds.midY), steps: 1, animated: true) {
@@ -1185,6 +1452,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             return true
 
         case "-":
+            if !hasOpt && !hasShift, let delegate, delegate.handlesCanvasCommands {
+                delegate.canvas(document, didRequestCommand: "RESETFONTSIZE", recursive: false)
+                return true
+            }
             if controller.zoomSteps(at: CGPoint(x: bounds.midX, y: bounds.midY), steps: -1, animated: true) {
                 notifyDocumentMutatedAndRender()
             }
@@ -1193,6 +1464,81 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         default:
             return false
         }
+    }
+
+    private func dispatchOrExecuteEditCommand(_ commandID: String, recursive: Bool = false) {
+        if let delegate, delegate.handlesCanvasCommands {
+            delegate.canvas(document, didRequestCommand: commandID, recursive: recursive)
+            controller.revealSelection(animated: true)
+            resetCaretBlinkSolid()
+            requestRender()
+        } else {
+            executeEditCommand(commandID, recursive: recursive)
+        }
+    }
+
+    private static func canonicalShortcutKey(for event: NSEvent) -> String? {
+        if let chars = event.characters, chars == "+" {
+            return "+"
+        }
+        let raw = event.charactersIgnoringModifiers ?? ""
+        if raw.count == 1, let scalar = raw.unicodeScalars.first {
+            if (scalar.value >= 65 && scalar.value <= 90) || (scalar.value >= 97 && scalar.value <= 122) {
+                return raw.lowercased()
+            }
+            if scalar.value >= 48 && scalar.value <= 57 {
+                return raw
+            }
+            if raw == "." || raw == "," || raw == "-" || raw == "=" || raw == "[" || raw == "]" {
+                return raw
+            }
+        }
+        switch event.keyCode {
+        case 0: return "a"
+        case 11: return "b"
+        case 8: return "c"
+        case 2: return "d"
+        case 14: return "e"
+        case 3: return "f"
+        case 5: return "g"
+        case 4: return "h"
+        case 34: return "i"
+        case 38: return "j"
+        case 40: return "k"
+        case 37: return "l"
+        case 46: return "m"
+        case 45: return "n"
+        case 31: return "o"
+        case 35: return "p"
+        case 12: return "q"
+        case 15: return "r"
+        case 1: return "s"
+        case 17: return "t"
+        case 32: return "u"
+        case 9: return "v"
+        case 13: return "w"
+        case 7: return "x"
+        case 16: return "y"
+        case 6: return "z"
+        case 29: return "0"
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 23: return "5"
+        case 22: return "6"
+        case 26: return "7"
+        case 28: return "8"
+        case 25: return "9"
+        case 30: return "]"
+        case 33: return "["
+        case 47: return "."
+        case 43: return ","
+        case 27: return "-"
+        default: break
+        }
+        let lowered = raw.lowercased()
+        return lowered.isEmpty ? nil : lowered
     }
 
     // MARK: - NSTextInputClient Implementation
@@ -1551,21 +1897,23 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
     // MARK: - Clipboard (Cut / Copy / Paste / Paste Style)
 
-    public func copyToPasteboard() {
+    public func copyToPasteboard(mode: CopyMode = .normal) {
         let pb = NSPasteboard.general
-        if let edit = document.editing,
-           let cell = document.one,
-           edit.caret.start < edit.caret.end {
+        if mode == .normal, let edit = document.editing {
+            guard let cell = document.one, edit.caret.start < edit.caret.end else {
+                return
+            }
             let ns = cell.text as NSString
             let loc = max(0, min(ns.length, edit.caret.start))
             let len = max(0, min(ns.length - loc, edit.caret.end - loc))
+            guard len > 0 else { return }
             let slice = ns.substring(with: NSRange(location: loc, length: len))
             pb.clearContents()
             pb.setString(slice, forType: .string)
             return
         }
 
-        guard let clip = try? document.copySelection(viewOptions: configuration.viewOptions) else {
+        guard let clip = try? document.copySelection(mode: mode, viewOptions: configuration.viewOptions) else {
             return
         }
         Self.lastInProcessClipboard = clip
@@ -1581,12 +1929,14 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
     public func cutToPasteboard() {
         let pb = NSPasteboard.general
-        if let edit = document.editing,
-           let cell = document.one,
-           edit.caret.start < edit.caret.end {
+        if let edit = document.editing {
+            guard let cell = document.one, edit.caret.start < edit.caret.end else {
+                return
+            }
             let ns = cell.text as NSString
             let loc = max(0, min(ns.length, edit.caret.start))
             let len = max(0, min(ns.length - loc, edit.caret.end - loc))
+            guard len > 0 else { return }
             let slice = ns.substring(with: NSRange(location: loc, length: len))
             pb.clearContents()
             pb.setString(slice, forType: .string)
@@ -1629,8 +1979,20 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         }
 
         if document.editing != nil {
-            if let str = pb.string(forType: .string), !str.isEmpty {
-                try? TreeSheetsGrids.pasteText(in: document, input: str, forceTable: forceTable)
+            if forceTable {
+                if let str = pb.string(forType: .string), !str.isEmpty {
+                    try? TreeSheetsGrids.pasteText(in: document, input: str, forceTable: true)
+                    controller.revealSelection(animated: true)
+                    resetCaretBlinkSolid()
+                    notifyDocumentMutatedAndRender()
+                }
+                return
+            }
+            if let raw = pb.string(forType: .string), !raw.isEmpty {
+                let normalized = raw
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                document.typeText(normalized)
                 controller.revealSelection(animated: true)
                 resetCaretBlinkSolid()
                 notifyDocumentMutatedAndRender()
@@ -1652,6 +2014,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
            let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff),
            let pic = Self.decodePicture(from: imgData) {
             document.putPicture(pic)
+            if let inserted = document.lastInsertedPicture {
+                delegate?.canvas(document, didInsertPicture: inserted)
+            }
             notifyDocumentMutatedAndRender()
             return
         }
@@ -1965,6 +2330,11 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL], !urls.isEmpty {
+            if let delegate, delegate.handlesCanvasCommands {
+                delegate.canvas(document, didDropFileURLs: urls)
+                requestRender()
+                return true
+            }
             let allImages = urls.allSatisfy { Self.imageFileExtensions.contains($0.pathExtension.lowercased()) }
             if allImages {
                 var insertedAny = false
@@ -1972,6 +2342,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
                     if let rawData = try? Data(contentsOf: url),
                        let pic = Self.decodePicture(from: rawData) {
                         document.putPicture(pic)
+                        if let inserted = document.lastInsertedPicture {
+                            delegate?.canvas(document, didInsertPicture: inserted)
+                        }
                         insertedAny = true
                     }
                 }
@@ -1989,6 +2362,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         if let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff),
            let pic = Self.decodePicture(from: imgData) {
             document.putPicture(pic)
+            if let inserted = document.lastInsertedPicture {
+                delegate?.canvas(document, didInsertPicture: inserted)
+            }
             notifyDocumentMutatedAndRender()
             return true
         }

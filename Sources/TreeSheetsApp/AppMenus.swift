@@ -17,7 +17,6 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "OPEN": "CTRL+O",
         "CLOSE": "CTRL+W",
         "SAVE": "CTRL+S",
-        "SAVEAS": "CTRL+SHIFT+S",
         "SAVEALL": "CTRL+ALT+S",
         "PAGESETUP": "CTRL+SHIFT+P",
         "PRINTPREVIEW": "CTRL+ALT+P",

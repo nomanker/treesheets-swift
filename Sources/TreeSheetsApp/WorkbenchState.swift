@@ -680,6 +680,8 @@ final class WorkbenchState: ObservableObject {
     private var documentPasswords: [String: String] = [:]
     private var openingPaths = Set<String>()
     var pasteboard: SystemPasteboardControlling = LiveNSPasteboardAdapter()
+    /// Workbench-wide last inserted image or Nuvola symbol icon (`treesheet/src/ui/io.ts:171-185` & `workbench.ts:890, 1353`).
+    var lastPicture: TreeSheetsCore.Picture? = nil
     private var internalClipboard: (changeCount: Int, payload: StructuredClipboard)? = nil
     private var periodicTimer: Timer? = nil
     private var lastAutoSaveCheckTime: Date = .distantPast
@@ -1009,6 +1011,7 @@ final class WorkbenchState: ObservableObject {
             "CTRL+G": "ENTERGRID",
             "CTRL+SHIFT+ENTER": "ENTERGRIDN",
             "CTRL+SHIFT+Z": "REDO",
+            "CTRL+Y": "REDO",
             "F10": "FOLD",
             "CTRL+F10": "FOLD"
         ]
@@ -2757,7 +2760,12 @@ final class WorkbenchState: ObservableObject {
         )
     }
 
-    func renderRetinaPNGData(for doc: SheetDocument, scale: CGFloat = 2.0, cropPath: CellPath? = nil) throws -> Data {
+    func renderRetinaPNGData(
+        for doc: SheetDocument,
+        scale: CGFloat = 2.0,
+        cropPath: CellPath? = nil,
+        cropToSelection: Bool = false
+    ) throws -> Data {
         if sharedMetalRenderer == nil {
             sharedMetalRenderer = try TreeSheetsMetalRenderer()
         }
@@ -2776,7 +2784,19 @@ final class WorkbenchState: ObservableObject {
 
         let viewportSize: CGSize
         let camera: CanvasCamera
-        if let cropPath,
+        if cropToSelection, let sel = doc.doc.selection {
+            if sel.isThin {
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
+            }
+            if let selRect = TreeSheetsLayout.selectionRect(for: sel, in: layoutRoot, sheet: doc.doc) {
+                viewportSize = CGSize(width: max(1.0, ceil(selRect.width)), height: max(1.0, ceil(selRect.height)))
+                camera = CanvasCamera(panX: -selRect.minX, panY: -selRect.minY, zoom: 1.0)
+            } else {
+                let fullSize = TreeSheetsLayout.documentSize(for: layoutRoot)
+                viewportSize = CGSize(width: max(1.0, ceil(fullSize.width)), height: max(1.0, ceil(fullSize.height)))
+                camera = CanvasCamera(panX: 0.0, panY: 0.0, zoom: 1.0)
+            }
+        } else if let cropPath,
            !cropPath.isEmpty,
            cropPath != doc.doc.view,
            let subBox = TreeSheetsLayout.box(for: cropPath, in: layoutRoot) {
@@ -2840,6 +2860,24 @@ final class WorkbenchState: ObservableObject {
     // MARK: - System Clipboard (`SystemPasteboardControlling`) (`R006`, `R026`, `R027`, `R028`, `R068`, `R070`)
 
     func copyOrCutToSystemPasteboard(doc: SheetDocument, mode: CopyMode, isCut: Bool) throws {
+        // Match `main.tsx:38-53, 68`: plain `COPY` / `CUT` while inline-editing a cell copies/cuts only the selected text slice
+        // (`caret.start..<caret.end`, no-op when collapsed), whereas `COPYWI` / `COPYCT` always copy the cell selection.
+        if mode == .normal, let edit = doc.editing {
+            guard let cell = doc.one, edit.caret.start < edit.caret.end else {
+                return
+            }
+            let ns = cell.text as NSString
+            let loc = max(0, min(ns.length, edit.caret.start))
+            let len = max(0, min(ns.length - loc, edit.caret.end - loc))
+            guard len > 0 else { return }
+            let slice = ns.substring(with: NSRange(location: loc, length: len))
+            try pasteboard.writePlainText(slice)
+            if isCut {
+                doc.eraseText(before: true, word: false)
+            }
+            return
+        }
+
         let preCopyVersion = doc.saveVersion
         let preCopySelection = doc.doc.selection
         let evaluated = doc.evaluatedFormulas(variables: variables(for: doc))
@@ -2908,6 +2946,18 @@ final class WorkbenchState: ObservableObject {
             throw TreeSheetsError.invalidDimensions("No style to paste.")
         }
 
+        // Match `main.tsx:38-53, 68`: plain `PASTE` while inline-editing inserts plain text into the active inline editor,
+        // whereas `PASTESTYLE` and `PASTETSV` execute their full TreeSheets grid/style commands.
+        if commandID == "PASTE", doc.editing != nil {
+            if let raw = pasteboard.readString(), !raw.isEmpty {
+                let normalized = raw
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                doc.typeText(normalized)
+            }
+            return
+        }
+
         let forceTable = (commandID == "PASTETSV")
         let forcePlain = (commandID == "PASTETEXT")
         let plainStr = pasteboard.readString()
@@ -2930,6 +2980,7 @@ final class WorkbenchState: ObservableObject {
             if (plainStr ?? "").isEmpty, let imageBytes = pasteboard.readImageData() {
                 let pic = try makePicture(fromImageData: imageBytes)
                 doc.putPicture(pic)
+                lastPicture = doc.lastInsertedPicture ?? pic
                 return
             }
         }
@@ -2971,11 +3022,17 @@ final class WorkbenchState: ObservableObject {
         }
         let targets = doc.multiSelectedCellPaths(recursive: false)
         guard !targets.isEmpty else { return }
+        var storedPic: TreeSheetsCore.Picture? = nil
         doc.change {
             let idx = TreeSheetsPictures.pictureIndex(in: &doc.doc, picture: pic)
+            storedPic = doc.doc.images[idx]
             for entry in targets {
                 doc.doc.root.modifyCell(at: entry.path) { $0.image = idx }
             }
+        }
+        if let storedPic {
+            doc.recordLastPicture(storedPic)
+            lastPicture = storedPic
         }
         settings.lastIconName = iconName
         savePreferences()
@@ -3025,6 +3082,7 @@ final class WorkbenchState: ObservableObject {
                       let bytes = try? Data(contentsOf: url),
                       let pic = try? makePicture(fromImageData: bytes) {
                 doc.putPicture(pic, targetPath: originatingPath)
+                lastPicture = doc.lastInsertedPicture ?? pic
                 syncLinkedViews(from: doc)
                 bumpRevision()
             }
@@ -3705,9 +3763,9 @@ final class WorkbenchState: ObservableObject {
             try copyOrCutToSystemPasteboard(doc: doc, mode: mode, isCut: id == "CUT")
             return
         case "COPYBM":
-            let png = try renderRetinaPNGData(for: doc, scale: 2.0)
+            let png = try renderRetinaPNGData(for: doc, scale: 2.0, cropToSelection: true)
             try pasteboard.writePNG(png)
-            statusMessage = "PNG copied to clipboard."
+            statusMessage = localization.tr("Bitmap copied to clipboard")
             return
         case "COPYSVG":
             let svg = try renderVectorSVGString(for: doc, cropToSelection: true, includeLinks: true)
@@ -3866,14 +3924,16 @@ final class WorkbenchState: ObservableObject {
                 if let originatingPath {
                     if doc.doc.cell(at: originatingPath) != nil {
                         doc.putPicture(pic, targetPath: originatingPath)
+                        lastPicture = doc.lastInsertedPicture ?? pic
                     }
                 } else if doc.doc.selection == originatingSelection {
                     doc.putPicture(pic)
+                    lastPicture = doc.lastInsertedPicture ?? pic
                 }
             }
             return
         case "LASTIMAGE":
-            doc.repeatLastPicture()
+            doc.repeatLastPicture(lastPicture)
             return
         case "IMGRESIZE":
             guard let path = doc.onePath, let metrics = photoMetrics(in: doc, at: path),
@@ -4193,9 +4253,11 @@ final class WorkbenchState: ObservableObject {
         if let originatingPath {
             if doc.doc.cell(at: originatingPath) != nil {
                 doc.putPicture(pic, targetPath: originatingPath)
+                lastPicture = doc.lastInsertedPicture ?? pic
             }
         } else if doc.doc.selection == originatingSelection {
             doc.putPicture(pic)
+            lastPicture = doc.lastInsertedPicture ?? pic
         }
         syncLinkedViews(from: doc)
         bumpRevision()

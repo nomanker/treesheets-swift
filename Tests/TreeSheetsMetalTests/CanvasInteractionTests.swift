@@ -955,4 +955,106 @@ final class CanvasInteractionTests: XCTestCase {
         )
         XCTAssertEqual(docA.doc.cell(at: [1])?.text, "Wide_Column_Entry_0")
     }
+
+    // MARK: - 9. Wave 11: MetalCanvasView Clipboard/Shortcut Routing, Standalone Fallback & Zero Alt+Shift Text Corruption
+
+    func testWave11MetalCanvasClipboardShortcutRoutingAndZeroAltShiftTextCorruption() throws {
+        var sheet = Sheet.makeEmpty(cols: 2, rows: 1, defaultWidth: 90)
+        sheet.root.modifyCell(at: [0]) {
+            $0.text = "Alpha"
+            $0.background = 0xffccaa
+            $0.size = -4
+        }
+        sheet.root.modifyCell(at: [1]) {
+            $0.text = "Beta"
+        }
+        let doc = SheetDocument(doc: sheet, name: "wave11.cts")
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+
+        // Part A: With command-handling delegate attached, verify exact command IDs for `⌘X`, `⌘⇧X`, `⌘C`, `⌘⌥C`, `⌘⇧C`, `⌘V`, `⌘⇧V`, `⌘⌥V`, `⌘⇧S`, and `⌥⇧C/T/B/I`
+        var delegated: [String] = []
+        let recordingDelegate = ClosureMetalCanvasDelegate(
+            onCommand: { _, cmdID, _ in delegated.append(cmdID) }
+        )
+        let delegatedHarness = mountOffscreenCanvas(document: doc, delegate: recordingDelegate)
+        let delegatedView = delegatedHarness.view
+        defer { delegatedHarness.window.close() }
+
+        sendKeyDown(to: delegatedView, characters: "x", keyCode: 7, modifiers: [.command])
+        sendKeyDown(to: delegatedView, characters: "X", charactersIgnoringModifiers: "x", keyCode: 7, modifiers: [.command, .shift])
+        sendKeyDown(to: delegatedView, characters: "c", keyCode: 8, modifiers: [.command])
+        sendKeyDown(to: delegatedView, characters: "ç", charactersIgnoringModifiers: "c", keyCode: 8, modifiers: [.command, .option])
+        sendKeyDown(to: delegatedView, characters: "C", charactersIgnoringModifiers: "c", keyCode: 8, modifiers: [.command, .shift])
+        sendKeyDown(to: delegatedView, characters: "v", keyCode: 9, modifiers: [.command])
+        sendKeyDown(to: delegatedView, characters: "V", charactersIgnoringModifiers: "v", keyCode: 9, modifiers: [.command, .shift])
+        sendKeyDown(to: delegatedView, characters: "√", charactersIgnoringModifiers: "v", keyCode: 9, modifiers: [.command, .option])
+        sendKeyDown(to: delegatedView, characters: "S", charactersIgnoringModifiers: "s", keyCode: 1, modifiers: [.command, .shift])
+        sendKeyDown(to: delegatedView, characters: "Ç", keyCode: 8, modifiers: [.option, .shift])
+        sendKeyDown(to: delegatedView, characters: "ˇ", keyCode: 17, modifiers: [.option, .shift])
+        sendKeyDown(to: delegatedView, characters: "ı", keyCode: 11, modifiers: [.option, .shift])
+        sendKeyDown(to: delegatedView, characters: "ˆ", keyCode: 34, modifiers: [.option, .shift])
+
+        XCTAssertEqual(
+            delegated,
+            [
+                "CUT", "TOGGLECHECK",
+                "COPY", "COPYWI", "RESETCOLOR",
+                "PASTE", "PASTESTYLE", "PASTETSV",
+                "RESETSIZE",
+                "LASTCELLCOLOR", "LASTTEXTCOLOR", "LASTBORDCOLOR", "LASTIMAGE"
+            ]
+        )
+        XCTAssertEqual(doc.doc.cell(at: [0])?.text, "Alpha", "⌥⇧C/T/B/I must never insert Ç/ˇ/ı/ˆ into the cell")
+
+        // Part B: Standalone fallback (`delegate == nil`) executes `⌘⇧C` (`RESETCOLOR`), `⌘⇧X` (`TOGGLECHECK`), `⌘⇧S` (`RESETSIZE`),
+        // `⌘T` / `⌘⌥T` / `⌘⇧T` (`STRIKETHROUGH` / `TT` / `TRANSPOSE`), `⌘G` (`ENTERGRID`), `⌥⇧I` (`repeatLastPicture`),
+        // and keeps collapsed-caret inline `⌘X` as a safe no-op!
+        let standaloneHarness = mountOffscreenCanvas(document: doc) // default ClosureMetalCanvasDelegate has `onCommand == nil`
+        let standaloneView = standaloneHarness.view
+        standaloneView.delegate = nil
+        defer { standaloneHarness.window.close() }
+
+        // Collapsed caret inline `⌘X` must NOT cut/erase the whole cell!
+        doc.begin(.end)
+        XCTAssertEqual(doc.editing?.caret.start, 5)
+        XCTAssertEqual(doc.editing?.caret.end, 5)
+        sendKeyDown(to: standaloneView, characters: "x", keyCode: 7, modifiers: [.command])
+        XCTAssertNotNil(doc.editing, "Collapsed caret ⌘X in inline editing must remain a no-op")
+        XCTAssertEqual(doc.doc.cell(at: [0])?.text, "Alpha")
+
+        // `⌘⇧C` (`RESETCOLOR`), `⌘⇧X` (`TOGGLECHECK`), `⌘⇧S` (`RESETSIZE`) work even while inline editing (`main.tsx:68`)
+        sendKeyDown(to: standaloneView, characters: "C", charactersIgnoringModifiers: "c", keyCode: 8, modifiers: [.command, .shift])
+        XCTAssertEqual(doc.doc.cell(at: [0])?.background, 0xffffff)
+        sendKeyDown(to: standaloneView, characters: "S", charactersIgnoringModifiers: "s", keyCode: 1, modifiers: [.command, .shift])
+        XCTAssertEqual(doc.doc.cell(at: [0])?.size, 0)
+        sendKeyDown(to: standaloneView, characters: "X", charactersIgnoringModifiers: "x", keyCode: 7, modifiers: [.command, .shift])
+        XCTAssertEqual(doc.doc.cell(at: [0])?.text, "☐ Alpha")
+
+        // `⌘T` (`STRIKETHROUGH`), `⌘⌥T` (`TT`), `⌘G` (`ENTERGRID`), `⌘⇧T` (`TRANSPOSE`)
+        sendKeyDown(to: standaloneView, characters: "t", keyCode: 17, modifiers: [.command])
+        XCTAssertEqual(doc.styleState(for: .strikethrough), .on)
+        sendKeyDown(to: standaloneView, characters: "†", charactersIgnoringModifiers: "t", keyCode: 17, modifiers: [.command, .option])
+        XCTAssertEqual(doc.styleState(for: .fixed), .on)
+
+        doc.choose(GridSelection(grid: [], x: 1, y: 0, w: 1, h: 1))
+        sendKeyDown(to: standaloneView, characters: "g", keyCode: 5, modifiers: [.command])
+        XCTAssertEqual(doc.onePath, [1, 0], "Standalone ⌘G must execute ENTERGRID")
+
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1))
+        sendKeyDown(to: standaloneView, characters: "T", charactersIgnoringModifiers: "t", keyCode: 17, modifiers: [.command, .shift])
+        XCTAssertEqual(doc.doc.root.grid?.cols, 1)
+        XCTAssertEqual(doc.doc.root.grid?.rows, 2)
+
+        // Standalone `⌥⇧I` (`LASTIMAGE`) repeats `lastInsertedPicture` without typing `"ˆ"`
+        let pixels: [UInt8] = [255, 0, 0, 255]
+        let png1x1 = try TreeSheetsImageResampler.encode(try RGBAPixelBuffer(width: 1, height: 1, data: pixels), format: .png)
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        doc.putPicture(Picture(format: .png, scale: 1.0, bytes: png1x1))
+        XCTAssertEqual(doc.doc.cell(at: [0])?.image, 0)
+
+        doc.choose(GridSelection(grid: [], x: 0, y: 1, w: 1, h: 1))
+        sendKeyDown(to: standaloneView, characters: "ˆ", keyCode: 34, modifiers: [.option, .shift])
+        XCTAssertEqual(doc.doc.cell(at: [1])?.image, 0)
+        XCTAssertEqual(doc.doc.cell(at: [1])?.text, "Beta", "Standalone ⌥⇧I must repeat last picture without corrupting text")
+    }
 }

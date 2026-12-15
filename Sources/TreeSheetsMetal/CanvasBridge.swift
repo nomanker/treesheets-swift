@@ -8,6 +8,8 @@ public extension Notification.Name {
 
 @MainActor
 public protocol MetalCanvasDelegate: AnyObject {
+    /// Whether this delegate handles workbench command IDs passed to `canvas(_:didRequestCommand:recursive:)`.
+    var handlesCanvasCommands: Bool { get }
     /// Called when the user clicks or focuses this canvas pane in a split layout.
     func canvasDidActivate(_ document: SheetDocument)
     /// Called whenever an interactive edit, selection, zoom, or resize mutates `document`.
@@ -18,16 +20,20 @@ public protocol MetalCanvasDelegate: AnyObject {
     func canvas(_ document: SheetDocument, didOpenExternalLink urlString: String)
     /// Called when external files (`.cts`, images, XML/CSV/OPML) are dropped onto the canvas.
     func canvas(_ document: SheetDocument, didDropFileURLs urls: [URL])
+    /// Called when an image is inserted directly on the canvas so the workbench can update workbench-wide `lastPicture`.
+    func canvas(_ document: SheetDocument, didInsertPicture picture: TreeSheetsCore.Picture)
     /// Optional delegate hook supplying the localized `Edit` context menu (`tagPopup == false`) or Quick Tag popup menu (`tagPopup == true`).
     func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu?
 }
 
 public extension MetalCanvasDelegate {
+    var handlesCanvasCommands: Bool { true }
     func canvasDidActivate(_ document: SheetDocument) {}
     func canvasDidMutateDocument(_ document: SheetDocument) {}
     func canvas(_ document: SheetDocument, didRequestCommand commandID: String, recursive: Bool) {}
     func canvas(_ document: SheetDocument, didOpenExternalLink urlString: String) {}
     func canvas(_ document: SheetDocument, didDropFileURLs urls: [URL]) {}
+    func canvas(_ document: SheetDocument, didInsertPicture picture: TreeSheetsCore.Picture) {}
     func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu? { nil }
 }
 
@@ -67,6 +73,7 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
     public var onCommand: ((SheetDocument, String, Bool) -> Void)?
     public var onOpenExternalLink: ((SheetDocument, String) -> Void)?
     public var onDropFiles: ((SheetDocument, [URL]) -> Void)?
+    public var onInsertPicture: ((SheetDocument, TreeSheetsCore.Picture) -> Void)?
     public var onContextMenu: ((SheetDocument, Bool) -> NSMenu?)?
 
     public init(
@@ -75,6 +82,7 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
         onCommand: ((SheetDocument, String, Bool) -> Void)? = nil,
         onOpenExternalLink: ((SheetDocument, String) -> Void)? = nil,
         onDropFiles: ((SheetDocument, [URL]) -> Void)? = nil,
+        onInsertPicture: ((SheetDocument, TreeSheetsCore.Picture) -> Void)? = nil,
         onContextMenu: ((SheetDocument, Bool) -> NSMenu?)? = nil
     ) {
         self.onActivate = onActivate
@@ -82,7 +90,12 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
         self.onCommand = onCommand
         self.onOpenExternalLink = onOpenExternalLink
         self.onDropFiles = onDropFiles
+        self.onInsertPicture = onInsertPicture
         self.onContextMenu = onContextMenu
+    }
+
+    public var handlesCanvasCommands: Bool {
+        onCommand != nil
     }
 
     public func canvasDidActivate(_ document: SheetDocument) {
@@ -105,6 +118,10 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
         onDropFiles?(document, urls)
     }
 
+    public func canvas(_ document: SheetDocument, didInsertPicture picture: TreeSheetsCore.Picture) {
+        onInsertPicture?(document, picture)
+    }
+
     public func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu? {
         onContextMenu?(document, tagPopup)
     }
@@ -124,6 +141,7 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
     public let onCommand: ((SheetDocument, String, Bool) -> Void)?
     public let onOpenExternalLink: ((SheetDocument, String) -> Void)?
     public let onDropFiles: ((SheetDocument, [URL]) -> Void)?
+    public let onInsertPicture: ((SheetDocument, TreeSheetsCore.Picture) -> Void)?
     public let onContextMenu: ((SheetDocument, Bool) -> NSMenu?)?
 
     public init(
@@ -134,6 +152,7 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         onCommand: ((SheetDocument, String, Bool) -> Void)? = nil,
         onOpenExternalLink: ((SheetDocument, String) -> Void)? = nil,
         onDropFiles: ((SheetDocument, [URL]) -> Void)? = nil,
+        onInsertPicture: ((SheetDocument, TreeSheetsCore.Picture) -> Void)? = nil,
         onContextMenu: ((SheetDocument, Bool) -> NSMenu?)? = nil
     ) {
         self.document = document
@@ -143,6 +162,7 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         self.onCommand = onCommand
         self.onOpenExternalLink = onOpenExternalLink
         self.onDropFiles = onDropFiles
+        self.onInsertPicture = onInsertPicture
         self.onContextMenu = onContextMenu
     }
 
@@ -180,6 +200,7 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         proxy.onCommand = onCommand
         proxy.onOpenExternalLink = onOpenExternalLink
         proxy.onDropFiles = onDropFiles
+        proxy.onInsertPicture = onInsertPicture
         proxy.onContextMenu = onContextMenu
     }
 }

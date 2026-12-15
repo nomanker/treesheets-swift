@@ -862,4 +862,395 @@ final class WorkbenchUXParityTests: XCTestCase {
         XCTAssertEqual(report["committedFormulaType"] as? Int, 6)
         XCTAssertEqual(report["canvasFocusedAfterFormulaEnter"] as? Bool, true)
     }
+
+    // MARK: - Wave 11: Unified Clipboard Routing, Zero Duplicate Default Shortcuts, Alt+Shift Parity, Cross-Tab LASTIMAGE & Cropped COPYBM
+
+    func testWave11ClipboardRoutingShortcutParityAndCrossTabLastImage() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("treesheets-wave11-parity-\(UUID().uuidString)", isDirectory: true)
+        let profileDir = tempDir.appendingPathComponent("profile", isDirectory: true)
+        try FileManager.default.createDirectory(at: profileDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let pngPixels: [UInt8] = [
+            255,  40,  40, 255,   40, 200,  80, 255,
+             40,  80, 240, 255,  250, 200,  20, 255
+        ]
+        let tinyPNG = try TreeSheetsImageResampler.encode(
+            try RGBAPixelBuffer(width: 2, height: 2, data: pngPixels),
+            format: .png
+        )
+        let customPNGURL = tempDir.appendingPathComponent("wave11-custom.png")
+        try tinyPNG.write(to: customPNGURL)
+
+        var seedSheet = Sheet.makeEmpty(cols: 2, rows: 2, defaultWidth: 100)
+        let imgIdx = TreeSheetsPictures.pictureIndex(
+            in: &seedSheet,
+            picture: Picture(format: .png, scale: 1.0, bytes: tinyPNG)
+        )
+        seedSheet.root.modifyCell(at: [0]) {
+            $0.text = "=20+22"
+            $0.type = 6
+            $0.background = 0xffe4b5
+            $0.color = 0x224488
+            $0.style = TextStyleFlags.bold.rawValue
+            $0.image = imgIdx
+        }
+        var subGrid = try Grid(cols: 1, rows: 1, defaultWidth: 80)
+        subGrid.cells[0].text = "NestedHiddenUnderFlatCopy"
+        seedSheet.root.modifyCell(at: [1]) {
+            $0.text = "TopVisible"
+            $0.grid = subGrid
+            $0.size = -3
+        }
+        seedSheet.root.modifyCell(at: [2]) {
+            $0.text = "Hello World"
+        }
+        seedSheet.root.modifyCell(at: [3]) {
+            $0.text = "TargetCell"
+        }
+        let docAURL = tempDir.appendingPathComponent("tabA.cts").standardizedFileURL
+        try TreeSheetsCTS.writeCTS(seedSheet).write(to: docAURL)
+
+        let session = try launchSession(userDataDir: profileDir, isolated: true, files: [docAURL])
+        defer { session.terminateAndWait() }
+
+        _ = try session.command("setLanguage", args: ["lang": "en"])
+        _ = try session.command("configurePasteboard", args: [
+            "mode": "simulated",
+            "behavior": "normal",
+            "clearExternal": true
+        ])
+
+        // 1. Audit `AppMenuController.defaultShortcuts`: zero duplicate normalized shortcut bindings!
+        let scAudit = try session.command("testShortcutEngine", args: ["combo": "CTRL+SHIFT+S"])
+        let defaultShortcuts = try XCTUnwrap(scAudit["defaultShortcuts"] as? [String: String])
+        XCTAssertGreaterThanOrEqual(defaultShortcuts.count, 150)
+
+        var ownersByCombo: [String: [String]] = [:]
+        for (cmdID, rawCombo) in defaultShortcuts {
+            let normReply = try session.command("testShortcutEngine", args: ["combo": rawCombo])
+            let norm = try XCTUnwrap(normReply["normalizedCombo"] as? String)
+            ownersByCombo[norm, default: []].append(cmdID)
+        }
+        let duplicates = ownersByCombo.filter { $0.value.count > 1 }
+        XCTAssertTrue(duplicates.isEmpty, "Duplicate default shortcut bindings found: \(duplicates)")
+        XCTAssertEqual(ownersByCombo["CTRL+SHIFT+S"], ["RESETSIZE"], "CTRL+SHIFT+S must belong solely to RESETSIZE")
+        XCTAssertNil(defaultShortcuts["SAVEAS"], "SAVEAS must not collide with RESETSIZE on CTRL+SHIFT+S")
+        XCTAssertEqual(ownersByCombo["CTRL+G"], ["ENTERGRID"])
+        XCTAssertEqual(ownersByCombo["ALT+SHIFT+C"], ["LASTCELLCOLOR"])
+        XCTAssertEqual(ownersByCombo["ALT+SHIFT+T"], ["LASTTEXTCOLOR"])
+        XCTAssertEqual(ownersByCombo["ALT+SHIFT+B"], ["LASTBORDCOLOR"])
+        XCTAssertEqual(ownersByCombo["ALT+SHIFT+I"], ["LASTIMAGE"])
+
+        // 2. Grid-mode `⌘C` (`COPY`) vs `⌘⌥C` (`COPYWI`) on `MetalCanvasView` with `WorkbenchState` delegate (`flatCopy` + formula values!)
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 2, "h": 1])
+        _ = try session.command("setPreference", args: ["id": "FLATCOPY", "value": true])
+        let afterCmdCFlat = try session.command("sendCanvasKeyDown", args: [
+            "characters": "c",
+            "keyCode": 8,
+            "cmd": true
+        ])
+        XCTAssertEqual(afterCmdCFlat["pasteboardText"] as? String, "42\tTopVisible\n", "⌘C on MetalCanvasView must evaluate formulas and honor FLATCOPY")
+        let htmlWithoutImages = try XCTUnwrap(afterCmdCFlat["pasteboardHTML"] as? String)
+        XCTAssertFalse(htmlWithoutImages.contains("data:image/png;base64,"), "Plain ⌘C must use EXPHTMLT without embedded data URI images")
+        XCTAssertFalse(htmlWithoutImages.contains("NestedHiddenUnderFlatCopy"), "FLATCOPY must omit subgrid cells from HTML")
+
+        let afterCmdOptC = try session.command("sendCanvasKeyDown", args: [
+            "characters": "ç",
+            "charactersIgnoringModifiers": "c",
+            "keyCode": 8,
+            "cmd": true,
+            "opt": true
+        ])
+        let htmlWithImages = try XCTUnwrap(afterCmdOptC["pasteboardHTML"] as? String)
+        XCTAssertTrue(htmlWithImages.contains("data:image/png;base64,"), "⌘⌥C (COPYWI) must embed base64 images via EXPHTMLTI")
+        _ = try session.command("setPreference", args: ["id": "FLATCOPY", "value": false])
+
+        // 3. `⌘⇧V` (`PASTESTYLE`) & `⌘⌥V` (`PASTETSV`) & `⌘X` / `⌘V` on `MetalCanvasView`
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        _ = try session.command("sendCanvasKeyDown", args: ["characters": "c", "keyCode": 8, "cmd": true])
+
+        // Select `[3]` ("TargetCell") and press `⌘⇧V` -> copies background & bold style while preserving `"TargetCell"` text!
+        _ = try session.command("select", args: ["grid": [], "x": 1, "y": 1, "w": 1, "h": 1])
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "V",
+            "charactersIgnoringModifiers": "v",
+            "keyCode": 9,
+            "cmd": true,
+            "shift": true
+        ])
+        let targetAfterPasteStyle = try session.command("getState", args: ["path": "3"])
+        XCTAssertEqual(targetAfterPasteStyle["cellText"] as? String, "TargetCell")
+        XCTAssertEqual(targetAfterPasteStyle["cellBackground"] as? Int, 0xffe4b5)
+        XCTAssertEqual(targetAfterPasteStyle["cellColor"] as? Int, 0x224488)
+        XCTAssertEqual(targetAfterPasteStyle["cellStyle"] as? Int, Int(TextStyleFlags.bold.rawValue))
+
+        // Put single-line TSV `"Col1\tCol2"` on clipboard and press `⌘⌥V` (`PASTETSV`, `hasOpt && !hasShift`) on empty cell!
+        _ = try session.command("configurePasteboard", args: [
+            "mode": "simulated",
+            "behavior": "normal",
+            "externalText": "Col1\tCol2"
+        ])
+        _ = try session.command("setCellText", args: ["path": [3], "text": "Heading"])
+        _ = try session.command("select", args: ["grid": [], "x": 1, "y": 1, "w": 1, "h": 1])
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "√",
+            "charactersIgnoringModifiers": "v",
+            "keyCode": 9,
+            "cmd": true,
+            "opt": true
+        ])
+        let tsvSub0 = try session.command("getState", args: ["path": "3.0"])
+        let tsvSub1 = try session.command("getState", args: ["path": "3.1"])
+        XCTAssertEqual(tsvSub0["cellText"] as? String, "Col1", "⌘⌥V (PASTETSV) must split single-line tab text into a subgrid")
+        XCTAssertEqual(tsvSub1["cellText"] as? String, "Col2")
+
+        // 4. Inline editing (`doc.editing != nil`, `main.tsx:38-53, 68` parity):
+        //    - Collapsed caret `⌘C` and `⌘X` are no-ops!
+        //    - Selected slice `⌘C`, `⌘X`, `⌘V` copy/cut/paste plain text inside the inline editor!
+        //    - `⌘⇧C` (`RESETCOLOR`), `⌘⇧X` (`TOGGLECHECK`), `⌘⇧V` (`PASTESTYLE`), `⌘⌥C` (`COPYWI`), `⌘⌥V` (`PASTETSV`) run TreeSheets commands even while editing!
+        _ = try session.command("configurePasteboard", args: [
+            "mode": "simulated",
+            "behavior": "normal",
+            "externalText": "KeepClipboard"
+        ])
+        _ = try session.command("setInlineEdit", args: [
+            "path": "2",
+            "text": "Hello World",
+            "caretStart": 5,
+            "caretEnd": 5
+        ])
+        let afterCollapsedCopy = try session.command("sendCanvasKeyDown", args: ["characters": "c", "keyCode": 8, "cmd": true])
+        XCTAssertEqual(afterCollapsedCopy["pasteboardText"] as? String, "KeepClipboard", "Collapsed caret ⌘C while editing must be a no-op")
+        let afterCollapsedCut = try session.command("sendCanvasKeyDown", args: ["characters": "x", "keyCode": 7, "cmd": true])
+        XCTAssertEqual(afterCollapsedCut["pasteboardText"] as? String, "KeepClipboard", "Collapsed caret ⌘X while editing must be a no-op")
+        XCTAssertEqual(afterCollapsedCut["isEditing"] as? Bool, true)
+        XCTAssertEqual((try session.command("getState", args: ["path": "2"]))["cellText"] as? String, "Hello World")
+
+        // Select `"World"` (`[6, 11]`), `⌘C` copies `"World"`, `⌘X` cuts `"World"` leaving `"Hello "`, `⌘V` pastes `"Swift"` -> `"Hello Swift"`!
+        _ = try session.command("setInlineEdit", args: [
+            "path": "2",
+            "text": "Hello World",
+            "caretStart": 6,
+            "caretEnd": 11
+        ])
+        let afterSliceCopy = try session.command("sendCanvasKeyDown", args: ["characters": "c", "keyCode": 8, "cmd": true])
+        XCTAssertEqual(afterSliceCopy["pasteboardText"] as? String, "World")
+        let afterSliceCut = try session.command("sendCanvasKeyDown", args: ["characters": "x", "keyCode": 7, "cmd": true])
+        XCTAssertEqual(afterSliceCut["pasteboardText"] as? String, "World")
+        XCTAssertEqual(afterSliceCut["isEditing"] as? Bool, true)
+        XCTAssertEqual(afterSliceCut["editingText"] as? String, "Hello ")
+
+        _ = try session.command("configurePasteboard", args: [
+            "mode": "simulated",
+            "behavior": "normal",
+            "externalText": "Swift"
+        ])
+        let afterInlinePaste = try session.command("sendCanvasKeyDown", args: ["characters": "v", "keyCode": 9, "cmd": true])
+        XCTAssertEqual(afterInlinePaste["isEditing"] as? Bool, true)
+        XCTAssertEqual(afterInlinePaste["editingText"] as? String, "Hello Swift")
+
+        // While STILL inline editing `[2]`, press `⌘⇧X` (`TOGGLECHECK`) -> runs TreeSheets command (`"☐ Hello Swift"`)!
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "X",
+            "charactersIgnoringModifiers": "x",
+            "keyCode": 7,
+            "cmd": true,
+            "shift": true
+        ])
+        XCTAssertEqual((try session.command("getState", args: ["path": "2"]))["cellText"] as? String, "☐ Hello Swift")
+
+        // Enter inline editing on `[0]` (which has background `0xffe4b5`, text color `0x224488`, and an embedded image):
+        // Press `⌘⌥C` (`COPYWI`) while editing -> copies cell with embedded base64 image;
+        // then press `⌘⇧C` (`RESETCOLOR`) while editing -> resets cell colors to white/black (`0xffffff` / `0x000000`)!
+        _ = try session.command("setInlineEdit", args: [
+            "path": "0",
+            "text": "=20+22",
+            "caretStart": 0,
+            "caretEnd": 2
+        ])
+        let copyWIWhileEditing = try session.command("sendCanvasKeyDown", args: [
+            "characters": "ç",
+            "charactersIgnoringModifiers": "c",
+            "keyCode": 8,
+            "cmd": true,
+            "opt": true
+        ])
+        XCTAssertTrue(((copyWIWhileEditing["pasteboardHTML"] as? String) ?? "").contains("data:image/png;base64,"))
+
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "C",
+            "charactersIgnoringModifiers": "c",
+            "keyCode": 8,
+            "cmd": true,
+            "shift": true
+        ])
+        let cell0AfterResetColor = try session.command("getState", args: ["path": "0"])
+        XCTAssertEqual(cell0AfterResetColor["cellBackground"] as? Int, 0xffffff, "⌘⇧C must execute RESETCOLOR")
+        XCTAssertEqual(cell0AfterResetColor["cellColor"] as? Int, 0x000000)
+
+        // 5. `⌘⇧S` (`RESETSIZE`), `⌘G` (`ENTERGRID`), `⌘T` (`STRIKETHROUGH`), `⌘⌥T` (`TT`), `⌘⇧T` (`TRANSPOSE`)
+        _ = try session.command("select", args: ["grid": [], "x": 1, "y": 0, "w": 1, "h": 1]) // cell [1] has `size == -3`
+        XCTAssertEqual((try session.command("getState", args: ["path": "1"]))["cellSize"] as? Int, -3)
+        let afterCmdShiftS = try session.command("sendCanvasKeyDown", args: [
+            "characters": "S",
+            "charactersIgnoringModifiers": "s",
+            "keyCode": 1,
+            "cmd": true,
+            "shift": true
+        ])
+        XCTAssertTrue(afterCmdShiftS["activeDialog"] is NSNull, "⌘⇧S must run RESETSIZE, not SAVEAS")
+        XCTAssertEqual((try session.command("getState", args: ["path": "1"]))["cellSize"] as? Int, 0, "⌘⇧S must reset cell text size to 0")
+
+        // `⌘T` (`STRIKETHROUGH` = 16) and `⌘⌥T` (`TT` = 4) on cell `[2]`
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 1, "w": 1, "h": 1])
+        _ = try session.command("sendCanvasKeyDown", args: ["characters": "t", "keyCode": 17, "cmd": true])
+        XCTAssertEqual((try session.command("getState", args: ["path": "2"]))["cellStyle"] as? Int, Int(TextStyleFlags.strikethrough.rawValue))
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "†",
+            "charactersIgnoringModifiers": "t",
+            "keyCode": 17,
+            "cmd": true,
+            "opt": true
+        ])
+        XCTAssertEqual(
+            (try session.command("getState", args: ["path": "2"]))["cellStyle"] as? Int,
+            Int(TextStyleFlags([.strikethrough, .fixed]).rawValue)
+        )
+
+        // `⌘G` (`ENTERGRID`) on a plain cell creates & enters a 1×1 subgrid
+        _ = try session.command("newDocument", args: ["cols": 3, "rows": 1])
+        _ = try session.command("setCellText", args: ["path": [0], "text": "RowA"])
+        _ = try session.command("setCellText", args: ["path": [1], "text": "RowB"])
+        _ = try session.command("setCellText", args: ["path": [2], "text": "RowC"])
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        let afterCmdG = try session.command("sendCanvasKeyDown", args: ["characters": "g", "keyCode": 5, "cmd": true])
+        XCTAssertEqual(afterCmdG["selectedPath"] as? [Int], [0, 0], "⌘G must execute ENTERGRID on macOS")
+
+        // `⌘⇧T` (`TRANSPOSE`) on full 3×1 root grid transposes it to 1×3!
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 3, "h": 1])
+        let afterTranspose = try session.command("sendCanvasKeyDown", args: [
+            "characters": "T",
+            "charactersIgnoringModifiers": "t",
+            "keyCode": 17,
+            "cmd": true,
+            "shift": true
+        ])
+        XCTAssertEqual(afterTranspose["rootCols"] as? Int, 1)
+        XCTAssertEqual(afterTranspose["rootRows"] as? Int, 3)
+
+        // 6. `⌥⇧C` (`LASTCELLCOLOR`), `⌥⇧T` (`LASTTEXTCOLOR`), `⌥⇧B` (`LASTBORDCOLOR`), `⌥⇧I` (`LASTIMAGE`)
+        //    Verify BOTH `localKeyMonitor` (`useLocalMonitor: true`) AND direct `MetalCanvasView` (`useLocalMonitor: false`)
+        //    apply last colors/image with ZERO `"Ç"` / `"ˇ"` / `"ı"` / `"ˆ"` text corruption, AND cross-tab `LASTIMAGE` after Nuvola icon!
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        _ = try session.command("applyColor", args: ["target": "cell", "color": 0x11aa55])
+        _ = try session.command("applyColor", args: ["target": "text", "color": 0xaa2266])
+        _ = try session.command("applyColor", args: ["target": "border", "color": 0x3366cc])
+        _ = try session.command("insertSymbolIcon", args: ["name": "bookmark.png"])
+        let tabAIconState = try session.command("getState", args: ["path": "0"])
+        let bookmarkImageName = try XCTUnwrap(tabAIconState["cellImageName"] as? String)
+        XCTAssertEqual(tabAIconState["lastIconName"] as? String, "bookmark.png")
+
+        // Open a brand-new Tab B (`2×2` with nested subgrid under `[1]`) so `LASTIMAGE` & `LAST*COLOR` are tested cross-tab!
+        _ = try session.command("newDocument", args: ["cols": 2, "rows": 2])
+        _ = try session.command("setCellText", args: ["path": [0], "text": "CleanCell0"])
+        _ = try session.command("setCellText", args: ["path": [1], "text": "CleanCell1"])
+        _ = try session.command("select", args: ["grid": [], "x": 1, "y": 0, "w": 1, "h": 1])
+        _ = try session.command("ENTERGRID")
+        _ = try session.command("setCellText", args: ["path": [1, 0], "text": "CleanSubChild"])
+
+        // Test via `localKeyMonitor` (`useLocalMonitor: true`) on `[0]` ("CleanCell0")
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "Ç",
+            "charactersIgnoringModifiers": "C",
+            "keyCode": 8,
+            "opt": true,
+            "shift": true,
+            "useLocalMonitor": true
+        ])
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "ˇ",
+            "charactersIgnoringModifiers": "T",
+            "keyCode": 17,
+            "opt": true,
+            "shift": true,
+            "useLocalMonitor": true
+        ])
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "ı",
+            "charactersIgnoringModifiers": "B",
+            "keyCode": 11,
+            "opt": true,
+            "shift": true,
+            "useLocalMonitor": true
+        ])
+        _ = try session.command("sendCanvasKeyDown", args: [
+            "characters": "ˆ",
+            "charactersIgnoringModifiers": "I",
+            "keyCode": 34,
+            "opt": true,
+            "shift": true,
+            "useLocalMonitor": true
+        ])
+        let cell0AfterMonitorAltShift = try session.command("getState", args: ["path": "0"])
+        XCTAssertEqual(cell0AfterMonitorAltShift["cellText"] as? String, "CleanCell0", "⌥⇧C/T/B/I must never corrupt cell text with Ç/ˇ/ı/ˆ")
+        XCTAssertEqual(cell0AfterMonitorAltShift["cellBackground"] as? Int, 0x11aa55)
+        XCTAssertEqual(cell0AfterMonitorAltShift["cellColor"] as? Int, 0xaa2266)
+        XCTAssertEqual(cell0AfterMonitorAltShift["gridBorder"] as? Int, 0x3366cc)
+        XCTAssertEqual(
+            cell0AfterMonitorAltShift["cellImageName"] as? String,
+            bookmarkImageName,
+            "Cross-tab LASTIMAGE (⌥⇧I) must repeat Nuvola symbol icon inserted in previous tab"
+        )
+
+        // Test direct `MetalCanvasView` (`useLocalMonitor: false`) on `[1]` (which has nested subgrid `[1, 0]` — `repeatPicture` applies recursively!)
+        _ = try session.command("select", args: ["grid": [], "x": 1, "y": 0, "w": 1, "h": 1])
+        for (ch, code) in [("Ç", 8), ("ˇ", 17), ("ˆ", 34)] {
+            _ = try session.command("sendCanvasKeyDown", args: [
+                "characters": ch,
+                "keyCode": code,
+                "opt": true,
+                "shift": true,
+                "useLocalMonitor": false
+            ])
+        }
+        let cell1Direct = try session.command("getState", args: ["path": "1"])
+        let cell1ChildDirect = try session.command("getState", args: ["path": "1.0"])
+        XCTAssertEqual(cell1Direct["cellText"] as? String, "CleanCell1", "Direct MetalCanvasView ⌥⇧C/T/I must never type Ç/ˇ/ˆ")
+        XCTAssertEqual(cell1Direct["cellBackground"] as? Int, 0x11aa55)
+        XCTAssertEqual(cell1Direct["cellColor"] as? Int, 0xaa2266)
+        XCTAssertEqual(cell1Direct["cellImageName"] as? String, bookmarkImageName)
+        XCTAssertEqual(cell1ChildDirect["cellImageName"] as? String, bookmarkImageName, "LASTIMAGE must apply recursively to subgrid cells")
+
+        // Also paste a new PNG image in Tab B (`PASTE` updates workbench `lastPicture`) -> switch back to original `tabA.cts` -> `LASTIMAGE` applies it!
+        _ = try session.command("configurePasteboard", args: [
+            "mode": "simulated",
+            "behavior": "normal",
+            "externalPNGPath": customPNGURL.path
+        ])
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 1, "w": 1, "h": 1])
+        let pastedInTabB = try session.command("PASTE", args: ["path": "2"])
+        let customImageName = try XCTUnwrap(pastedInTabB["cellImageName"] as? String)
+        XCTAssertNotEqual(customImageName, bookmarkImageName)
+
+        _ = try session.command("activateTab", args: ["path": docAURL.path])
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 1, "w": 1, "h": 1])
+        let repeatedInTabA = try session.command("LASTIMAGE", args: ["path": "2"])
+        XCTAssertEqual(repeatedInTabA["cellImageName"] as? String, customImageName, "Cross-tab LASTIMAGE must reflect image pasted in Tab B")
+
+        // 7. `COPYBM` selection cropping parity with `COPYSVG` (vs full-view `EXPIMAGE`)
+        let fullPNGURL = tempDir.appendingPathComponent("full-view.png")
+        _ = try session.command("exportFile", args: ["format": "EXPIMAGE", "path": fullPNGURL.path])
+        let fullPNGDecoded = try TreeSheetsImageResampler.decodeRGBA(Data(contentsOf: fullPNGURL))
+
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        let afterCopyBM = try session.command("COPYBM")
+        XCTAssertEqual(afterCopyBM["statusMessage"] as? String, "Bitmap copied to clipboard")
+        let croppedSize = try XCTUnwrap(afterCopyBM["pasteboardPNGSize"] as? [Int])
+        XCTAssertEqual(croppedSize.count, 2)
+        XCTAssertGreaterThan(croppedSize[0], 0)
+        XCTAssertLessThan(croppedSize[0], fullPNGDecoded.width, "COPYBM must crop PNG width to selected cell rather than full 2-column sheet")
+    }
 }
