@@ -1982,4 +1982,149 @@ final class DesktopCanvasParityTests: XCTestCase {
         XCTAssertTrue(doc.extraSelections.isEmpty)
         XCTAssertTrue(harness.window.firstResponder === view, "Clicking empty canvas margin must focus and preserve MetalCanvasView as firstResponder")
     }
+
+    // MARK: - 10. Nested Photo+Child Selection, Spacebar Non-Lockup, Parent-Edit Child Click, Window Blur & Up/Down Round-Trip
+
+    func testNestedPhotoCellSelectionSpaceKeyNonLockupInlineChildClickAndArrowRoundTrip() throws {
+        // Reconstruct the exact nested `tutorial-zh.cts` hierarchy from live user testing:
+        // `[2, 0]` (`基础知识`, 1x8) -> `[2, 0, 1]` ("你好呀...") -> `[2, 0, 1, 0]` ("谢谢你对我的喜欢呀")
+        // -> `[2, 0, 1, 0, 0]` (embedded screenshot photo) -> `[2, 0, 1, 0, 0, 0]` (empty 1x1 child cell below photo).
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let tutorialCandidates = [
+            repoRoot.deletingLastPathComponent().appendingPathComponent("treesheet/upstream/TS/examples/tutorial-zh.cts"),
+            repoRoot.appendingPathComponent("release/TreeSheets.app/Contents/Resources/examples/tutorial-zh.cts")
+        ]
+        let tutorialPath = try XCTUnwrap(tutorialCandidates.first { FileManager.default.fileExists(atPath: $0.path) })
+        let sheetData = try Data(contentsOf: tutorialPath)
+        var sheet = try TreeSheetsCTS.readCTS(sheetData)
+
+        let pngBytes = try makeSolidImageData(width: 220, height: 150, format: .png, red: 235, green: 242, blue: 250)
+        let imgIdx = TreeSheetsPictures.pictureIndex(in: &sheet, picture: Picture(format: .png, scale: 1.0, bytes: pngBytes))
+
+        var level3 = try Grid(cols: 1, rows: 1)
+        level3.cells[0].text = ""
+        var level2 = try Grid(cols: 1, rows: 1)
+        level2.cells[0].image = imgIdx
+        level2.cells[0].grid = level3
+        var level1 = try Grid(cols: 1, rows: 1)
+        level1.cells[0].text = "谢谢你对我的喜欢呀"
+        level1.cells[0].grid = level2
+
+        sheet.root.modifyCell(at: [2, 0, 1]) { cell in
+            cell.text = "你好呀，可以看到我的输入吗，我感觉这个很好，我很喜欢这个"
+            cell.grid = level1
+        }
+
+        let doc = SheetDocument(doc: sheet, name: "tutorial-zh.cts")
+        doc.choose(doc.doc.selectionFor(path: [2, 0, 1, 0, 0]))
+
+        let harness = mountOffscreenCanvas(document: doc, size: CGSize(width: 1100, height: 820))
+        let view = harness.view
+        defer { harness.window.close() }
+        view.controller.revealSelection(animated: false)
+        view.controller.stopCameraAnimationImmediately()
+
+        let layout = view.controller.currentLayout()
+        let photoBox = try XCTUnwrap(TreeSheetsLayout.box(for: [2, 0, 1, 0, 0], in: layout))
+        let photoRect = try XCTUnwrap(TreeSheetsLayout.pictureFrame(in: photoBox))
+        let childBelowBox = try XCTUnwrap(TreeSheetsLayout.box(for: [2, 0, 1, 0, 0, 0], in: layout))
+        let parentBox = try XCTUnwrap(TreeSheetsLayout.box(for: [2, 0, 1, 0], in: layout))
+        let grandParentBox = try XCTUnwrap(TreeSheetsLayout.box(for: [2, 0, 1], in: layout))
+        let step3Box = try XCTUnwrap(TreeSheetsLayout.box(for: [2, 0, 2], in: layout))
+        let step9Box = try XCTUnwrap(TreeSheetsLayout.box(for: [2, 1, 0], in: layout))
+
+        // 1. Clicking the center of the selected photo must NOT start a photo resize; selection stays on photo cell.
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: photoRect.midX, y: photoRect.midY))
+        XCTAssertEqual(doc.onePath, [2, 0, 1, 0, 0])
+        XCTAssertFalse(view.controller.isResizingPhoto)
+
+        // 2. Clicking the empty 1x1 child cell directly below the selected photo must select `[2, 0, 1, 0, 0, 0]`
+        //    (must NOT be stolen by the photo's bottom resize handle!).
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: childBelowBox.frame.midX, y: childBelowBox.frame.midY))
+        XCTAssertEqual(doc.onePath, [2, 0, 1, 0, 0, 0], "Clicking child cell immediately below selected image must select that child cell")
+
+        // 3. Re-select the photo cell, then click sibling `(3)` and right-column `(9)` — both must switch selection immediately!
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: photoRect.midX, y: photoRect.midY))
+        XCTAssertEqual(doc.onePath, [2, 0, 1, 0, 0])
+
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: step3Box.frame.midX, y: step3Box.frame.midY))
+        XCTAssertEqual(doc.onePath, [2, 0, 2], "Clicking step (3) after selecting photo cell must select step (3)")
+
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: step9Box.frame.midX, y: step9Box.frame.midY))
+        XCTAssertEqual(doc.onePath, [2, 1, 0], "Clicking step (9) in right column must select step (9)")
+
+        // 4. Spacebar in grid mode must NEVER lock clicks into pan mode even if window resigns key without `keyUp(49)`!
+        //    Instead, Spacebar enters inline edit with `" "` (1:1 with `TreeSheets TS` `main.tsx:100`), and clicking another cell works cleanly.
+        doc.choose(doc.doc.selectionFor(path: [2, 0, 1, 0, 0]))
+        sendKeyDown(to: view, characters: " ", keyCode: 49)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: harness.window)
+        // Click step (3) without ever sending keyUp(49)
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: step3Box.frame.midX, y: step3Box.frame.midY))
+        XCTAssertEqual(doc.onePath, [2, 0, 2], "Spacebar + window blur must NEVER lock mouse clicks into pan mode")
+        XCTAssertNil(doc.editing)
+        // Undo the Spacebar edit so tutorial hierarchy stays clean
+        doc.undo()
+
+        // 5. While inline-editing parent cell `[2, 0, 1]` ("你好呀..."), clicking child cell `[2, 0, 1, 0]` ("谢谢你...")
+        //    or `[2, 0, 1, 0, 0]` (photo) MUST exit inline editing and select the clicked child cell!
+        doc.choose(doc.doc.selectionFor(path: [2, 0, 1]))
+        doc.begin(.end)
+        XCTAssertNotNil(doc.editing)
+        XCTAssertEqual(doc.onePath, [2, 0, 1])
+
+        let parentHeaderPt = CGPoint(x: parentBox.x + 24.0, y: parentBox.y + 8.0)
+        sendMouseClick(to: view, atDocumentPoint: parentHeaderPt)
+        XCTAssertNil(doc.editing, "Clicking child cell inside an inline-edited parent must exit parent editing")
+        XCTAssertEqual(doc.onePath, [2, 0, 1, 0], "Clicking child cell inside an inline-edited parent must select the child cell")
+
+        // Inline-edit `[2, 0, 1, 0]` and click its photo child `[2, 0, 1, 0, 0]`
+        doc.begin(.end)
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: photoRect.midX, y: photoRect.midY))
+        XCTAssertNil(doc.editing)
+        XCTAssertEqual(doc.onePath, [2, 0, 1, 0, 0], "Clicking nested photo child while editing parent must select the photo child")
+
+        // 6. Missed `mouseUp` during active photo resize + window blur (`didResignKeyNotification`) must cleanly reset drag state!
+        let handleViewPt = view.controller.presentedCamera.documentToScreen(
+            CGPoint(x: photoRect.maxX - 2.0, y: photoRect.maxY - 2.0)
+        )
+        let handleOutcome = view.controller.handlePointerDown(at: handleViewPt, modifiers: [], clickCount: 1)
+        XCTAssertEqual(handleOutcome, .startedPhotoResize)
+        XCTAssertTrue(view.controller.isResizingPhoto)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: harness.window)
+        XCTAssertFalse(view.controller.isResizingPhoto, "Window resignKey must cancel dangling photo resize")
+        XCTAssertNil(view.controller.picturePreview)
+
+        // Clicking another cell after cancelled photo resize must immediately select it!
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: grandParentBox.x + 20.0, y: grandParentBox.y + 8.0))
+        XCTAssertEqual(doc.onePath, [2, 0, 1])
+
+        // 7. Full Up -> Down round-trip parity in `[2, 0]` (1x8 grid) with real macOS arrow NSEvents (`[.numericPad, .function]`)
+        doc.choose(GridSelection(grid: [2, 0], x: 0, y: 2, w: 1, h: 1)) // step (3)
+        let arrowMods: NSEvent.ModifierFlags = [.numericPad, .function]
+        sendKeyDown(to: view, characters: "\u{F700}", keyCode: 126, modifiers: arrowMods) // Up -> thin line above row 2
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 2, w: 1, h: 0))
+        sendKeyDown(to: view, characters: "\u{F700}", keyCode: 126, modifiers: arrowMods) // Up -> row 1
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 1, w: 1, h: 1))
+        sendKeyDown(to: view, characters: "\u{F700}", keyCode: 126, modifiers: arrowMods) // Up -> thin line above row 1
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 1, w: 1, h: 0))
+        sendKeyDown(to: view, characters: "\u{F700}", keyCode: 126, modifiers: arrowMods) // Up -> row 0 (step 2)
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 0, w: 1, h: 1))
+
+        // Now move straight back Down all the way to row 2 (step 3) and row 3 (step 4)!
+        sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> thin line below row 0
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 1, w: 1, h: 0))
+        sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> row 1
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 1, w: 1, h: 1))
+        sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> thin line below row 1
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 2, w: 1, h: 0))
+        sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> row 2 (step 3)
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 2, w: 1, h: 1))
+        sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> thin line below row 2
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 3, w: 1, h: 0))
+        sendKeyDown(to: view, characters: "\u{F701}", keyCode: 125, modifiers: arrowMods) // Down -> row 3 (step 4)
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [2, 0], x: 0, y: 3, w: 1, h: 1))
+    }
 }

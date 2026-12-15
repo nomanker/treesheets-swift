@@ -1076,6 +1076,77 @@ public enum TreeSheetsLayout {
         return nil
     }
 
+    /// Hit-tests the 8 resize handles for a single picture rectangle at document-space `point`
+    /// without recursing into child cells.
+    /// Matches `PictureResizer.tsx` & `style.css:206-224` (`--hit: min(12px, 25%)` interior 3x3 border grid)
+    /// plus optional `outerTolerance` on the 6×6 visible handle squares.
+    public static func hitTestPictureHandle(
+        inPictureRect rect: CGRect,
+        at point: CGPoint,
+        zoom: Double = 1.0,
+        outerTolerance: Double = 2.0
+    ) -> PictureResizeHandle? {
+        guard rect.width >= 1.0, rect.height >= 1.0 else { return nil }
+        let safeZoom = max(0.1, zoom)
+        let pad = max(0.0, outerTolerance / safeZoom)
+
+        // First check the exact `TreeSheets TS` interior 3x3 `--hit: min(12px, 25%)` grid inside `rect`.
+        if rect.contains(point) {
+            let hitW = min(12.0 / safeZoom, Double(rect.width) * 0.25)
+            let hitH = min(12.0 / safeZoom, Double(rect.height) * 0.25)
+            let localX = Double(point.x - rect.minX)
+            let localY = Double(point.y - rect.minY)
+            let col: Int
+            if localX <= hitW {
+                col = -1
+            } else if localX >= Double(rect.width) - hitW {
+                col = 1
+            } else {
+                col = 0
+            }
+            let row: Int
+            if localY <= hitH {
+                row = -1
+            } else if localY >= Double(rect.height) - hitH {
+                row = 1
+            } else {
+                row = 0
+            }
+            switch (col, row) {
+            case (-1, -1): return .topLeft
+            case (0, -1): return .top
+            case (1, -1): return .topRight
+            case (1, 0): return .right
+            case (1, 1): return .bottomRight
+            case (0, 1): return .bottom
+            case (-1, 1): return .bottomLeft
+            case (-1, 0): return .left
+            default: return nil // Center of picture: plain click, not a resize handle!
+            }
+        }
+
+        // Allow grabbing the visible 6×6 handle squares protruding slightly (`<= pad`) on the perimeter.
+        guard pad > 0.0, rect.insetBy(dx: -CGFloat(pad), dy: -CGFloat(pad)).contains(point) else {
+            return nil
+        }
+        let orderedHandles: [PictureResizeHandle] = [
+            .topLeft, .topRight, .bottomRight, .bottomLeft,
+            .top, .right, .bottom, .left
+        ]
+        let visualHalf = min(3.0, pad) + 1.0
+        var bestHandle: PictureResizeHandle? = nil
+        var bestDist = visualHalf + 0.0001
+        for handle in orderedHandles {
+            let hp = handle.position(in: rect)
+            let dist = hypot(Double(point.x - hp.x), Double(point.y - hp.y))
+            if dist <= visualHalf && dist < bestDist {
+                bestDist = dist
+                bestHandle = handle
+            }
+        }
+        return bestHandle
+    }
+
     /// Hit-tests the 8 resize handles around `box`'s picture frame at document-space `point`.
     public static func hitTestPictureHandle(
         in box: LayoutBox,

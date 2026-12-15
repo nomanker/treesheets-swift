@@ -1252,5 +1252,22 @@ final class WorkbenchUXParityTests: XCTestCase {
         XCTAssertEqual(croppedSize.count, 2)
         XCTAssertGreaterThan(croppedSize[0], 0)
         XCTAssertLessThan(croppedSize[0], fullPNGDecoded.width, "COPYBM must crop PNG width to selected cell rather than full 2-column sheet")
+
+        // 8. `localKeyMonitor` must NOT treat macOS arrow PUA scalars (`0xF700...0xF8FF`) as non-Latin letter shortcuts:
+        //    `⌥+←` during inline editing must route to `MetalCanvasView` and jump caret left by word instead of scrolling canvas!
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        _ = try session.command("setCellText", args: ["text": "Hello World"])
+        _ = try session.command("beginEdit", args: ["mode": "end"])
+        let afterOptLeft = try session.command("sendCanvasKeyDown", args: [
+            "characters": "\u{F702}",
+            "charactersIgnoringModifiers": "\u{F702}",
+            "keyCode": 123,
+            "opt": true,
+            "useLocalMonitor": true
+        ])
+        XCTAssertEqual(afterOptLeft["isEditing"] as? Bool, true)
+        let optLeftEdit = try XCTUnwrap(afterOptLeft["editingCaret"] as? [String: Any])
+        XCTAssertEqual(optLeftEdit["start"] as? Int, 6, "⌥+← during inline edit must jump caret to start of 'World' (offset 6) instead of being hijacked to ALEFT scroll")
+        XCTAssertEqual(optLeftEdit["end"] as? Int, 6)
     }
 }

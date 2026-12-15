@@ -113,12 +113,13 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     private var lastCaretBlinkToggleTime: CFTimeInterval = CACurrentMediaTime()
     private var caretSolidUntilTime: CFTimeInterval = 0.0
 
-    private var isSpaceKeyHeld: Bool = false
     private var didInvokeInputClientCallback: Bool = false
     private var currentKeyEvent: NSEvent? = nil
     private var lastAppliedRevisionToken: Int = -1
     private var lastAppliedDocumentRevision: Int = -1
     private nonisolated(unsafe) var focusObserver: NSObjectProtocol? = nil
+    private nonisolated(unsafe) var resignKeyObserver: NSObjectProtocol? = nil
+    private nonisolated(unsafe) var resignActiveObserver: NSObjectProtocol? = nil
 
     // MARK: - Initialization & Deinit
 
@@ -167,6 +168,31 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
                 self.requestRender()
             }
         }
+
+        // Match `PictureResizer.tsx:66` & `Canvas.tsx:112` (`window.addEventListener('blur', ...)`):
+        // losing window/app focus cleanly cancels any in-flight drag/photo-resize/fold-peek so a missed `mouseUp`
+        // (e.g. during screenshot capture or app switching) can never lock subsequent clicks or scrolling.
+        resignKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                guard let self, let win = self.window, notification.object as AnyObject? === win else {
+                    return
+                }
+                self.handleWindowOrAppDeactivation()
+            }
+        }
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleWindowOrAppDeactivation()
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -178,8 +204,33 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         if let obs = focusObserver {
             NotificationCenter.default.removeObserver(obs)
         }
+        if let obs = resignKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = resignActiveObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         activeDisplayLink?.isPaused = true
         activeDisplayLink?.invalidate()
+    }
+
+    private func handleWindowOrAppDeactivation() {
+        var needsRender = false
+        if document.endResize() {
+            needsRender = true
+        }
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+            controller.cancelMarkedText()
+            needsRender = true
+        }
+        if controller.cancelActiveDrag(restoreSelection: true) {
+            needsRender = true
+        }
+        if needsRender {
+            updateDisplayLinkState()
+            requestRender()
+        }
     }
 
     // MARK: - Host Update Entrypoint
@@ -476,7 +527,6 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override public func resignFirstResponder() -> Bool {
-        isSpaceKeyHeld = false
         _ = document.endResize()
         if hasMarkedText() {
             inputContext?.discardMarkedText()
@@ -505,7 +555,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func refreshCursor(at topLeftPoint: CGPoint) {
-        let resolved = controller.cursor(at: topLeftPoint, isSpacePressed: isSpaceKeyHeld)
+        let resolved = controller.cursor(at: topLeftPoint, isSpacePressed: false)
         resolved.set()
     }
 
@@ -557,7 +607,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             at: pt,
             modifiers: event.modifierFlags,
             clickCount: event.clickCount,
-            isSpacePressed: isSpaceKeyHeld,
+            isSpacePressed: false,
             timestamp: event.timestamp
         )
         refreshCursor(at: pt)
@@ -736,13 +786,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             return
         }
 
-        // 3. Spacebar hold in non-editing grid mode enables `Space + left-drag` camera panning
-        if event.keyCode == 49 && document.editing == nil && !hasCmd && !hasCtrl && !hasOpt {
-            isSpaceKeyHeld = true
-            return
-        }
-
-        // 4. Command / Control / Function-key shortcuts
+        // 3. Command / Control / Function-key shortcuts
         if handleExplicitShortcut(
             event: event,
             hasCmd: hasCmd,
@@ -753,18 +797,12 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             return
         }
 
-        // 5. Route through NSTextInputContext so macOS Chinese Pinyin, Japanese Kana, Dead Keys,
-        // Emoji picker, and NSStandardKeyBindingResponding (`doCommand(by:)`) all work natively!
+        // 4. Route through NSTextInputContext so macOS Chinese Pinyin, Japanese Kana, Dead Keys,
+        // Emoji picker, Spacebar typing (`main.tsx:100`), and NSStandardKeyBindingResponding (`doCommand(by:)`) all work natively!
         didInvokeInputClientCallback = false
         let handledByInputContext = inputContext?.handleEvent(event) ?? false
         if !handledByInputContext && !didInvokeInputClientCallback {
             interpretKeyEvents([event])
-        }
-    }
-
-    override public func keyUp(with event: NSEvent) {
-        if event.keyCode == 49 {
-            isSpaceKeyHeld = false
         }
     }
 

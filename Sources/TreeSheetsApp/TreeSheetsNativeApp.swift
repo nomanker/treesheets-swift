@@ -169,7 +169,9 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         let isNonASCIIPhysicalCmd: Bool = {
             guard hasCmdOrCtrl || hasOpt else { return false }
             guard let raw = event.charactersIgnoringModifiers, let scalar = raw.unicodeScalars.first else { return false }
-            return scalar.value > 127
+            // Exclude macOS Private Use Area function/arrow key scalars (`0xF700...0xF8FF`, e.g. Up/Down/Left/Right/PgUp/PgDn/F1-F12)
+            // so `⌥+←/→` in inline editing jumps by word and arrow/function keys route cleanly to `MetalCanvasView.handleExplicitShortcut`.
+            return scalar.value > 127 && !(0xF700...0xF8FF).contains(scalar.value)
         }()
         let isUnboundAltShiftDefault = !inNativeTextField
             && !hasCmdOrCtrl

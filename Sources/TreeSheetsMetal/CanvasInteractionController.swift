@@ -1285,12 +1285,15 @@ public final class CanvasInteractionController {
         if hitSelectionKnob(in: layoutRoot, at: docPoint) {
             return .crosshair
         }
-        if TreeSheetsLayout.hitTestColumnDivider(
+        if let div = TreeSheetsLayout.hitTestColumnDivider(
             in: layoutRoot,
             sheet: document.doc,
             at: docPoint,
-            tolerance: max(3.5, 4.0 / cam.zoom)
-        ) != nil {
+            tolerance: max(2.5, 3.0 / cam.zoom)
+        ),
+           let divGrid = document.doc.cell(at: div.gridPath)?.grid,
+           divGrid.cols >= 2,
+           div.col + 1 < divGrid.cols {
             return .resizeLeftRight
         }
         if let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint),
@@ -1337,11 +1340,21 @@ public final class CanvasInteractionController {
               let picRect = TreeSheetsLayout.pictureFrame(in: selBox) else {
             return nil
         }
-        let radius = max(6.0, 8.0 / max(0.1, presentedCamera.zoom))
+        // Never steal clicks inside a child cell or sibling cell outside `picRect` (`PictureResizer.tsx` & `style.css:206-224` parity).
+        let outerTolerance: Double
+        if picRect.contains(docPoint) {
+            outerTolerance = 0.0
+        } else if let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint),
+                  hitBox.path != selPath {
+            return nil
+        } else {
+            outerTolerance = 2.0
+        }
         guard let handle = TreeSheetsLayout.hitTestPictureHandle(
-            in: selBox,
+            inPictureRect: picRect,
             at: docPoint,
-            handleRadius: radius
+            zoom: presentedCamera.zoom,
+            outerTolerance: outerTolerance
         ) else {
             return nil
         }
@@ -1455,18 +1468,24 @@ public final class CanvasInteractionController {
         at viewPoint: CGPoint,
         modifiers: NSEvent.ModifierFlags,
         clickCount: Int,
-        isSpacePressed: Bool,
+        isSpacePressed: Bool = false,
         timestamp: CFTimeInterval = CACurrentMediaTime()
     ) -> CanvasPointerDownOutcome {
         stopEdgeAutoScroll()
+        // Defensively clear any dangling drag/preview state (e.g. if a previous `mouseUp` was lost on window deactivation).
+        if case .none = activeDrag {
+            picturePreview = nil
+            dragIndicator = nil
+        } else {
+            _ = cancelActiveDrag(restoreSelection: false)
+        }
         if imeState != nil {
             _ = unmarkText()
         }
 
-        if isSpacePressed && document.editing == nil {
-            activeDrag = .panning(lastViewPoint: viewPoint)
-            return .startedPan
-        }
+        // Note: Original TreeSheets (`Canvas.tsx` & `main.tsx`) does NOT hijack left-click into pan when Space is pressed;
+        // panning uses middle-mouse drag (`beginMiddlePan`) or trackpad two-finger scroll.
+        _ = isSpacePressed
 
         let cmd = modifiers.contains(.command) || modifiers.contains(.control)
         let opt = modifiers.contains(.option)
@@ -1523,12 +1542,18 @@ public final class CanvasInteractionController {
             return .startedPhotoResize
         }
 
-        // 2. Clicking inside an already-inline-editing cell positions/drags text caret
+        // 2. Clicking inside an already-inline-editing cell's text header positions/drags text caret.
+        //    Match `Canvas.tsx:770-790`: clicks on child subgrid cells or the cell's picture must exit inline editing
+        //    and select the clicked child cell/picture instead of being trapped inside the parent's frame!
         if !cmd && !opt,
            document.editing != nil,
            let editPath = document.onePath,
            let editBox = TreeSheetsLayout.box(for: editPath, in: layoutRoot),
-           editBox.frame.contains(docPoint),
+           TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint)?.path == editPath,
+           TreeSheetsLayout.pictureFrame(in: editBox)?.contains(docPoint) != true,
+           !hitFoldBadge(in: editBox, at: docPoint),
+           !hitCheckbox(in: editBox, at: docPoint),
+           !hitNoteTriangle(in: editBox, isRoot: false, at: docPoint),
            let cell = document.one {
             let scalarIdx = TreeSheetsLayout.characterScalarIndex(
                 in: editBox,
@@ -1570,14 +1595,19 @@ public final class CanvasInteractionController {
             return .changedSelection
         }
 
-        // 4. Column Width Divider Drag (defers mutation until horizontal drag >= 2pt so plain click on thin vertical border still selects thin line!)
+        // 4. Interior Column Width Divider Drag on multi-column grids (`cols >= 2 && col + 1 < cols`):
+        //    Never steals clicks on single-column / 1×1 nested grids, and defers mutation until horizontal drag >= 4pt
+        //    so plain clicks on thin vertical borders always select the thin line!
         if !cmd && !opt && !shift,
            let div = TreeSheetsLayout.hitTestColumnDivider(
                in: layoutRoot,
                sheet: document.doc,
                at: docPoint,
-               tolerance: max(3.5, 4.0 / cam.zoom)
-           ) {
+               tolerance: max(2.5, 3.0 / cam.zoom)
+           ),
+           let divGrid = document.doc.cell(at: div.gridPath)?.grid,
+           divGrid.cols >= 2,
+           div.col + 1 < divGrid.cols {
             activeDrag = .columnDivider(
                 ColumnDividerDragSession(
                     gridPath: div.gridPath,
@@ -2040,7 +2070,7 @@ public final class CanvasInteractionController {
 
         case .columnDivider(var session):
             let viewDeltaX = Double(viewPoint.x - session.startViewPoint.x)
-            if !session.didDrag && abs(viewDeltaX) < 2.0 {
+            if !session.didDrag && abs(viewDeltaX) < 4.0 {
                 return false
             }
             session.didDrag = true
