@@ -153,7 +153,7 @@ struct FormatInspectorView: View {
                                     captionFontSize: 12,
                                     tooltip: "\(localization.tr("Edit Note…")) (⌘E)",
                                     pressed: !(one?.note.isEmpty ?? true),
-                                    disabled: one == nil,
+                                    disabled: one == nil && !(sel?.isThin ?? false),
                                     height: 25,
                                     iconSize: 15
                                 ) { recursive in
@@ -319,6 +319,9 @@ struct FormatInspectorView: View {
         .accessibilityLabel(localization.tr("Format"))
         .onAppear {
             syncDrafts()
+            if let activeKind = workbench.activeInspectorPicker {
+                focusedSwatch = activeKind
+            }
         }
         .onChange(of: selectionIdentity) { _, _ in
             // Match `FormatInspector.tsx:175` `key={d.id + '/' + (c ? selectedPath(d.doc).join('.') + ':' + c.text : '')}`:
@@ -337,6 +340,11 @@ struct FormatInspectorView: View {
             shouldFocusFormula = true
             formulaFocused = true
             formulaRequestToken &+= 1
+        }
+        .onChange(of: workbench.activeInspectorPicker) { _, nextKind in
+            if let nextKind {
+                focusedSwatch = nextKind
+            }
         }
         .onKeyPress(.escape) {
             handleEscapeKey()

@@ -1733,10 +1733,12 @@ final class AgentSocketServer {
             }
             inspectedPath = nil
             let pw = args["password"] as? String
+            let asTemplate = (args["asTemplate"] as? Bool) ?? false
             let allowPrompt = (args["allowPasswordPrompt"] as? Bool) ?? true
             let openedDoc = try workbench.openDocument(
                 at: URL(fileURLWithPath: filePath),
                 password: pw,
+                asTemplate: asTemplate,
                 allowPasswordPrompt: allowPrompt
             )
             var state = buildStateInspection(inspectedPath: nil)
@@ -2888,6 +2890,63 @@ final class AgentSocketServer {
             ] as [String: Any]
             return state
 
+        case "testTabMiddleClick":
+            // Verify `TabMiddleClickMonitorView` handles middle mouse button (button 2) inside bounds,
+            // ignores outside clicks & drag-outs, and routes through `closeTabFromTabBar`!
+            let targetDoc: SheetDocument
+            if let docID = args["documentID"] as? String,
+               let resolved = workbench.documents.first(where: { $0.id == docID }) {
+                targetDoc = resolved
+            } else if let active = workbench.activeDocument {
+                targetDoc = active
+            } else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 240, height: 80),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            var closeInvocations = 0
+            let monitorView = TabMiddleClickMonitorView { [weak self] in
+                closeInvocations += 1
+                self?.workbench.closeTabFromTabBar(targetDoc)
+            }
+            monitorView.frame = NSRect(x: 20, y: 20, width: 100, height: 28)
+            win.contentView?.addSubview(monitorView)
+            let hitPassThrough = (monitorView.hitTest(NSPoint(x: 50, y: 14)) == nil)
+            // Side button (button 3) inside bounds -> ignored
+            _ = monitorView.handleOtherMouse(type: .otherMouseDown, buttonNumber: 3, locationInWindow: NSPoint(x: 60, y: 34), eventWindow: win)
+            _ = monitorView.handleOtherMouse(type: .otherMouseUp, buttonNumber: 3, locationInWindow: NSPoint(x: 60, y: 34), eventWindow: win)
+            let closedAfterButton3 = closeInvocations
+            // Middle button (button 2) outside bounds -> ignored
+            _ = monitorView.handleOtherMouse(type: .otherMouseDown, buttonNumber: 2, locationInWindow: NSPoint(x: 180, y: 34), eventWindow: win)
+            _ = monitorView.handleOtherMouse(type: .otherMouseUp, buttonNumber: 2, locationInWindow: NSPoint(x: 180, y: 34), eventWindow: win)
+            let closedAfterOutside = closeInvocations
+            // Middle button press inside, release outside -> ignored
+            _ = monitorView.handleOtherMouse(type: .otherMouseDown, buttonNumber: 2, locationInWindow: NSPoint(x: 60, y: 34), eventWindow: win)
+            _ = monitorView.handleOtherMouse(type: .otherMouseUp, buttonNumber: 2, locationInWindow: NSPoint(x: 200, y: 34), eventWindow: win)
+            let closedAfterDragOut = closeInvocations
+            // Middle button (button 2) press inside + release inside -> closes tab via `closeTabFromTabBar`!
+            let consumedDown = monitorView.handleOtherMouse(type: .otherMouseDown, buttonNumber: 2, locationInWindow: NSPoint(x: 60, y: 34), eventWindow: win)
+            let consumedUp = monitorView.handleOtherMouse(type: .otherMouseUp, buttonNumber: 2, locationInWindow: NSPoint(x: 60, y: 34), eventWindow: win)
+            monitorView.removeFromSuperview()
+            monitorView.removeMonitor()
+            win.close()
+
+            var state = buildStateInspection(inspectedPath: nil)
+            state["middleClickAudit"] = [
+                "hitPassThrough": hitPassThrough,
+                "closedAfterButton3": closedAfterButton3,
+                "closedAfterOutside": closedAfterOutside,
+                "closedAfterDragOut": closedAfterDragOut,
+                "closeInvocations": closeInvocations,
+                "consumedDown": consumedDown,
+                "consumedUp": consumedUp
+            ] as [String: Any]
+            return state
+
         default:
             // Treat `name` directly as a workbench command ID (e.g. "ZOOMIN", "ZOOMOUT", "ENTERCELL_JUMPTOEND", "SAVE")
             let recursive = (args["recursive"] as? Bool) ?? false
@@ -3109,6 +3168,8 @@ final class AgentSocketServer {
             "documentName": doc.name,
             "filePath": doc.fileURL?.path ?? "",
             "dirty": doc.dirty,
+            "canUndo": doc.canUndo,
+            "canRedo": doc.canRedo,
             "modifiedMark": doc.modifiedMark,
             "hasRecoveryCopy": workbench.hasRecoveryCopy(for: doc),
             "protected": doc.protection != nil,
@@ -3129,11 +3190,14 @@ final class AgentSocketServer {
             "statusBarFields": workbench.statusBarFields(for: doc),
             "revisionToken": workbench.revisionToken,
             "searchQuery": workbench.settings.viewOptions.search,
+            "caseSensitiveSearch": workbench.settings.viewOptions.caseSensitive,
             "replaceText": workbench.replaceText,
             "scaled": workbench.settings.viewOptions.scaled,
             "windowMinimized": workbench.isWindowMinimized,
             "trayVisible": workbench.trayIconController.isVisible,
             "recentFiles": workbench.settings.recentFiles,
+            "lastOpenDirectory": workbench.settings.lastOpenDirectory,
+            "openPanelInitialDirectory": workbench.openPanelInitialDirectoryURL()?.path ?? NSNull(),
             "globalHotKeyRegistered": workbench.globalHotKeyController.isRegistered,
             "findMode": workbench.findMode?.rawValue ?? NSNull(),
             "inspectorOpen": workbench.inspectorOpen,
@@ -3143,6 +3207,7 @@ final class AgentSocketServer {
             "queuedRecoveryChoices": workbench.queuedRecoveryChoices,
             "pendingSaveAs": workbench.hasPendingSaveAs,
             "filteredPaths": (doc.filtered ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
+            "filteredRawPaths": (doc.filteredRaw ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
             "baseSize": workbench.settings.viewOptions.baseSize,
             "defaultBaseSize": workbench.settings.defaultBaseSize,
             "roundness": workbench.settings.viewOptions.roundness,

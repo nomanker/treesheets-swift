@@ -168,6 +168,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var userScripts: [String] = []
     var templates: [String] = []
     var recentFiles: [String] = []
+    /// Last directory used when opening/saving TreeSheets files (`upstream/src/document.h:2583-2587`).
+    var lastOpenDirectory: String = ""
     /// Custom user keybindings (`commandID -> normalizedCombo`, `R058`, `R100`).
     var shortcuts: [String: String] = [:]
 
@@ -271,6 +273,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         }
         if let v = strArrayVal("templates") { result.templates = v }
         if let v = strArrayVal("recentFiles") { result.recentFiles = v }
+        if let v = strVal("lastOpenDirectory", "lastOpenDir") { result.lastOpenDirectory = v }
 
         if let rawShortcuts = dict["shortcuts"] as? [String: Any] {
             var cleanShortcuts: [String: String] = [:]
@@ -1321,7 +1324,8 @@ final class WorkbenchState: ObservableObject {
                     at: url,
                     password: nil,
                     addToRecent: false,
-                    allowPasswordPrompt: !launchConfig.headless
+                    allowPasswordPrompt: !launchConfig.headless,
+                    updateLastOpenDirectory: false
                 )
                 if let savedView = session.perFileViews[url.path],
                    let opened = documents.first(where: { $0.fileURL?.standardizedFileURL.path == url.path }),
@@ -2123,19 +2127,44 @@ final class WorkbenchState: ObservableObject {
 
     // MARK: - Open, Save, Recovery & Encryption Operations
 
+    /// Records the parent directory of an opened or saved document (`upstream/src/document.h:2583-2587`, `system.h:556`).
+    func rememberLastOpenDirectory(for fileURL: URL) {
+        let dirPath = fileURL.standardizedFileURL.deletingLastPathComponent().path
+        guard !dirPath.isEmpty else { return }
+        if settings.lastOpenDirectory != dirPath {
+            settings.lastOpenDirectory = dirPath
+            savePreferences()
+        }
+    }
+
+    /// Resolves the initial `NSOpenPanel.directoryURL` for `A_OPEN`, returning `nil` if unset or missing (`upstream/src/document.h:2583-2584`).
+    func openPanelInitialDirectoryURL() -> URL? {
+        let raw = settings.lastOpenDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: raw, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        return URL(fileURLWithPath: raw, isDirectory: true)
+    }
+
     @discardableResult
     func openDocument(
         at rawURL: URL,
         password: String? = nil,
         asTemplate: Bool = false,
         addToRecent: Bool = true,
-        allowPasswordPrompt: Bool = true
+        allowPasswordPrompt: Bool = true,
+        updateLastOpenDirectory: Bool = true
     ) throws -> SheetDocument? {
         let fileURL = rawURL.standardizedFileURL
         let canonicalPath = Self.canonicalFileURL(fileURL).path
 
         if !asTemplate {
             if let existing = documents.first(where: { $0.fileURL.map { Self.canonicalFileURL($0).path } == canonicalPath }) {
+                if updateLastOpenDirectory {
+                    rememberLastOpenDirectory(for: fileURL)
+                }
                 activateDocument(existing)
                 return existing
             }
@@ -2158,6 +2187,9 @@ final class WorkbenchState: ObservableObject {
 
         let isTSFFMagic = rawData.count >= 4 && rawData.prefix(4).elementsEqual([0x54, 0x53, 0x46, 0x46])
         if !isTSFFMagic && ["xml", "opml", "csv", "tsv", "txt"].contains(ext) {
+            if !asTemplate && updateLastOpenDirectory {
+                rememberLastOpenDirectory(for: fileURL)
+            }
             return try importExchangeData(rawData, fileExtension: ext, sourceName: fileURL.lastPathComponent)
         }
 
@@ -2249,8 +2281,13 @@ final class WorkbenchState: ObservableObject {
         }
 
         addDocument(doc, insertFirst: false, activate: true)
-        if addToRecent && !asTemplate {
-            recordRecentFile(fileURL)
+        if !asTemplate {
+            if updateLastOpenDirectory {
+                rememberLastOpenDirectory(for: fileURL)
+            }
+            if addToRecent {
+                recordRecentFile(fileURL)
+            }
         }
         statusMessage = "\(localization.tr("Loaded")) \(fileURL.lastPathComponent)"
         bumpRevision(persistSession: true)
@@ -2346,8 +2383,11 @@ final class WorkbenchState: ObservableObject {
         encryptedDialogErrorMessage = ""
         activeDialog = nil
         addDocument(doc, insertFirst: false, activate: true)
-        if addToRecent && !asTemplate {
-            recordRecentFile(fileURL)
+        if !asTemplate {
+            rememberLastOpenDirectory(for: fileURL)
+            if addToRecent {
+                recordRecentFile(fileURL)
+            }
         }
         statusMessage = "\(localization.tr("Loaded")) \(fileURL.lastPathComponent)"
         bumpRevision(persistSession: true)
@@ -2497,6 +2537,7 @@ final class WorkbenchState: ObservableObject {
                 documentPasswords[linkedClusterID(for: doc.id)] = pw
             }
             syncLinkedViews(from: doc)
+            rememberLastOpenDirectory(for: destination)
             recordRecentFile(destination)
 
             var companionError: String? = nil
@@ -2540,6 +2581,9 @@ final class WorkbenchState: ObservableObject {
             let panel = NSSavePanel()
             panel.title = localization.tr("Save As…")
             panel.allowedContentTypes = [UTType(filenameExtension: "cts") ?? .data]
+            if let initialDir = doc.fileURL?.deletingLastPathComponent() ?? openPanelInitialDirectoryURL() {
+                panel.directoryURL = initialDir
+            }
             let fallbackName = doc.name.isEmpty ? "untitled.cts" : (doc.name.lowercased().hasSuffix(".cts") ? doc.name : "\(doc.name).cts")
             panel.nameFieldStringValue = fallbackName
             guard panel.runModal() == .OK, let chosen = panel.url else {
@@ -4047,6 +4091,9 @@ final class WorkbenchState: ObservableObject {
             panel.canChooseDirectories = false
             let exts = (id == "OPEN") ? ["cts", "xml", "opml", "csv", "tsv", "txt"] : ["cts"]
             panel.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0) }
+            if id == "OPEN", let initialDir = openPanelInitialDirectoryURL() {
+                panel.directoryURL = initialDir
+            }
             if panel.runModal() == .OK {
                 for url in panel.urls {
                     if id == "ADDTEMPLATE" {
@@ -4549,8 +4596,15 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "EDITNOTE":
-            guard let c = doc.one else { throw TreeSheetsError.invalidDimensions("Single cell required.") }
-            activeDialog = .editNote(initialNote: c.note)
+            // `upstream/src/document.h:3383-3416`: allow single cell OR thin selection (lazy expand on non-empty commit);
+            // reject multi-cell non-thin selections with `OneCell()`.
+            if let c = doc.one {
+                activeDialog = .editNote(initialNote: c.note)
+            } else if doc.doc.selection?.isThin == true {
+                activeDialog = .editNote(initialNote: "")
+            } else {
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+            }
             return
 
         // Row & Column Direct Insert / Delete
@@ -4795,7 +4849,25 @@ final class WorkbenchState: ObservableObject {
             statusMessage = settings.viewOptions.scaled
                 ? localization.tr("Now viewing TreeSheet to fit to the screen exactly, press F12 to return to normal.")
                 : localization.tr("1:1 scale restored.")
-        case "CASESENSITIVESEARCH": settings.viewOptions.caseSensitive.toggle()
+        case "CASESENSITIVESEARCH":
+            // `upstream/src/document.h:2823-2832`: toggle case sensitivity and re-evaluate active search
+            // without jumping selection (`SearchNext(false, false, false)`).
+            settings.viewOptions.caseSensitive.toggle()
+            if let doc = activeDocument {
+                let query = settings.viewOptions.search
+                if !query.isEmpty {
+                    let match = doc.findNext(
+                        term: query,
+                        caseSensitive: settings.viewOptions.caseSensitive,
+                        restrictToView: settings.restrictSearchToView,
+                        reverse: false,
+                        jump: false,
+                        viewOptions: settings.viewOptions,
+                        variables: variables(for: doc)
+                    )
+                    statusMessage = (match == nil) ? localization.tr("No matches for search.") : ""
+                }
+            }
         case "RESTRICTVIEW": settings.restrictSearchToView.toggle()
         case "MAKEBAKS": settings.backupOnSave.toggle()
         case "AUTOSAVE": settings.autoSaveRecovery.toggle()

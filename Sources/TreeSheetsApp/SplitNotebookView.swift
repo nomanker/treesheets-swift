@@ -604,21 +604,26 @@ private struct TabChipView: View {
             .help("\(localization.label("&Close")) \(baseTitle)")
         }
         .background(
-            GeometryReader { geo in
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(
-                        isSelectedInGroup
-                            ? WorkbenchPalette.surface
-                            : (chipHovered ? WorkbenchPalette.hover.opacity(0.6) : Color.clear)
-                    )
-                    .shadow(
-                        color: isSelectedInGroup ? Color.black.opacity(isFocusedPane ? 0.12 : 0.06) : .clear,
-                        radius: 1.5,
-                        x: 0,
-                        y: 1
-                    )
-                    .onAppear { chipWidth = max(24, geo.size.width) }
-                    .onChange(of: geo.size.width) { _, w in chipWidth = max(24, w) }
+            ZStack {
+                GeometryReader { geo in
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(
+                            isSelectedInGroup
+                                ? WorkbenchPalette.surface
+                                : (chipHovered ? WorkbenchPalette.hover.opacity(0.6) : Color.clear)
+                        )
+                        .shadow(
+                            color: isSelectedInGroup ? Color.black.opacity(isFocusedPane ? 0.12 : 0.06) : .clear,
+                            radius: 1.5,
+                            x: 0,
+                            y: 1
+                        )
+                        .onAppear { chipWidth = max(24, geo.size.width) }
+                        .onChange(of: geo.size.width) { _, w in chipWidth = max(24, w) }
+                }
+                TabMiddleClickHandler {
+                    workbench.closeTabFromTabBar(doc)
+                }
             }
         )
         .overlay(alignment: insertIndicator == .after ? .trailing : .leading) {
@@ -872,5 +877,119 @@ private struct CanvasEdgeDropDelegate: DropDelegate {
         if workbench.activeTabDropPreview != next {
             workbench.activeTabDropPreview = next
         }
+    }
+}
+
+// MARK: - Native macOS Middle-Click Tab Close (`EVT_AUINOTEBOOK_TAB_MIDDLE_DOWN`)
+
+/// Non-intrusive AppKit middle-click (`otherMouseDown` / `otherMouseUp`, button 2) observer for tab chips.
+/// Placed in `.background(...)` with `hitTest` returning `nil` so left-click, context menu, hover, and drag-and-drop
+/// pass through completely untouched.
+final class TabMiddleClickMonitorView: NSView {
+    var onMiddleClick: () -> Void
+    private var localMonitor: Any?
+    private var pressedMiddleInside: Bool = false
+    private var pressedMiddleOutside: Bool = false
+
+    init(onMiddleClick: @escaping () -> Void) {
+        self.onMiddleClick = onMiddleClick
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installMonitorIfNeeded()
+        } else {
+            removeMonitor()
+        }
+    }
+
+    func installMonitorIfNeeded() {
+        guard localMonitor == nil else { return }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .otherMouseUp]) { [weak self] event in
+            guard let self else { return event }
+            return self.handleOtherMouseEvent(event)
+        }
+    }
+
+    func removeMonitor() {
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
+        }
+        pressedMiddleInside = false
+        pressedMiddleOutside = false
+    }
+
+    @discardableResult
+    func handleOtherMouseEvent(_ event: NSEvent) -> NSEvent? {
+        let consumed = handleOtherMouse(
+            type: event.type,
+            buttonNumber: event.buttonNumber,
+            locationInWindow: event.locationInWindow,
+            eventWindow: event.window
+        )
+        return consumed ? nil : event
+    }
+
+    @discardableResult
+    func handleOtherMouse(
+        type: NSEvent.EventType,
+        buttonNumber: Int,
+        locationInWindow: NSPoint,
+        eventWindow: NSWindow?
+    ) -> Bool {
+        guard buttonNumber == 2,
+              let win = window,
+              eventWindow === win,
+              !isHiddenOrHasHiddenAncestor else {
+            return false
+        }
+        let localPoint = convert(locationInWindow, from: nil)
+        // On macOS 14+, `NSView.clipsToBounds` defaults to `false`, so `visibleRect` can extend beyond `bounds`;
+        // intersect with `bounds` so only hits inside this tab chip (and within its scroll-clipped visible region) match.
+        let inside = bounds.contains(localPoint) && visibleRect.contains(localPoint)
+        switch type {
+        case .otherMouseDown:
+            pressedMiddleInside = inside
+            pressedMiddleOutside = !inside
+            return inside
+        case .otherMouseUp:
+            let shouldClose = inside && (pressedMiddleInside || !pressedMiddleOutside)
+            pressedMiddleInside = false
+            pressedMiddleOutside = false
+            if shouldClose {
+                onMiddleClick()
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+}
+
+private struct TabMiddleClickHandler: NSViewRepresentable {
+    let onMiddleClick: () -> Void
+
+    func makeNSView(context: Context) -> TabMiddleClickMonitorView {
+        TabMiddleClickMonitorView(onMiddleClick: onMiddleClick)
+    }
+
+    func updateNSView(_ nsView: TabMiddleClickMonitorView, context: Context) {
+        nsView.onMiddleClick = onMiddleClick
+    }
+
+    static func dismantleNSView(_ nsView: TabMiddleClickMonitorView, coordinator: ()) {
+        nsView.removeMonitor()
     }
 }

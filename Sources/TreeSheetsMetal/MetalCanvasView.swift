@@ -2563,7 +2563,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         addItem("Underline", action: #selector(contextMenuCommand(_:)), key: "u", enabled: hasCells, state: triState(.underline), represented: "UNDERLINE")
         menu.addItem(.separator())
 
-        addItem("Edit Note…", action: #selector(contextMenuDelegateCommand(_:)), key: "e", enabled: isSingle, represented: "EDITNOTE")
+        let isThin = (document.doc.selection?.isThin == true)
+        addItem("Edit Note…", action: #selector(contextMenuDelegateCommand(_:)), key: "e", enabled: isSingle || isThin, represented: "EDITNOTE")
         addItem("Link…", action: #selector(contextMenuDelegateCommand(_:)), key: "k", enabled: isSingle, represented: "HYPERLINK")
         let tagsMenuItem = NSMenuItem(title: "Tags", action: nil, keyEquivalent: "")
         let tagsSubmenu = NSMenu(title: "Tags")

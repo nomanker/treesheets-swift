@@ -632,10 +632,11 @@ public enum TreeSheetsEditCommands {
             }
 
         case "SPLITCELL":
+            // `upstream/src/document.h:3985-4021`: only works in cell text edit mode.
             guard let c, let edit = d.editing, let cellPath = d.onePath else {
-                throw TreeSheetsError.invalidDimensions("Enter text edit mode first.")
+                throw TreeSheetsError.invalidDimensions("only works in cell text mode")
             }
-            let pos = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: edit.caret.start)
+            let pos = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: min(edit.caret.start, edit.caret.end))
             let totalScalars = c.text.unicodeScalars.count
             let colWidth = (s.x >= 0 && s.x < g.widths.count) ? g.widths[s.x] : options.width
             let border = g.border
@@ -701,6 +702,35 @@ public enum TreeSheetsEditCommands {
 
                 updated.grid = outerGrid
                 d.doc.root.modifyCell(at: cellPath) { $0 = updated }
+
+                if d.filtered != nil || d.filteredRaw != nil {
+                    func remapFilterSet(_ set: Set<CellPath>?) -> Set<CellPath>? {
+                        guard let set else { return nil }
+                        var next = Set<CellPath>()
+                        next.reserveCapacity(set.count + 2)
+                        let cellWasIncluded = set.contains(cellPath)
+                        for p in set {
+                            if p == cellPath {
+                                next.insert(cellPath)
+                            } else if oldGrid != nil && p.count > cellPath.count && p.starts(with: cellPath) {
+                                // Existing subgrid moved under `holder` at `cellPath + [1]`.
+                                next.insert(cellPath + [1] + Array(p.dropFirst(cellPath.count)))
+                            } else {
+                                next.insert(p)
+                            }
+                        }
+                        if cellWasIncluded {
+                            // `upstream/src/document.h:3992, 4003`: `first` & `second` inherit `cell->text` filter state.
+                            next.insert(dest + [0])
+                            next.insert(dest + [1])
+                        }
+                        return next
+                    }
+                    d.updateFilteredWithinChange(
+                        remapFilterSet(d.filtered),
+                        raw: remapFilterSet(d.filteredRaw)
+                    )
+                }
 
                 if let oldNodeId, (holderNodeId != nil || imageNodeId != nil) {
                     func remapCell(_ node: inout Cell) {

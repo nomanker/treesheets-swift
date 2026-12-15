@@ -1391,14 +1391,39 @@ public final class SheetDocument {
 
     // MARK: - Note, Hyperlink & Picture Operations (R066, R067, R092, R065, R049, R081, R084)
 
-    /// Updates the selected cell's note only when the text actually changed (`R066`).
+    /// Updates the selected cell's note (`R066`, `upstream/src/document.h:3383-3416`):
+    /// - Rejects missing or multi-cell non-thin selections with `OneCell()`.
+    /// - On an existing single cell, committing the same note text is a clean zero-undo no-op.
+    /// - On a thin selection (`s.isThin`), lazily expands the thin line ONLY when `nextNote` is non-empty;
+    ///   committing an empty note on a thin line creates no new row/column and no undo step.
     public func setNote(_ nextNote: String) throws {
-        guard let currentOne = one, let path = onePath else {
-            throw TreeSheetsError.invalidDimensions("Single cell required.")
+        guard let sel = doc.selection else {
+            throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
         }
-        guard nextNote != currentOne.note else { return }
-        change {
-            doc.root.modifyCell(at: path) { $0.note = nextNote }
+        if let currentOne = one, let path = onePath {
+            guard nextNote != currentOne.note else { return }
+            change {
+                doc.root.modifyCell(at: path) { $0.note = nextNote }
+            }
+            return
+        }
+        guard sel.isThin else {
+            throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+        }
+        guard !nextNote.isEmpty else { return }
+        try change {
+            var tracker = makeFilterPathTracker()
+            try TreeSheetsGrids.expand(in: &doc, tracker: &tracker)
+            applyFilterPathTracker(tracker)
+            if let path = onePath {
+                doc.root.modifyCell(at: path) { $0.note = nextNote }
+            } else if let expandedSel = doc.selection,
+                      let expandedGrid = doc.cell(at: expandedSel.grid)?.grid,
+                      expandedSel.x >= 0, expandedSel.x < expandedGrid.cols,
+                      expandedSel.y >= 0, expandedSel.y < expandedGrid.rows {
+                let fallbackPath = expandedSel.grid + [expandedSel.y * expandedGrid.cols + expandedSel.x]
+                doc.root.modifyCell(at: fallbackPath) { $0.note = nextNote }
+            }
         }
     }
 
@@ -2211,6 +2236,7 @@ public final class SheetDocument {
         restrictToView: Bool = false,
         reverse: Bool = false,
         filterMatchesOnly: Bool = false,
+        jump: Bool = true,
         viewOptions: ViewOptions = ViewOptions(),
         variables: [String: Cell] = [:]
     ) -> CellPath? {
@@ -2232,8 +2258,10 @@ public final class SheetDocument {
                 isMatch = TreeSheetsSearch.matches(text: displayed, term: term, caseSensitive: caseSensitive)
             }
             if isMatch {
-                reveal(candidate.path)
-                zoomTiny(through: true, options: viewOptions, evaluated: results)
+                if jump {
+                    reveal(candidate.path)
+                    zoomTiny(through: true, options: viewOptions, evaluated: results)
+                }
                 return candidate.path
             }
         }

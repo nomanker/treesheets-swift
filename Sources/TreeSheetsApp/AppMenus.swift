@@ -569,7 +569,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return doc.one != nil && !(doc.one?.text.isEmpty ?? true)
         case "LINKIMG", "LINKIMGREV", "GOTOIMAGE":
             return (doc.one?.image ?? -1) >= 0
-        case "HYPERLINK", "EDITNOTE", "HSWAP":
+        case "EDITNOTE":
+            return doc.one != nil || (doc.doc.selection?.isThin == true)
+        case "HYPERLINK", "HSWAP":
             return doc.one != nil
         case "IMGRESIZE":
             return (doc.one?.image ?? -1) >= 0
