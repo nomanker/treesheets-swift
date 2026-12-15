@@ -3,19 +3,19 @@
 Reference baseline: `/Users/nomanker/workspace/handdrawn-video-iterations/round-17/project/treesheet` (`TreeSheets TS` `fix/editor-reliability` + `design/macos-interface`).
 Supervisor cadence: **Every 30 minutes** (`*/30 * * * *`), merging verified branches, repackaging `release/TreeSheets.app`, and dispatching the next parity wave.
 
-## Wave 3 — Interactive Canvas Semantics & Native Workbench 1:1 UX Alignment (In Progress)
+## Wave 3 — Interactive Canvas Semantics & Native Workbench 1:1 UX Alignment (COMPLETED)
 
-### Track 3A (`wave3/canvas-zoom-visual` — `Sources/TreeSheetsCore/*`, `Sources/TreeSheetsMetal/*`, `Tests/TreeSheetsMetalTests/*`)
-- [ ] **9-Checkpoint `desktop-zoom.ts` Parity**:
+### Track 3A (`wave3/canvas-zoom-visual` — `Sources/TreeSheetsCore/*`, `Sources/TreeSheetsMetal/*`, `Tests/TreeSheetsMetalTests/*`) — COMPLETED (`645b06b`)
+- [x] **9-Checkpoint `desktop-zoom.ts` Parity**:
   - Auto-unfold folded ancestor grids when selection moves inside them (`ts.select()` / search jump / internal link jump).
   - `zoomTiny`: auto-zoom `doc.view` inward when selecting a deep cell (`>8` levels) whose rendered text shrinks into `tiny` micro-text mode (`R099` & `desktop-zoom.ts` checkpoint 9).
   - Exact cumulative wheel/pinch zoom thresholds (`100px` per level for `⌘+wheel`, `log(1.4)` for pinch) and `ZOOMSCR` (`zoomWheel`) inversion behavior (`desktop-zoom.ts` lines 141–180).
   - Exact pointer-anchored zoom coordinate preservation (cell point `(fx, fy)` under cursor remains at the same screen coordinates before and after hierarchy zoom).
-- [ ] **Inline Editing & Keyboard Parity (`desktop-navigation.ts` & `desktop-selection.ts`)**:
+- [x] **Inline Editing & Keyboard Parity (`desktop-navigation.ts` & `desktop-selection.ts`)**:
   - Single-character direct typing on a selected cell replaces/begins editing (`main.tsx` line 106), `F2` / `Enter` enters editing, `Ctrl/Cmd+Shift+Enter` (`ENTERGRIDN`), `Alt/Option+Shift+Enter` splits cell title preserving subgrid & image.
   - Scattered `⌘+click` multi-selection preservation across formatting commands (`keepsMultiSelection`), `Shift+click` on toolbar/inspector formatting applies recursively to descendants in a single Undo step.
   - Drag-selection continuous edge auto-scrolling & bottom-right black selection knob drag.
-- [ ] **Metal Visual Fidelity vs `Drawing.tsx` & `style.css`**:
+- [x] **Metal Visual Fidelity vs `Drawing.tsx` & `style.css`**:
   - Match exact classic TreeSheets & `TreeSheets TS` cell border strokes, bubble/line mind-map tree connectors, note top-right corner indicator, folded grid `+` badge, thin-selection line rendering, active selection `2px` border + corner fill handle, and 8-point white-filled dark-stroked photo resize handles.
 
 ### Track 3B (`wave3/workbench-ux-parity` — `Sources/TreeSheetsApp/*`, `Tests/TreeSheetsCoreTests/*`) — COMPLETED (`ab2636c`)
