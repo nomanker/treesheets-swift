@@ -998,7 +998,16 @@ final class AppLocalization: ObservableObject {
         "Font…": "正文字体…",
         "Typewriter Font…": "等宽字体…",
         "Colors…": "自定义调色板…",
-        "Check for Updates…": "检查更新…"
+        "Check for Updates…": "检查更新…",
+        "No subgrid created.": "未创建子网格。",
+        "No image found to convert": "未找到可转换的图像",
+        "Images in selected cells have been converted to JPEG format.": "所选单元格中的图像已转换为 JPEG 格式。",
+        "Images in selected cells have been converted to PNG format.": "所选单元格中的图像已转换为 PNG 格式。",
+        "Save cancelled.": "已取消保存。",
+        "Image(s) have been saved to disk.": "图像已保存到磁盘。",
+        "Bitmap copied to clipboard": "位图已复制到剪贴板",
+        "There are no images in the selection.": "选区中没有图像。",
+        "This operation works on a single selected cell only.": "此操作仅适用于单个选中的单元格。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1484,7 +1493,16 @@ final class AppLocalization: ObservableObject {
         "Font…": "內文字體…",
         "Typewriter Font…": "等寬字體…",
         "Colors…": "自訂調色盤…",
-        "Check for Updates…": "檢查更新…"
+        "Check for Updates…": "檢查更新…",
+        "No subgrid created.": "未建立子網格。",
+        "No image found to convert": "找不到可轉換的影像",
+        "Images in selected cells have been converted to JPEG format.": "所選儲存格中的影像已轉換為 JPEG 格式。",
+        "Images in selected cells have been converted to PNG format.": "所選儲存格中的影像已轉換為 PNG 格式。",
+        "Save cancelled.": "已取消儲存。",
+        "Image(s) have been saved to disk.": "影像已儲存到磁碟。",
+        "Bitmap copied to clipboard": "點陣圖已複製到剪貼簿",
+        "There are no images in the selection.": "選取範圍中沒有影像。",
+        "This operation works on a single selected cell only.": "此操作僅適用於單一選取的儲存格。"
     ]
 }
 

@@ -4,7 +4,11 @@ public struct EditCommandOptions {
     public var zoomTiny: (() -> Void)?
     public var zoomTinyThrough: (() -> Void)?
     public var visualLines: (() -> [WrappedLine]?)?
+    public var isFullScreen: (() -> Bool)?
+    public var exitFullScreen: (() -> Void)?
     public var shrink: Bool
+    public var baseSize: Int
+    public var minTextSize: Int?
     public var recursive: Bool
     public var thin: Bool
     public var width: Int
@@ -15,7 +19,11 @@ public struct EditCommandOptions {
         zoomTiny: (() -> Void)? = nil,
         zoomTinyThrough: (() -> Void)? = nil,
         visualLines: (() -> [WrappedLine]?)? = nil,
+        isFullScreen: (() -> Bool)? = nil,
+        exitFullScreen: (() -> Void)? = nil,
         shrink: Bool = true,
+        baseSize: Int = TreeSheetsConstants.defaultTextSize,
+        minTextSize: Int? = nil,
         recursive: Bool = false,
         thin: Bool = false,
         width: Int = 80,
@@ -25,7 +33,11 @@ public struct EditCommandOptions {
         self.zoomTiny = zoomTiny
         self.zoomTinyThrough = zoomTinyThrough
         self.visualLines = visualLines
+        self.isFullScreen = isFullScreen
+        self.exitFullScreen = exitFullScreen
         self.shrink = shrink
+        self.baseSize = baseSize
+        self.minTextSize = minTextSize
         self.recursive = recursive
         self.thin = thin
         self.width = width
@@ -220,8 +232,11 @@ public enum TreeSheetsEditCommands {
             return true
         }
 
-        // Cell semantic type commands (`R005`, `R039`)
+        // Cell semantic type commands (`R005`, `R039`, `upstream/src/document.h:3278-3295`)
         if let typeIdx = cellTypeCommands.firstIndex(of: id) {
+            // Commit any active inline text edit first so `evaluatedFormulas` and `inferCellType`
+            // observe the final text and formula type (`cell.h:482-489`).
+            d.finish()
             let results: [CellPath: String]? = (id == "MARKFORMULA")
                 ? nil
                 : d.evaluatedFormulas(variables: options.variables)
@@ -234,8 +249,8 @@ public enum TreeSheetsEditCommands {
                         inserted: frozen
                     )
                 }
-                if id == "MARKCODE" && !TreeSheetsProgram.isOperation(k.text) {
-                    k.type = 0
+                if id == "MARKCODE" {
+                    k.type = TreeSheetsProgram.inferCellType(k.text)
                 } else {
                     k.type = UInt8(typeIdx)
                 }
@@ -435,12 +450,16 @@ public enum TreeSheetsEditCommands {
             guard !s.isThin else {
                 throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
             }
+            // `upstream/src/document.h:3585`:
+            // `c->text.relsize = g_deftextsize - g_mintextsize() - (sys->shrinktext ? c->Depth() : 0);`
             let shrink = options.shrink
+            let resolvedMinTextSize = options.minTextSize ?? (options.baseSize - TreeSheetsConstants.minTextSizeDelta)
+            let minTextDelta = options.baseSize - resolvedMinTextSize
             d.change {
                 func applyMinisize(_ cell: inout Cell, depthFromOwner: Int) {
                     if depthFromOwner > 0 {
                         let shrinkBias = shrink ? (s.grid.count + 1 + depthFromOwner) : 0
-                        cell.size = Int32(8 - shrinkBias)
+                        cell.size = Int32(minTextDelta - shrinkBias)
                     }
                     if cell.grid != nil {
                         for idx in cell.grid!.cells.indices {
@@ -461,17 +480,26 @@ public enum TreeSheetsEditCommands {
 
         case "ENTERGRID":
             let hadGrid = (c?.grid != nil)
-            try d.enterGrid()
+            try d.enterGrid(width: options.width)
             if hadGrid {
                 if let cb = options.zoomTiny {
                     cb()
                 } else {
-                    d.zoomTiny(options: ViewOptions(shrink: options.shrink))
+                    d.zoomTiny(options: ViewOptions(baseSize: Double(options.baseSize), shrink: options.shrink))
                 }
             }
 
         case "CANCELEDIT":
-            d.parent()
+            if d.editing != nil {
+                d.finish(cancel: true)
+            } else if !s.grid.isEmpty {
+                d.parent()
+            } else if s.w == g.cols && s.h == g.rows && (options.isFullScreen?() ?? false) {
+                // `upstream/src/document.h:3301-3304`: Nothing left to escape from -> exit fullscreen.
+                options.exitFullScreen?()
+            } else {
+                d.parent()
+            }
 
         case "ENTERCELL", "ENTERCELL_JUMPTOSTART", "ENTERCELL_JUMPTOEND", "PROGRESSCELL":
             if d.editing != nil {

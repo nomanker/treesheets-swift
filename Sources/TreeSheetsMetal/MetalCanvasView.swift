@@ -994,7 +994,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             }
         case 114: // Insert / Help key: Enter/Create Subgrid
             if !isEditing {
-                executeEditCommand("ENTERGRID", recursive: false)
+                dispatchOrExecuteEditCommand("ENTERGRID", recursive: false)
                 return true
             }
         case 116: // PageUp (`Fn+Up` on MacBook keyboards)
@@ -1087,7 +1087,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
                 return true
             }
             if !hasPrimaryMod && !hasOpt && hasShift {
-                executeEditCommand("ENTERGRID", recursive: false)
+                dispatchOrExecuteEditCommand("ENTERGRID", recursive: false)
                 return true
             }
             if hasPrimaryMod && !hasOpt && !hasShift {
@@ -1219,7 +1219,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         if hasCmd && hasCtrl,
            let gKey = Self.canonicalShortcutKey(for: event),
            gKey == "g" {
-            executeEditCommand("ENTERGRID", recursive: hasShift)
+            dispatchOrExecuteEditCommand("ENTERGRID", recursive: hasShift)
             return true
         }
 
@@ -1459,7 +1459,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
 
         case "m":
             if hasShift && !hasOpt {
-                executeEditCommand("MINISIZE")
+                dispatchOrExecuteEditCommand("MINISIZE")
                 return true
             }
             return false
@@ -1487,7 +1487,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
 
         case "g":
             guard !hasOpt && !hasShift else { return false }
-            executeEditCommand("ENTERGRID")
+            dispatchOrExecuteEditCommand("ENTERGRID")
             return true
 
         case "p":
@@ -1997,7 +1997,22 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             notifyDocumentMutatedAndRender()
             return
         }
-        document.parent()
+        if let delegate, delegate.handlesCanvasCommands {
+            delegate.canvas(document, didRequestCommand: "CANCELEDIT", recursive: false)
+            controller.revealSelection(animated: true)
+            notifyDocumentMutatedAndRender()
+            return
+        }
+        var opts = controller.makeEditCommandOptions(recursive: false)
+        opts.isFullScreen = { [weak self] in
+            self?.window?.styleMask.contains(.fullScreen) == true
+        }
+        opts.exitFullScreen = { [weak self] in
+            if let win = self?.window, win.styleMask.contains(.fullScreen) {
+                win.toggleFullScreen(nil)
+            }
+        }
+        _ = try? TreeSheetsEditCommands.execute("CANCELEDIT", on: document, options: &opts)
         controller.revealSelection(animated: true)
         notifyDocumentMutatedAndRender()
     }

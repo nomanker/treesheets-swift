@@ -21,6 +21,8 @@ struct LaunchConfiguration: Sendable {
     var startAgentServer: Bool = false
     var agentEndpointFile: URL? = nil
     var initialFiles: [URL] = []
+    /// Test-only hook simulating macOS `application(_:open:)` URLs delivered before `applicationDidFinishLaunching` finishes.
+    var preLaunchOpenURLs: [URL] = []
 
     /// Computes the portable data directory relative to the executable or `.app` bundle (`upstream/src/tsapp.h:52, 99, 108`, `system.h:116-118`).
     static func defaultPortableDirectory(executableURL: URL?) -> URL {
@@ -102,6 +104,17 @@ struct LaunchConfiguration: Sendable {
                 let raw = arguments[i]
                 if !raw.isEmpty {
                     config.agentEndpointFile = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+                }
+            } else if arg.hasPrefix("--prelaunch-open-url=") {
+                let raw = String(arg.dropFirst("--prelaunch-open-url=".count))
+                if !raw.isEmpty {
+                    config.preLaunchOpenURLs.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL)
+                }
+            } else if arg == "--prelaunch-open-url", i + 1 < arguments.count {
+                i += 1
+                let raw = arguments[i]
+                if !raw.isEmpty {
+                    config.preLaunchOpenURLs.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL)
                 }
             } else if arg.hasPrefix("-NSDocumentRevisionsDebugMode") || arg == "-ApplePersistenceIgnoreState" {
                 i += 1
@@ -830,6 +843,12 @@ final class WorkbenchState: ObservableObject {
     @Published var draggingTabID: String? = nil
     @Published var activeTabDropPreview: TabDropPreview? = nil
     @Published var isWindowMinimized: Bool = false
+    /// Headless/testable fullscreen state override for `FULLSCREEN` & `CANCELEDIT` (`upstream/src/document.h:3301-3304`).
+    var simulatedFullScreen: Bool? = nil
+    private(set) var fullScreenToggleCount: Int = 0
+    private(set) var pendingExternalOpenURLs: [URL] = []
+    private(set) var dockReopenCount: Int = 0
+    private(set) var canvasFocusRequestCount: Int = 0
 
     lazy var lobsterEngine = LobsterScriptEngine(workbench: self)
     lazy var agentServer = AgentSocketServer(workbench: self)
@@ -861,7 +880,7 @@ final class WorkbenchState: ObservableObject {
     private var sharedMetalRenderer: TreeSheetsMetalRenderer? = nil
     private var lastNormalWindowFrame: PersistedWindowFrame? = nil
     var restoreZoomedOnDeminiaturize: Bool = false
-    private var isReady: Bool = false
+    private(set) var isReady: Bool = false
     var isTerminating: Bool = false
     weak var mainWindow: NSWindow? = nil
 
@@ -1297,7 +1316,7 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    func bootstrapOnLaunch() {
+    func bootstrapOnLaunch(externalOpenURLs: [URL] = []) {
         guard !isReady else { return }
 
         var restoredSession: PersistedSession? = nil
@@ -1340,7 +1359,21 @@ final class WorkbenchState: ObservableObject {
             do {
                 _ = try openDocument(at: cliURL, password: nil, addToRecent: !launchConfig.isolated)
             } catch {
-                statusMessage = error.localizedDescription
+                statusMessage = localization.tr(error.localizedDescription)
+            }
+        }
+
+        // 2b. Open pre-launch macOS Finder / Dock URLs (`MacOpenFiles`, `upstream/src/tsapp.h:143-152`)
+        let bufferedExternalURLs = externalOpenURLs + pendingExternalOpenURLs
+        pendingExternalOpenURLs.removeAll()
+        var lastOpenedExternalDoc: SheetDocument? = nil
+        for extURL in bufferedExternalURLs where extURL.isFileURL {
+            do {
+                if let opened = try openDocument(at: extURL, password: nil, addToRecent: !launchConfig.isolated) {
+                    lastOpenedExternalDoc = opened
+                }
+            } catch {
+                statusMessage = localization.tr(error.localizedDescription)
             }
         }
 
@@ -1363,8 +1396,11 @@ final class WorkbenchState: ObservableObject {
         }
 
         // 4. Determine active tab
-        if let lastCLI = launchConfig.initialFiles.last?.standardizedFileURL.path,
-           let cliDoc = documents.first(where: { $0.fileURL?.standardizedFileURL.path == lastCLI }) {
+        if let lastOpenedExternalDoc,
+           documents.contains(where: { $0.id == lastOpenedExternalDoc.id }) {
+            activateDocument(lastOpenedExternalDoc, focusCanvas: false)
+        } else if let lastCLI = launchConfig.initialFiles.last?.standardizedFileURL.path,
+                  let cliDoc = documents.first(where: { $0.fileURL?.standardizedFileURL.path == lastCLI }) {
             activateDocument(cliDoc, focusCanvas: false)
         } else if let wantedActive = restoredSession?.activeFile,
                   let restoredDoc = documents.first(where: { $0.fileURL?.standardizedFileURL.path == wantedActive }) {
@@ -1527,6 +1563,101 @@ final class WorkbenchState: ObservableObject {
             win.miniaturize(nil)
         }
         bumpRevision()
+    }
+
+    var isFullScreen: Bool {
+        if let simulatedFullScreen {
+            return simulatedFullScreen
+        }
+        return mainWindow?.styleMask.contains(.fullScreen) == true
+    }
+
+    func toggleFullScreen() {
+        fullScreenToggleCount += 1
+        if let current = simulatedFullScreen {
+            simulatedFullScreen = !current
+            bumpRevision()
+            return
+        }
+        if launchConfig.headless && mainWindow == nil {
+            simulatedFullScreen = true
+            bumpRevision()
+            return
+        }
+        mainWindow?.toggleFullScreen(nil)
+    }
+
+    func exitFullScreenIfNeeded() {
+        guard isFullScreen else { return }
+        fullScreenToggleCount += 1
+        if simulatedFullScreen != nil {
+            simulatedFullScreen = false
+            bumpRevision()
+            return
+        }
+        if let win = mainWindow, win.styleMask.contains(.fullScreen) {
+            win.toggleFullScreen(nil)
+        }
+    }
+
+    private func requestActiveCanvasFocus() {
+        canvasFocusRequestCount += 1
+        if !launchConfig.headless {
+            focusActiveCanvas()
+        }
+    }
+
+    /// Handles macOS Finder / Dock file opens (`application(_:open:)`, `upstream/src/tsapp.h:143-152`):
+    /// buffers URLs received before `bootstrapOnLaunch` completes, and post-launch opens/imports each URL
+    /// while deduplicating already-open tabs, restoring minimized/tray windows, and focusing the active canvas.
+    @discardableResult
+    func handleExternalOpenURLs(_ urls: [URL]) -> [SheetDocument] {
+        let fileURLs = urls.filter(\.isFileURL)
+        guard !fileURLs.isEmpty else { return [] }
+        guard isReady else {
+            pendingExternalOpenURLs.append(contentsOf: fileURLs)
+            return []
+        }
+        var opened: [SheetDocument] = []
+        for url in fileURLs {
+            do {
+                if let doc = try openDocument(at: url, addToRecent: !launchConfig.isolated) {
+                    opened.append(doc)
+                }
+            } catch {
+                statusMessage = localization.tr(error.localizedDescription)
+            }
+        }
+        if isWindowMinimized || trayIconController.isVisible || mainWindow?.isMiniaturized == true || mainWindow?.isVisible == false {
+            restoreWindowFromMinimized()
+        } else if !launchConfig.headless {
+            mainWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        requestActiveCanvasFocus()
+        saveSession()
+        bumpRevision()
+        return opened
+    }
+
+    /// Handles macOS Dock icon clicks (`applicationShouldHandleReopen(_:hasVisibleWindows:)`):
+    /// restores & activates `mainWindow` when minimized or hidden to tray (`TOTRAY`) and focuses the active canvas.
+    @discardableResult
+    func handleDockReopen(hasVisibleWindows: Bool) -> Bool {
+        dockReopenCount += 1
+        let needsRestore = !hasVisibleWindows
+            || isWindowMinimized
+            || trayIconController.isVisible
+            || mainWindow?.isMiniaturized == true
+            || mainWindow?.isVisible == false
+        if needsRestore {
+            restoreWindowFromMinimized()
+        } else if !launchConfig.headless {
+            mainWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        requestActiveCanvasFocus()
+        return true
     }
 
     func restoreWindowFromMinimized() {
@@ -3852,6 +3983,16 @@ final class WorkbenchState: ObservableObject {
         bumpRevision()
     }
 
+    /// Cancels the grid-size modal sheet (`upstream/src/document.h:3325`):
+    /// emits localized `"No subgrid created."` for `ENTERGRIDN` without expanding any thin selection or dirtying the sheet.
+    func cancelGridSizePrompt(isSubgrid: Bool) {
+        activeDialog = nil
+        if isSubgrid {
+            statusMessage = localization.tr("No subgrid created.")
+        }
+        bumpRevision()
+    }
+
     func applyTagToSelection(_ tagText: String, in doc: SheetDocument) throws {
         doc.finish()
         let targets = doc.multiSelectedCellPaths(recursive: false)
@@ -4249,7 +4390,7 @@ final class WorkbenchState: ObservableObject {
             alert.runModal()
             return
         case "FULLSCREEN":
-            mainWindow?.toggleFullScreen(nil)
+            toggleFullScreen()
             return
         default:
             break
@@ -4624,10 +4765,12 @@ final class WorkbenchState: ObservableObject {
         // Subgrid with size dialog (`upstream/src/document.h:3311-3336`)
         case "ENTERGRIDN":
             guard let sel = doc.doc.selection else {
-                throw TreeSheetsError.invalidDimensions("Single cell required.")
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
             }
-            if sel.w * sel.h > 1 {
-                throw TreeSheetsError.invalidDimensions("Single cell required.")
+            let isSingleThin = (sel.w == 1 && sel.h == 0) || (sel.w == 0 && sel.h == 1)
+            let isSingleCell = (sel.w == 1 && sel.h == 1)
+            guard isSingleCell || isSingleThin else {
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
             }
             if doc.one?.grid != nil {
                 try doc.enterGrid(width: settings.defaultColumnWidth)
@@ -4722,18 +4865,20 @@ final class WorkbenchState: ObservableObject {
                 pngData = try TreeSheetsImageResampler.encode(rgba, format: .png)
             }
             try pasteboard.writePNG(pngData)
-            statusMessage = "Bitmap copied to clipboard."
+            statusMessage = localization.tr("Bitmap copied to clipboard")
             return
         case "IMAGESVA":
-            guard !launchConfig.headless else { return }
             let pics = doc.deduplicatedSelectedPictures()
             guard let first = pics.first else {
                 throw TreeSheetsError.invalidDimensions("There are no images in the selection.")
             }
+            guard !launchConfig.headless else { return }
             let panel = NSSavePanel()
             panel.nameFieldStringValue = "image.\(first.format.fileExtension)"
             if panel.runModal() == .OK, let url = panel.url {
                 _ = try saveSelectedPicturesToDisk(in: doc, destinationURL: url)
+            } else {
+                _ = try saveSelectedPicturesToDisk(in: doc, destinationURL: nil)
             }
             return
 
@@ -4811,7 +4956,14 @@ final class WorkbenchState: ObservableObject {
                 }
                 return box.lines.map { WrappedLine(text: $0.text, start: $0.start) }
             },
+            isFullScreen: { [weak self] in
+                self?.isFullScreen ?? false
+            },
+            exitFullScreen: { [weak self] in
+                self?.exitFullScreenIfNeeded()
+            },
             shrink: settings.viewOptions.shrink,
+            baseSize: Int(settings.viewOptions.baseSize.rounded()),
             recursive: recursive,
             thin: settings.viewOptions.thin,
             width: settings.defaultColumnWidth,
@@ -5075,12 +5227,18 @@ final class WorkbenchState: ObservableObject {
         bumpRevision()
     }
 
-    /// Exports deduplicated original images from the current selection (`IMAGESVA`, `R081`), returning written file URLs.
+    /// Exports deduplicated original images from the current selection (`IMAGESVA`, `upstream/src/document.h:3674-3702`).
+    /// Passing `destinationURL == nil` handles save-panel cancellation cleanly with `"Save cancelled."`.
     @discardableResult
-    func saveSelectedPicturesToDisk(in doc: SheetDocument, destinationURL: URL) throws -> [URL] {
+    func saveSelectedPicturesToDisk(in doc: SheetDocument, destinationURL: URL?) throws -> [URL] {
         let pics = doc.deduplicatedSelectedPictures()
         guard !pics.isEmpty else {
             throw TreeSheetsError.invalidDimensions("There are no images in the selection.")
+        }
+        guard let destinationURL else {
+            statusMessage = localization.tr("Save cancelled.")
+            bumpRevision()
+            return []
         }
         let dir = destinationURL.deletingLastPathComponent()
         let stem = destinationURL.deletingPathExtension().lastPathComponent
@@ -5091,7 +5249,7 @@ final class WorkbenchState: ObservableObject {
             try Self.writeDataAtomically(pic.bytes, to: outURL)
             written.append(outURL)
         }
-        statusMessage = "Image(s) saved to disk."
+        statusMessage = localization.tr("Image(s) have been saved to disk.")
         bumpRevision()
         return written
     }
@@ -5129,6 +5287,7 @@ final class WorkbenchState: ObservableObject {
 
     private func convertSelectedImages(in doc: SheetDocument, to format: PictureFormat) throws {
         let targets = doc.multiSelectedCellPaths(recursive: true)
+        var convertedByIndex: [Int: TreeSheetsCore.Picture] = [:]
         var updates: [(path: CellPath, picture: TreeSheetsCore.Picture)] = []
         for entry in targets {
             guard let cell = doc.doc.cell(at: entry.path),
@@ -5138,11 +5297,19 @@ final class WorkbenchState: ObservableObject {
             }
             let original = doc.doc.images[cell.image]
             guard original.format != format else { continue }
-            let converted = try TreeSheetsImageResampler.convertPicture(original, to: format)
+            let converted: TreeSheetsCore.Picture
+            if let cached = convertedByIndex[cell.image] {
+                converted = cached
+            } else {
+                let encoded = try TreeSheetsImageResampler.convertPicture(original, to: format)
+                convertedByIndex[cell.image] = encoded
+                converted = encoded
+            }
             updates.append((entry.path, converted))
         }
         guard !updates.isEmpty else {
-            statusMessage = "No image found to convert."
+            // `upstream/src/document.h:3723`: zero undo snapshot and zero dirty bit when nothing converted.
+            statusMessage = localization.tr("No image found to convert")
             return
         }
         doc.change {
@@ -5151,9 +5318,10 @@ final class WorkbenchState: ObservableObject {
                 doc.doc.root.modifyCell(at: item.path) { $0.image = idx }
             }
         }
+        // `upstream/src/document.h:3726-3728`
         statusMessage = (format == .jpeg)
-            ? "Images in selected cells converted to JPEG."
-            : "Images in selected cells converted to PNG."
+            ? localization.tr("Images in selected cells have been converted to JPEG format.")
+            : localization.tr("Images in selected cells have been converted to PNG format.")
     }
 
     /// Mirrors `Document::OpenFile` (`upstream/src/document.h:1274-1278`):

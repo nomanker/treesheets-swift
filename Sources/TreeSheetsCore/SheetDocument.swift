@@ -1147,12 +1147,15 @@ public final class SheetDocument {
             throw TreeSheetsError.missingSelection
         }
         if initialSel.w == 0 || initialSel.h == 0 {
+            guard (initialSel.w == 1 && initialSel.h == 0) || (initialSel.w == 0 && initialSel.h == 1) else {
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+            }
             try change {
                 var tracker = makeFilterPathTracker()
-                _ = try TreeSheetsGrids.expand(in: &doc, tracker: &tracker)
+                _ = try TreeSheetsGrids.expand(in: &doc, defaultWidth: width, tracker: &tracker)
                 applyFilterPathTracker(tracker)
                 guard let targetPath = onePath, let currentOne = one, let s = doc.selection, let parentGrid = grid else {
-                    throw TreeSheetsError.invalidDimensions("Single cell required.")
+                    throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
                 }
                 if currentOne.grid == nil {
                     let colWidth = (s.x >= 0 && s.x < parentGrid.widths.count) ? parentGrid.widths[s.x] : width
@@ -1164,7 +1167,7 @@ public final class SheetDocument {
             }
         } else {
             guard let targetPath = onePath, let currentOne = one, let s = doc.selection, let parentGrid = grid else {
-                throw TreeSheetsError.invalidDimensions("Single cell required.")
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
             }
             if currentOne.grid == nil {
                 let colWidth = (s.x >= 0 && s.x < parentGrid.widths.count) ? parentGrid.widths[s.x] : width
@@ -1191,10 +1194,10 @@ public final class SheetDocument {
         guard let s = doc.selection, let g = grid else { return }
         if !s.grid.isEmpty {
             choose(doc.selectionFor(path: s.grid))
-            showSelection()
         } else {
             choose(GridSelection(grid: [], x: 0, y: 0, w: g.cols, h: g.rows))
         }
+        showSelection()
     }
 
     @discardableResult

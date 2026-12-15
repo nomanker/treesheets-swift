@@ -43,6 +43,12 @@ public enum TreeSheetsProgram {
         binaryOperations[name] != nil || unaryOperations.contains(name) || name == "if"
     }
 
+    /// Mirrors `Evaluator::InferCellType` (`upstream/src/evaluator.h:82`):
+    /// returns `CT_CODE` (`1`) when `text` matches a known evaluator operation, otherwise `CT_DATA` (`0`).
+    public static func inferCellType(_ text: String) -> UInt8 {
+        isOperation(text) ? 1 : 0
+    }
+
     /// JavaScript `parseFloat` equivalent (`R046`: returns `NaN` for non-numeric text instead of `0`).
     public static func jsParseFloat(_ text: String) -> Double {
         let scalars = Array(text.unicodeScalars)

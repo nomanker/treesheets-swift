@@ -2675,6 +2675,7 @@ public final class CanvasInteractionController {
             },
             visualLines: visualLinesClosure,
             shrink: configuration.viewOptions.shrink,
+            baseSize: Int(configuration.viewOptions.baseSize.rounded()),
             recursive: recursive,
             thin: configuration.viewOptions.thin,
             width: configuration.defaultColumnWidth

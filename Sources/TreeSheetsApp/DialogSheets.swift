@@ -161,6 +161,11 @@ struct WorkbenchDialogSheetView: View {
             workbench.focusActiveCanvas()
             return
         }
+        if wasCancelled, case .gridSizePrompt(let isSubgrid) = dialog {
+            workbench.cancelGridSizePrompt(isSubgrid: isSubgrid)
+            workbench.focusActiveCanvas()
+            return
+        }
         workbench.encryptedDialogErrorMessage = ""
         workbench.activeDialog = nil
         workbench.focusActiveCanvas()

@@ -712,7 +712,7 @@ final class LobsterScriptEngine {
                 doc.doc.root.modifyCell(at: currentPath) { c in
                     let clamped = UInt8(clamping: max(0, min(6, x)))
                     // `upstream/src/treesheets_impl.h:607`: infer against evaluated display text.
-                    c.type = (clamped == 1 && !TreeSheetsProgram.isOperation(prevDisplay)) ? 0 : clamped
+                    c.type = (clamped == 1) ? TreeSheetsProgram.inferCellType(prevDisplay) : clamped
                     if c.type == 6 && !c.text.hasPrefix("=") {
                         c.text = "=" + c.text
                     } else if c.type != 6 {
@@ -1979,6 +1979,32 @@ final class AgentSocketServer {
             }
             try workbench.submitGridSizePrompt(isSubgrid: isSubgrid)
 
+        case "cancelGridSizeDialog":
+            let isSubgrid: Bool
+            if case .gridSizePrompt(let sub) = workbench.activeDialog {
+                isSubgrid = sub
+            } else {
+                isSubgrid = (args["isSubgrid"] as? Bool) ?? true
+            }
+            workbench.cancelGridSizePrompt(isSubgrid: isSubgrid)
+
+        case "setFullScreen":
+            let enabled = (args["enabled"] as? Bool) ?? true
+            workbench.simulatedFullScreen = enabled
+            workbench.bumpRevision()
+
+        case "macOpenFiles":
+            let rawPaths = (args["paths"] as? [String]) ?? []
+            let urls = rawPaths.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) }
+            _ = workbench.handleExternalOpenURLs(urls)
+
+        case "dockReopen":
+            let hasVisible = (args["hasVisibleWindows"] as? Bool) ?? false
+            _ = workbench.handleDockReopen(hasVisibleWindows: hasVisible)
+
+        case "minimizeWindow":
+            workbench.minimizeWindow()
+
         case "setPassword":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
@@ -2627,10 +2653,17 @@ final class AgentSocketServer {
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
-            guard let outPath = args["path"] as? String, !outPath.isEmpty else {
-                throw TreeSheetsError.invalidDimensions("Missing destination image path.")
+            let cancelled = (args["cancel"] as? Bool) ?? false
+            let destinationURL: URL?
+            if cancelled {
+                destinationURL = nil
+            } else {
+                guard let outPath = args["path"] as? String, !outPath.isEmpty else {
+                    throw TreeSheetsError.invalidDimensions("Missing destination image path.")
+                }
+                destinationURL = URL(fileURLWithPath: outPath)
             }
-            let written = try workbench.saveSelectedPicturesToDisk(in: doc, destinationURL: URL(fileURLWithPath: outPath))
+            let written = try workbench.saveSelectedPicturesToDisk(in: doc, destinationURL: destinationURL)
             var state = buildStateInspection(inspectedPath: inspectedPath)
             state["savedImageFiles"] = written.map(\.lastPathComponent)
             state["savedImagePaths"] = written.map(\.path)
@@ -3193,8 +3226,13 @@ final class AgentSocketServer {
             "caseSensitiveSearch": workbench.settings.viewOptions.caseSensitive,
             "replaceText": workbench.replaceText,
             "scaled": workbench.settings.viewOptions.scaled,
+            "isFullScreen": workbench.isFullScreen,
+            "fullScreenToggleCount": workbench.fullScreenToggleCount,
             "windowMinimized": workbench.isWindowMinimized,
             "trayVisible": workbench.trayIconController.isVisible,
+            "dockReopenCount": workbench.dockReopenCount,
+            "canvasFocusRequestCount": workbench.canvasFocusRequestCount,
+            "tabFiles": workbench.documents.map { $0.fileURL?.standardizedFileURL.path ?? $0.name },
             "recentFiles": workbench.settings.recentFiles,
             "lastOpenDirectory": workbench.settings.lastOpenDirectory,
             "openPanelInitialDirectory": workbench.openPanelInitialDirectoryURL()?.path ?? NSNull(),

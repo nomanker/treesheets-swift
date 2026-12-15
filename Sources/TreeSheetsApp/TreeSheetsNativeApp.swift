@@ -10,6 +10,8 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
     private var menuController: AppMenuController?
     private var window: NSWindow?
     private var localKeyMonitor: Any? = nil
+    /// Buffers macOS `application(_:open:)` URLs delivered before `workbench` finishes launching (`MacOpenFiles`, `upstream/src/tsapp.h:143-152`).
+    private(set) var pendingOpenURLs: [URL] = []
 
     static func main() {
         let app = NSApplication.shared
@@ -32,6 +34,10 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         }
 
         let config = LaunchConfiguration.parse()
+        if !config.preLaunchOpenURLs.isEmpty {
+            // Exercise pre-launch buffering path deterministically in automated headless tests.
+            handleOpenURLs(config.preLaunchOpenURLs)
+        }
         if config.dumpBuiltins {
             // `upstream/src/tsapp.h:56-59, 116-118`: dump Lobster builtin reference HTML and exit 0 cleanly without launching GUI.
             NSApp.setActivationPolicy(.accessory)
@@ -59,7 +65,12 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         if config.headless {
             // Headless background mode for automated E2E tests: zero Dock bounce, zero window flash, zero focus steal!
             NSApp.setActivationPolicy(.accessory)
-            wb.bootstrapOnLaunch()
+            let preLaunchURLs = drainPendingOpenURLs()
+            wb.bootstrapOnLaunch(externalOpenURLs: preLaunchURLs)
+            let lateURLs = drainPendingOpenURLs()
+            if !lateURLs.isEmpty {
+                wb.handleExternalOpenURLs(lateURLs)
+            }
             return
         }
 
@@ -88,7 +99,12 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         menus.installMainMenu()
         self.menuController = menus
 
-        wb.bootstrapOnLaunch()
+        let preLaunchURLs = drainPendingOpenURLs()
+        wb.bootstrapOnLaunch(externalOpenURLs: preLaunchURLs)
+        let lateURLs = drainPendingOpenURLs()
+        if !lateURLs.isEmpty {
+            wb.handleExternalOpenURLs(lateURLs)
+        }
         wb.updateWindowTitle()
         installCustomShortcutMonitor()
 
@@ -231,30 +247,32 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         return event
     }
 
-    // MARK: - Finder File Opening (`application(_:open:)`)
+    // MARK: - Finder File Opening & Dock Reopen (`application(_:open:)`, `upstream/src/tsapp.h:143-152`)
+
+    func handleOpenURLs(_ urls: [URL]) {
+        let fileURLs = urls.filter(\.isFileURL)
+        guard !fileURLs.isEmpty else { return }
+        guard let wb = workbench, wb.isReady else {
+            pendingOpenURLs.append(contentsOf: fileURLs)
+            return
+        }
+        wb.handleExternalOpenURLs(fileURLs)
+    }
+
+    private func drainPendingOpenURLs() -> [URL] {
+        guard !pendingOpenURLs.isEmpty else { return [] }
+        let drained = pendingOpenURLs
+        pendingOpenURLs.removeAll()
+        return drained
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let wb = workbench else { return }
-        for url in urls {
-            do {
-                _ = try wb.openDocument(at: url)
-            } catch {
-                wb.statusMessage = error.localizedDescription
-                wb.bumpRevision()
-            }
-        }
-        if !wb.launchConfig.headless {
-            wb.restoreWindowFromMinimized()
-            wb.focusActiveCanvas()
-        }
+        handleOpenURLs(urls)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let wb = workbench, (!flag || wb.isWindowMinimized || window?.isMiniaturized == true) {
-            wb.restoreWindowFromMinimized()
-            wb.focusActiveCanvas()
-        }
-        return true
+        guard let wb = workbench else { return true }
+        return wb.handleDockReopen(hasVisibleWindows: flag)
     }
 
     // MARK: - Window & Termination Lifecycle (`desktop/window.ts` parity)
