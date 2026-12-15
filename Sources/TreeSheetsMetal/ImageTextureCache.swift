@@ -4,25 +4,183 @@ import ImageIO
 import Metal
 import TreeSheetsCore
 
-/// Content-hash (`TreeSheetsPictures.pictureName`) keyed `MTLTexture` & `CGImage` cache with EXIF orientation (`R072`) and hardware trilinear mipmaps.
+/// Content-hash (`TreeSheetsPictures.pictureName`) keyed `MTLTexture` & `CGImage` cache with EXIF orientation (`R072`),
+/// hardware trilinear mipmaps, and thread-safe O(1) LRU eviction bounded by both texture count and VRAM byte budget.
 public final class TreeSheetsImageTextureCache {
-    private static let maxCachedTextures: Int = 256
+    public static let defaultMaxCachedTextures: Int = 256
+    public static let defaultMaxMemoryBytes: Int = 256 * 1024 * 1024 // 256 MiB unified VRAM cap
     private static let maxTextureDimension: Int = 8192
+
+    private final class LRUNode {
+        let key: String
+        let texture: MTLTexture
+        let byteSize: Int
+        weak var prev: LRUNode?
+        var next: LRUNode?
+
+        init(key: String, texture: MTLTexture, byteSize: Int) {
+            self.key = key
+            self.texture = texture
+            self.byteSize = byteSize
+        }
+    }
 
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
-    private var textures: [String: MTLTexture] = [:]
-    private var insertionOrder: [String] = []
+    public let maxCachedTextures: Int
+    public let maxMemoryBytes: Int
+
+    private let lock = NSLock()
+    private var nodesByKey: [String: LRUNode] = [:]
+    /// Most-recently-used node (`head`) to least-recently-used node (`tail`).
+    private var head: LRUNode? = nil
+    private var tail: LRUNode? = nil
+    private var totalBytes: Int = 0
+    private var totalEvictions: Int = 0
     private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-    public init(device: MTLDevice, commandQueue: MTLCommandQueue) {
+    public init(
+        device: MTLDevice,
+        commandQueue: MTLCommandQueue,
+        maxCachedTextures: Int = TreeSheetsImageTextureCache.defaultMaxCachedTextures,
+        maxMemoryBytes: Int = TreeSheetsImageTextureCache.defaultMaxMemoryBytes
+    ) {
         self.device = device
         self.commandQueue = commandQueue
+        self.maxCachedTextures = max(1, maxCachedTextures)
+        self.maxMemoryBytes = max(1, maxMemoryBytes)
+    }
+
+    public var cachedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return nodesByKey.count
+    }
+
+    public var cachedByteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return totalBytes
+    }
+
+    public var evictionCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return totalEvictions
+    }
+
+    public func contains(key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return nodesByKey[key] != nil
     }
 
     public func removeAll() {
-        textures.removeAll()
-        insertionOrder.removeAll()
+        lock.lock()
+        defer { lock.unlock() }
+        nodesByKey.removeAll()
+        head = nil
+        tail = nil
+        totalBytes = 0
+    }
+
+    /// Removes a single texture by its `TreeSheetsPictures.pictureName` key.
+    @discardableResult
+    public func removeTexture(forKey key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let node = nodesByKey.removeValue(forKey: key) else { return false }
+        unlinkLocked(node)
+        totalBytes = max(0, totalBytes - node.byteSize)
+        return true
+    }
+
+    /// Evicts all cached textures whose keys are NOT in `activeKeys` (e.g. after closing a document
+    /// or compacting removed images, matching `upstream/src/system.h:925-938` `PurgeUnusedImages`).
+    @discardableResult
+    public func prune(retaining activeKeys: Set<String>) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let staleKeys = nodesByKey.keys.filter { !activeKeys.contains($0) }
+        for key in staleKeys {
+            if let node = nodesByKey.removeValue(forKey: key) {
+                unlinkLocked(node)
+                totalBytes = max(0, totalBytes - node.byteSize)
+                totalEvictions += 1
+            }
+        }
+        return staleKeys.count
+    }
+
+    /// Evicts least-recently-used textures until `cachedByteCount <= maxBytes`.
+    @discardableResult
+    public func trim(toByteLimit maxBytes: Int) -> Int {
+        let clampedLimit = max(0, maxBytes)
+        lock.lock()
+        defer { lock.unlock() }
+        var evicted = 0
+        while totalBytes > clampedLimit, let victim = tail {
+            evictNodeLocked(victim)
+            evicted += 1
+        }
+        return evicted
+    }
+
+    /// Estimates GPU memory footprint of `texture` including all mipmap levels.
+    public static func estimatedByteCount(for texture: MTLTexture) -> Int {
+        let allocated = texture.allocatedSize
+        if allocated > 0 {
+            return allocated
+        }
+        var total = 0
+        var w = max(1, texture.width)
+        var h = max(1, texture.height)
+        for _ in 0..<max(1, texture.mipmapLevelCount) {
+            total += w * h * 4
+            w = max(1, w >> 1)
+            h = max(1, h >> 1)
+        }
+        return max(4, total)
+    }
+
+    private func insertAtHeadLocked(_ node: LRUNode) {
+        node.prev = nil
+        node.next = head
+        head?.prev = node
+        head = node
+        if tail == nil {
+            tail = node
+        }
+    }
+
+    private func unlinkLocked(_ node: LRUNode) {
+        let prevNode = node.prev
+        let nextNode = node.next
+        if let prevNode {
+            prevNode.next = nextNode
+        } else if head === node {
+            head = nextNode
+        }
+        if let nextNode {
+            nextNode.prev = prevNode
+        } else if tail === node {
+            tail = prevNode
+        }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private func moveToHeadLocked(_ node: LRUNode) {
+        guard head !== node else { return }
+        unlinkLocked(node)
+        insertAtHeadLocked(node)
+    }
+
+    private func evictNodeLocked(_ node: LRUNode) {
+        nodesByKey.removeValue(forKey: node.key)
+        unlinkLocked(node)
+        totalBytes = max(0, totalBytes - node.byteSize)
+        totalEvictions += 1
     }
 
     /// Decodes `Picture.bytes` into an upright EXIF-oriented `CGImage` (`R072`), shared by Metal texture upload and `VectorPDFRenderer`.
@@ -54,12 +212,19 @@ public final class TreeSheetsImageTextureCache {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    /// Returns a mipmapped premultiplied `bgra8Unorm` `MTLTexture` for `picture`, generating hardware mipmaps on cache miss.
+    /// Returns a mipmapped premultiplied `bgra8Unorm` `MTLTexture` for `picture`, generating hardware mipmaps on cache miss
+    /// and promoting hits in the LRU cache.
     public func texture(for picture: Picture) -> MTLTexture? {
         let key = TreeSheetsPictures.pictureName(picture)
-        if let cached = textures[key] {
-            return cached
+
+        lock.lock()
+        if let existing = nodesByKey[key] {
+            moveToHeadLocked(existing)
+            let tex = existing.texture
+            lock.unlock()
+            return tex
         }
+        lock.unlock()
 
         guard let cgImage = Self.decodeOrientedCGImage(from: picture) else {
             return nil
@@ -121,12 +286,23 @@ public final class TreeSheetsImageTextureCache {
             cmdBuf.commit()
         }
 
-        if insertionOrder.count >= Self.maxCachedTextures, let oldest = insertionOrder.first {
-            insertionOrder.removeFirst()
-            textures.removeValue(forKey: oldest)
+        let newBytes = Self.estimatedByteCount(for: texture)
+
+        lock.lock()
+        defer { lock.unlock() }
+        if let raceExisting = nodesByKey[key] {
+            moveToHeadLocked(raceExisting)
+            return raceExisting.texture
         }
-        textures[key] = texture
-        insertionOrder.append(key)
+        while !nodesByKey.isEmpty,
+              (nodesByKey.count >= maxCachedTextures || (totalBytes + newBytes > maxMemoryBytes)),
+              let victim = tail {
+            evictNodeLocked(victim)
+        }
+        let node = LRUNode(key: key, texture: texture, byteSize: newBytes)
+        nodesByKey[key] = node
+        insertAtHeadLocked(node)
+        totalBytes += newBytes
         return texture
     }
 }

@@ -226,11 +226,26 @@ public final class SheetDocument {
     }
 
     public func setAutoExport(_ flags: UInt8) {
-        guard doc.autoExport != flags else { return }
+        let htmlBits = flags & 3
+        let normalized = (htmlBits <= 2 ? htmlBits : 0) | (flags & 4)
+        guard doc.autoExport != normalized else { return }
         finish()
-        doc.autoExport = flags
+        doc.autoExport = normalized
         changedAtMs = Self.nowMillis()
         settingsRevision += 1
+    }
+
+    /// Compacts unreferenced images out of the live `doc.images` table without altering `revision`, `dirty`,
+    /// `lastInsertedPicture`, or any in-memory `past`/`future` undo/redo snapshots (each snapshot holds its own
+    /// value-typed `Sheet.images` + `root` indices, matching `upstream/src/document.h:307-318` & `system.h:925-938`).
+    @discardableResult
+    public func compactUnusedImages() -> Int {
+        var compacted = doc
+        let removed = TreeSheetsPictures.compactUnusedImages(in: &compacted)
+        if removed > 0 || compacted.images.count != doc.images.count {
+            doc = compacted
+        }
+        return removed
     }
 
     public func setProtection(_ value: CTSProtection?) {
@@ -1385,20 +1400,25 @@ public final class SheetDocument {
         }
     }
 
-    /// Returns the explicit `TextLink` covering the current caret or text selection (`workbench.ts:1426-1429`, `R067`),
-    /// or `nil` when no link span covers the caret.
+    /// Returns the explicit `TextLink` matching `Document::SelectedLink` (`upstream/src/document.h:4685-4701`, `R067`):
+    /// - When a non-empty text range `[from, to)` is selected: the first link overlapping `[from, to)`.
+    /// - When editing with a collapsed caret at `pos`: the link at `pos`, or at `pos - 1` when at a link's end boundary.
+    /// - When not editing: the first link in the cell.
     public func explicitLinkAtCaret() -> TextLink? {
         guard let c = one else { return nil }
-        let range = TreeSheetsEditCommands.textRange(in: self)
-        let caretScalar: Int
-        if let range {
-            caretScalar = range.0
-        } else if let editState = editing {
-            caretScalar = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: editState.caret.start)
-        } else {
-            caretScalar = 0
+        if let range = TreeSheetsEditCommands.textRange(in: self) {
+            let from = min(range.0, range.1)
+            let to = max(range.0, range.1)
+            return c.links.first { ($0.start + $0.length) > from && $0.start < to }
         }
-        return c.links.first { $0.start <= caretScalar && caretScalar < $0.start + $0.length }
+        if let editState = editing {
+            let pos = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: editState.caret.start)
+            let linkAt: (Int) -> TextLink? = { p in
+                c.links.first { $0.start <= p && p < $0.start + $0.length }
+            }
+            return linkAt(pos) ?? (pos > 0 ? linkAt(pos - 1) : nil)
+        }
+        return c.links.first
     }
 
     /// Resolves the link target at the current text caret (or first link when not editing) (`R092`).

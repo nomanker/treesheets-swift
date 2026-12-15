@@ -486,11 +486,11 @@ public enum TreeSheetsCTS {
         out.u8(UInt8(clamping: max(0, min(255, s?.w ?? 0))))
         out.u8(UInt8(clamping: max(0, min(255, s?.h ?? 0))))
         out.u8(markedPath != nil ? UInt8(clamping: min(255, doc.view.count)) : 0)
-        out.u8(doc.autoExport)
+        out.u8(doc.autoExport & 7)
 
         var usedImages = Set<Int>()
         doc.root.walk { c, _ in
-            if c.image >= 0 {
+            if c.image >= 0 && c.image < doc.images.count {
                 usedImages.insert(c.image)
             }
         }
@@ -518,11 +518,12 @@ public enum TreeSheetsCTS {
             body.u8(c.align)
             body.u8(c.valign)
 
+            let savedImageIndex = remappedImageIds[c.image] ?? -1
             let hasText = !c.text.isEmpty
                 || !c.note.isEmpty
                 || c.style != 0
                 || c.size != 0
-                || c.image >= 0
+                || savedImageIndex >= 0
                 || c.type == 6
             let baseFlags: UInt8
             if hasText {
@@ -536,7 +537,7 @@ public enum TreeSheetsCTS {
             if hasText {
                 body.text(c.text)
                 body.i32(c.size)
-                body.i32(Int32(remappedImageIds[c.image] ?? -1))
+                body.i32(Int32(savedImageIndex))
                 body.u32(c.style)
                 body.i64(c.edited)
 

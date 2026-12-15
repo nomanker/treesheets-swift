@@ -12,6 +12,12 @@ public enum TreeSheetsConstants {
     public static let defaultCellBackground: UInt32 = 0xffffff
     public static let defaultGridBorder: UInt32 = 0xa0a0a0
     public static let defaultLinkColor: UInt32 = 0xcc6600
+    /// Original C++ font size constants (`upstream/src/main.cpp:26-29, 48-51`).
+    public static let minDefaultTextSize: Int = 10
+    public static let maxDefaultTextSize: Int = 20
+    public static let defaultTextSize: Int = 12
+    public static let minTextSizeDelta: Int = 8
+    public static let maxTextSizeDelta: Int = 32
 }
 
 public enum TreeSheetsError: LocalizedError, Equatable {

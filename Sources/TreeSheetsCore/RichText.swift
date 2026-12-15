@@ -70,9 +70,62 @@ public enum TreeSheetsRichText {
         return out
     }
 
+    /// Validates sorted, non-overlapping, non-empty, in-bounds run invariants (`upstream/src/textruns.h:71-78`).
+    public static func validRuns(_ cell: Cell) -> Bool {
+        let textLen = cell.text.unicodeScalars.count
+        var pos = 0
+        for r in cell.runs {
+            let (end, overflow) = r.start.addingReportingOverflow(r.length)
+            if overflow || r.start < pos || r.length <= 0 || end > textLen {
+                return false
+            }
+            pos = end
+        }
+        return true
+    }
+
+    /// Validates sorted, non-overlapping, non-empty, in-bounds hyperlink invariants (`upstream/src/textruns.h:226-233`).
+    public static func validLinks(_ cell: Cell) -> Bool {
+        let textLen = cell.text.unicodeScalars.count
+        var pos = 0
+        for l in cell.links {
+            let (end, overflow) = l.start.addingReportingOverflow(l.length)
+            if overflow || l.start < pos || l.length <= 0 || end > textLen {
+                return false
+            }
+            pos = end
+        }
+        return true
+    }
+
+    /// Returns true if `utf16Offset` lies on a valid Unicode scalar boundary in `utf16Units`
+    /// (i.e. NOT between a high surrogate `0xD800...0xDBFF` and a low surrogate `0xDC00...0xDFFF`).
+    private static func isUTF16ScalarBoundary(_ utf16Offset: Int, in utf16Units: [UInt16]) -> Bool {
+        guard utf16Offset > 0 && utf16Offset < utf16Units.count else { return true }
+        let prev = utf16Units[utf16Offset - 1]
+        let curr = utf16Units[utf16Offset]
+        return !(prev >= 0xD800 && prev <= 0xDBFF && curr >= 0xDC00 && curr <= 0xDFFF)
+    }
+
     public static func normalizeRuns(_ cell: inout Cell) {
         let baseStyle = cell.style
-        let filtered = cell.runs.filter { $0.color != nil || $0.style != baseStyle }
+        let textLen = cell.text.unicodeScalars.count
+        var filtered: [TextRun] = []
+        filtered.reserveCapacity(cell.runs.count)
+        for var run in cell.runs {
+            guard run.length > 0 else { continue }
+            let clampedStart = max(0, min(textLen, run.start))
+            let (rawEnd, overflow) = run.start.addingReportingOverflow(run.length)
+            let clampedEnd = overflow ? textLen : max(clampedStart, min(textLen, rawEnd))
+            guard clampedEnd > clampedStart else { continue }
+            guard run.color != nil || run.style != baseStyle else { continue }
+            run.start = clampedStart
+            run.length = clampedEnd - clampedStart
+            if let c = run.color {
+                run.color = c & 0xffffff
+            }
+            filtered.append(run)
+        }
         cell.runs = mergeSpans(filtered) { a, b in
             a.style == b.style && a.color == b.color
         }
@@ -119,8 +172,9 @@ public enum TreeSheetsRichText {
         }
     }
 
-    /// Updates only the existing link at the caret when editing without a selection (`R067`),
-    /// or the selected range / entire cell text otherwise.
+    /// Updates only the existing link at the caret when editing without a selection (`R067`,
+    /// `upstream/src/document.h:4685-4701` `SelectedLink` — including a collapsed caret at the end boundary
+    /// of a link `links.At(from - 1)`), or the selected range / entire cell text otherwise.
     public static func setLinkAtCaret(
         _ cell: inout Cell,
         caret: Caret?,
@@ -129,16 +183,22 @@ public enum TreeSheetsRichText {
     ) {
         let range: (Int, Int)?
         if let caret, caret.start != caret.end {
+            let loUTF16 = min(caret.start, caret.end)
+            let hiUTF16 = max(caret.start, caret.end)
             range = (
-                TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: caret.start),
-                TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: caret.end)
+                TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: loUTF16),
+                TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: hiUTF16)
             )
         } else {
             range = nil
         }
 
         let caretScalar = range?.0 ?? (caret.map { TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: $0.start) } ?? 0)
-        let existing = cell.links.first { $0.start <= caretScalar && caretScalar < $0.start + $0.length }
+        let currentLinks = cell.links
+        let linkAt: (Int) -> TextLink? = { pos in
+            currentLinks.first { $0.start <= pos && pos < $0.start + $0.length }
+        }
+        let existing = linkAt(caretScalar) ?? (caret != nil && caretScalar > 0 ? linkAt(caretScalar - 1) : nil)
         let (start, end): (Int, Int)
         if let range {
             (start, end) = range
@@ -194,11 +254,19 @@ public enum TreeSheetsRichText {
         if let caret {
             let currentUTF16 = Array(cell.text.utf16)
             let nextUTF16 = Array(next.utf16)
-            let cStart = max(0, min(currentUTF16.count, caret.start))
-            let cEnd = max(cStart, min(currentUTF16.count, caret.end))
+            let rawLo = min(caret.start, caret.end)
+            let rawHi = max(caret.start, caret.end)
+            let cStart = max(0, min(currentUTF16.count, rawLo))
+            let cEnd = max(cStart, min(currentUTF16.count, rawHi))
             let leftLen = cStart
             let rightLen = currentUTF16.count - cEnd
-            if nextUTF16.count >= leftLen + rightLen,
+            // Only splice at UTF-16 boundaries that do not split surrogate pairs (e.g. Emoji),
+            // otherwise fall through to Unicode-scalar diff (`upstream/src/textruns.h:35-63`).
+            if isUTF16ScalarBoundary(cStart, in: currentUTF16),
+               isUTF16ScalarBoundary(cEnd, in: currentUTF16),
+               nextUTF16.count >= leftLen + rightLen,
+               isUTF16ScalarBoundary(leftLen, in: nextUTF16),
+               isUTF16ScalarBoundary(nextUTF16.count - rightLen, in: nextUTF16),
                currentUTF16[0..<leftLen] == nextUTF16[0..<leftLen],
                currentUTF16[cEnd..<currentUTF16.count] == nextUTF16[(nextUTF16.count - rightLen)..<nextUTF16.count] {
                 let insertedUnits = Array(nextUTF16[leftLen..<(nextUTF16.count - rightLen)])
@@ -241,6 +309,7 @@ public enum TreeSheetsRichText {
         let total = cell.text.unicodeScalars.count
         let clampedStart = max(0, min(total, start))
         let clampedEnd = max(clampedStart, min(total, end))
+        guard clampedStart < clampedEnd else { return }
         var cuts: Set<Int> = [0, total, clampedStart, clampedEnd]
         for r in cell.runs {
             cuts.insert(max(0, min(total, r.start)))
@@ -274,7 +343,14 @@ public enum TreeSheetsRichText {
         if cell.text.isEmpty || cell.runs.isEmpty {
             return base
         }
-        let (from, end) = range ?? (0, cell.text.unicodeScalars.count)
+        let total = cell.text.unicodeScalars.count
+        let rawFrom = range?.0 ?? 0
+        let rawEnd = range?.1 ?? total
+        let from = max(0, min(total, rawFrom))
+        let end = max(from, min(total, rawEnd))
+        if from >= end {
+            return true
+        }
         var covered = from
         for run in cell.runs {
             if run.start >= end { break }
@@ -295,7 +371,11 @@ public enum TreeSheetsRichText {
     public static func setStyle(_ cell: inout Cell, bit: UInt32, on: Bool, range: (Int, Int)? = nil) {
         let change: (UInt32) -> UInt32 = { n in on ? (n | bit) : (n & ~bit) }
         if let range {
-            formatRange(&cell, start: range.0, end: range.1) { run in
+            let total = cell.text.unicodeScalars.count
+            let clampedStart = max(0, min(total, range.0))
+            let clampedEnd = max(clampedStart, min(total, range.1))
+            guard clampedStart < clampedEnd else { return }
+            formatRange(&cell, start: clampedStart, end: clampedEnd) { run in
                 run.style = change(run.style)
             }
         } else {

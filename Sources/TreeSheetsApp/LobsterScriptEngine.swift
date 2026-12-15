@@ -1930,6 +1930,37 @@ final class AgentSocketServer {
             try workbench.setDocumentPassword(pw, for: doc)
             workbench.bumpRevision()
 
+        case "setDefaultFontSize":
+            guard let raw = (args["size"] as? NSNumber)?.doubleValue, raw.isFinite else {
+                throw TreeSheetsError.invalidDimensions("Missing numeric size.")
+            }
+            let minBase = Double(TreeSheetsConstants.minDefaultTextSize)
+            let maxBase = Double(TreeSheetsConstants.maxDefaultTextSize)
+            let clamped = max(minBase, min(maxBase, raw))
+            workbench.settings.defaultBaseSize = clamped
+            workbench.settings.viewOptions.baseSize = clamped
+            workbench.savePreferences()
+            workbench.bumpRevision()
+
+        case "addScript":
+            var urls: [URL] = []
+            if let path = args["path"] as? String, !path.isEmpty {
+                urls.append(URL(fileURLWithPath: path))
+            }
+            if let paths = args["paths"] as? [String] {
+                urls.append(contentsOf: paths.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) })
+            }
+            _ = workbench.addUserScripts(at: urls)
+            workbench.bumpRevision()
+
+        case "removeScript":
+            if let path = args["path"] as? String, !path.isEmpty {
+                _ = workbench.removeUserScript(at: path)
+            } else if let last = workbench.settings.userScripts.last {
+                _ = workbench.removeUserScript(at: last)
+            }
+            workbench.bumpRevision()
+
         case "getMenus":
             var state = buildStateInspection(inspectedPath: inspectedPath)
             state["menus"] = AppMenuController.inspectMenuHierarchy(for: workbench)
@@ -3025,6 +3056,7 @@ final class AgentSocketServer {
             "pendingSaveAs": workbench.hasPendingSaveAs,
             "filteredPaths": (doc.filtered ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
             "baseSize": workbench.settings.viewOptions.baseSize,
+            "defaultBaseSize": workbench.settings.defaultBaseSize,
             "roundness": workbench.settings.viewOptions.roundness,
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,

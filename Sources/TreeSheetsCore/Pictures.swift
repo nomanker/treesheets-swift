@@ -30,6 +30,51 @@ public enum TreeSheetsPictures {
         return sheet.images.count - 1
     }
 
+    /// Compacts `sheet.images` by dropping images unreferenced by any cell in `sheet.root`
+    /// and remapping surviving `cell.image` indices in original order (`upstream/src/document.h:307-318, 2096-2099`,
+    /// `upstream/src/system.h:925-938`). Returns the number of dropped image slots (and resets any out-of-range
+    /// cell image indices to `-1`).
+    @discardableResult
+    public static func compactUnusedImages(in sheet: inout Sheet) -> Int {
+        var usedIndices = Set<Int>()
+        var hasOutOfRange = false
+        sheet.root.walk { cell, _ in
+            if cell.image >= 0 {
+                if cell.image < sheet.images.count {
+                    usedIndices.insert(cell.image)
+                } else {
+                    hasOutOfRange = true
+                }
+            }
+        }
+
+        let removedCount = sheet.images.count - usedIndices.count
+        guard removedCount > 0 || hasOutOfRange else { return 0 }
+
+        var compacted: [Picture] = []
+        compacted.reserveCapacity(usedIndices.count)
+        var remap: [Int: Int] = [:]
+        remap.reserveCapacity(usedIndices.count)
+        for (idx, pic) in sheet.images.enumerated() where usedIndices.contains(idx) {
+            remap[idx] = compacted.count
+            compacted.append(pic)
+        }
+
+        func remapCell(_ cell: inout Cell) {
+            if cell.image >= 0 {
+                cell.image = remap[cell.image] ?? -1
+            }
+            if cell.grid != nil {
+                for i in cell.grid!.cells.indices {
+                    remapCell(&cell.grid!.cells[i])
+                }
+            }
+        }
+        remapCell(&sheet.root)
+        sheet.images = compacted
+        return removedCount
+    }
+
     public static func imageScale(_ value: Double) -> Double {
         guard value.isFinite else { return 1.0 }
         return min(100.0, max(1.0 / 16.0, value))

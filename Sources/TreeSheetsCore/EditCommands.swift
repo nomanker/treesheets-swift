@@ -67,9 +67,11 @@ public enum TreeSheetsEditCommands {
               edit.caret.start != edit.caret.end else {
             return nil
         }
+        let lo = min(edit.caret.start, edit.caret.end)
+        let hi = max(edit.caret.start, edit.caret.end)
         return (
-            TreeSheetsTextNavigation.scalarOffset(in: one.text, fromUTF16: edit.caret.start),
-            TreeSheetsTextNavigation.scalarOffset(in: one.text, fromUTF16: edit.caret.end)
+            TreeSheetsTextNavigation.scalarOffset(in: one.text, fromUTF16: lo),
+            TreeSheetsTextNavigation.scalarOffset(in: one.text, fromUTF16: hi)
         )
     }
 

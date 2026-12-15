@@ -375,6 +375,22 @@ public final class TreeSheetsMetalRenderer {
         }
     }
 
+    /// Prunes GPU photo textures not referenced by any active picture key (`upstream/src/system.h:925-938`).
+    @discardableResult
+    public func pruneImageCache(retainingKeys keys: Set<String>) -> Int {
+        imageCache.prune(retaining: keys)
+    }
+
+    @discardableResult
+    public func pruneImageCache(retaining pictures: [TreeSheetsCore.Picture]) -> Int {
+        let keys = Set(pictures.map { TreeSheetsPictures.pictureName($0) })
+        return imageCache.prune(retaining: keys)
+    }
+
+    public func clearImageCache() {
+        imageCache.removeAll()
+    }
+
     // MARK: - 120Hz Interactive CAMetalDrawable Rendering
 
     public func render(scene: CanvasRenderScene, to drawable: CAMetalDrawable) {

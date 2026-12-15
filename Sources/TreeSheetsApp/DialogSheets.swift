@@ -693,9 +693,7 @@ struct WorkbenchDialogSheetView: View {
                 if kind == .template {
                     workbench.removeTemplate(path: selectedListValue)
                 } else {
-                    workbench.settings.userScripts.removeAll { $0 == selectedListValue }
-                    workbench.savePreferences()
-                    workbench.rebuildMenus?()
+                    _ = workbench.removeUserScript(at: selectedListValue)
                 }
                 workbench.bumpRevision()
                 closeSheet()
@@ -811,7 +809,9 @@ struct WorkbenchDialogSheetView: View {
 
     private func submitEditHyperlink() {
         do {
-            try workbench.activeDocument?.applyHyperlink(target: textFieldInput, internalLink: internalLinkToggle)
+            // `upstream/src/document.h:3916`: trim leading/trailing whitespace from link dialog input.
+            let trimmedTarget = textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            try workbench.activeDocument?.applyHyperlink(target: trimmedTarget, internalLink: internalLinkToggle)
             workbench.bumpRevision()
             closeSheet()
         } catch {
@@ -897,7 +897,10 @@ struct WorkbenchDialogSheetView: View {
                 workbench.settings.viewOptions.font = trimmed
             }
         }
-        workbench.settings.viewOptions.baseSize = Double(max(10, min(20, intValue1)))
+        let clamped = Double(max(TreeSheetsConstants.minDefaultTextSize, min(TreeSheetsConstants.maxDefaultTextSize, intValue1)))
+        // `upstream/src/document.h:2717-2719`: Font dialog updates BOTH `g_deftextsize_default` and `g_deftextsize`.
+        workbench.settings.defaultBaseSize = clamped
+        workbench.settings.viewOptions.baseSize = clamped
         workbench.savePreferences()
         workbench.bumpRevision()
         closeSheet()

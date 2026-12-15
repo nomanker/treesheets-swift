@@ -82,6 +82,9 @@ struct LaunchConfiguration: Sendable {
 
 struct WorkbenchSettings: Codable, Equatable, Sendable {
     var viewOptions: ViewOptions = ViewOptions()
+    /// Configured default base font size (`g_deftextsize_default` in `upstream/src/main.cpp:48`,
+    /// `system.h:157-158`, `document.h:2717-2749`), updated by Font dialog and restored by `RESETFONTSIZE`.
+    var defaultBaseSize: Double = Double(TreeSheetsConstants.defaultTextSize)
     var showToolbar: Bool = true
     var showStatusBar: Bool = true
     var bottomTabs: Bool = false
@@ -206,7 +209,20 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let v = uint32Val("customColor") { result.customColor = v }
         if let v = strVal("lastIconName", "lastImage") { result.lastIconName = v }
         if let v = strVal("lastLobsterScript", "lastScript") { result.lastLobsterScript = v }
-        if let v = strArrayVal("userScripts", "scripts") { result.userScripts = v }
+        if let v = strArrayVal("userScripts", "scripts") {
+            // `upstream/src/system.h:622`, `tsframe.h:2475-2477`: ignore empty paths and deduplicate canonical paths.
+            var seenCanonical = Set<String>()
+            var cleanedScripts: [String] = []
+            for raw in v {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let canonical = WorkbenchState.canonicalFileURL(URL(fileURLWithPath: trimmed)).path
+                if seenCanonical.insert(canonical).inserted {
+                    cleanedScripts.append(canonical)
+                }
+            }
+            result.userScripts = cleanedScripts
+        }
         if let v = strArrayVal("templates") { result.templates = v }
         if let v = strArrayVal("recentFiles") { result.recentFiles = v }
 
@@ -220,11 +236,19 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
             result.shortcuts = cleanShortcuts
         }
 
+        let minBase = Double(TreeSheetsConstants.minDefaultTextSize)
+        let maxBase = Double(TreeSheetsConstants.maxDefaultTextSize)
+        if let n = dict["defaultBaseSize"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
+            result.defaultBaseSize = max(minBase, min(maxBase, n.doubleValue))
+        } else if let n = dict["defaultfontsize"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
+            result.defaultBaseSize = max(minBase, min(maxBase, n.doubleValue))
+        }
+
         if let voDict = dict["viewOptions"] as? [String: Any] {
             if let s = voDict["font"] as? String, !s.isEmpty { result.viewOptions.font = s }
             if let s = voDict["fixedFont"] as? String, !s.isEmpty { result.viewOptions.fixedFont = s }
             if let n = voDict["baseSize"] as? NSNumber, n.doubleValue.isFinite {
-                result.viewOptions.baseSize = max(10.0, min(20.0, n.doubleValue))
+                result.viewOptions.baseSize = max(minBase, min(maxBase, n.doubleValue))
             }
             if let b = voDict["shrink"] as? Bool { result.viewOptions.shrink = b }
             if let n = voDict["roundness"] as? NSNumber, n.doubleValue.isFinite {
@@ -242,7 +266,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
             if let s = strVal("font"), !s.isEmpty { result.viewOptions.font = s }
             if let s = strVal("fixedFont"), !s.isEmpty { result.viewOptions.fixedFont = s }
             if let n = dict["baseSize"] as? NSNumber, n.doubleValue.isFinite {
-                result.viewOptions.baseSize = max(10.0, min(20.0, n.doubleValue))
+                result.viewOptions.baseSize = max(minBase, min(maxBase, n.doubleValue))
             }
             if let n = dict["roundness"] as? NSNumber, n.doubleValue.isFinite {
                 result.viewOptions.roundness = max(0.0, min(6.0, n.doubleValue))
@@ -296,8 +320,12 @@ struct GridSizePromptState: Equatable, Sendable {
 
     mutating func updateRows(_ nextRows: String) {
         rowsText = nextRows
-        if syncColumnsWithRows {
-            columnsText = nextRows
+        // `upstream/src/wxtools.h:313-319`: only mirror valid integers in `1...250` into `columnsText`
+        // until the user edits `columns` independently.
+        if syncColumnsWithRows,
+           let parsed = Int(nextRows.trimmingCharacters(in: .whitespacesAndNewlines)),
+           parsed >= 1, parsed <= 250 {
+            columnsText = "\(parsed)"
         }
     }
 
@@ -2340,15 +2368,25 @@ final class WorkbenchState: ObservableObject {
         }
         do {
             let bytes = try serializeCTSBytes(sheet: snap.sheet, protection: snap.protection)
-            // Discard any recovery copy on the previous file path as well as the new destination
-            discardRecoveryCopy(for: doc)
+            let previousFileURL = doc.fileURL
             try writeCTSFileAtomically(bytes, to: destination, createBackup: settings.backupOnSave)
 
+            // `upstream/src/document.h:434-439`: discard `.tmp` recovery files ONLY after the new save succeeds!
+            discardRecoveryCopy(for: doc)
+            if let previousFileURL {
+                let fm = FileManager.default
+                try? fm.removeItem(at: siblingRecoveryFileURL(for: previousFileURL))
+                try? fm.removeItem(at: siblingRecoveryFileURL(for: Self.canonicalFileURL(previousFileURL)))
+            }
             doc.fileURL = destination
             doc.name = destination.lastPathComponent
             doc.diskDigest = Self.sha256Hex(bytes)
             doc.markWritten(snap.version, recovery: false)
             discardRecoveryCopy(for: doc)
+            // Compact unreferenced images out of the live document table without touching in-memory undo/redo snapshots
+            // (`upstream/src/document.h:307-318`, `system.h:925-938`).
+            _ = doc.compactUnusedImages()
+            pruneSharedMetalImageCache()
             if let pw = snap.password, !pw.isEmpty {
                 documentPasswords[linkedClusterID(for: doc.id)] = pw
             }
@@ -2413,8 +2451,8 @@ final class WorkbenchState: ObservableObject {
         let dir = destination.deletingLastPathComponent()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        if destination.pathExtension.lowercased() == "cts" {
-            let bakURL = destination.deletingPathExtension().appendingPathExtension("bak")
+        let bakURL = destination.deletingPathExtension().appendingPathExtension("bak")
+        if bakURL.standardizedFileURL.path != destination.standardizedFileURL.path {
             let newIsEncrypted = (bytes.count >= 6 && bytes[4] >= 30 && bytes[5] == 1)
             if fm.fileExists(atPath: destination.path) {
                 let oldIsEncrypted = TreeSheetsEncryption.isEncryptedFile(at: destination)
@@ -2551,6 +2589,7 @@ final class WorkbenchState: ObservableObject {
             documents.remove(at: idx)
         }
         tabLayout = tabLayout?.closeTab(doc.id)
+        pruneSharedMetalImageCache()
 
         if documents.isEmpty {
             if allowQuitOrTutorialFallback {
@@ -3421,7 +3460,100 @@ final class WorkbenchState: ObservableObject {
         case "TUTORIAL": return "HELP"
         case "OPREF", "OPERATIONREFERENCE": return "HELP_OP_REF"
         case "PREFERENCES", "SETFONT": return "SELECT_FONT"
+        case "NEWGRID": return "ENTERGRIDN"
         default: return id
+        }
+    }
+
+    /// Evicts stale Metal GPU image textures no longer referenced by any open document or `lastPicture`
+    /// (`upstream/src/document.h:2604`, `system.h:925-938`).
+    @discardableResult
+    func pruneSharedMetalImageCache() -> Int {
+        guard let renderer = sharedMetalRenderer else { return 0 }
+        var activeKeys = Set<String>()
+        for openDoc in documents {
+            for pic in openDoc.doc.images {
+                activeKeys.insert(TreeSheetsPictures.pictureName(pic))
+            }
+        }
+        if let lastPic = lastPicture {
+            activeKeys.insert(TreeSheetsPictures.pictureName(lastPic))
+        }
+        return renderer.pruneImageCache(retainingKeys: activeKeys)
+    }
+
+    /// Initial folder for Lobster script file pickers (`upstream/src/tsframe.h:2520-2529` `ScriptDir`).
+    func scriptPickerInitialDirectoryURL() -> URL? {
+        let fm = FileManager.default
+        if let lastScript = settings.userScripts.last {
+            let parent = URL(fileURLWithPath: lastScript).deletingLastPathComponent()
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: parent.path, isDirectory: &isDir), isDir.boolValue {
+                return parent
+            }
+        }
+        return AppResources.scriptsRootURL()
+    }
+
+    /// Adds scripts to `settings.userScripts` with canonical path deduplication (`upstream/src/tsframe.h:1742, 2475-2477`).
+    @discardableResult
+    func addUserScripts(at urls: [URL]) -> Int {
+        var existingCanonical = Set(settings.userScripts.map { Self.canonicalFileURL(URL(fileURLWithPath: $0)).path })
+        var added = 0
+        for url in urls {
+            let canonical = Self.canonicalFileURL(url).path
+            guard !canonical.isEmpty else { continue }
+            if existingCanonical.insert(canonical).inserted {
+                settings.userScripts.append(canonical)
+                added += 1
+            }
+        }
+        if added > 0 {
+            savePreferences()
+            rebuildMenus?()
+        }
+        return added
+    }
+
+    /// Removes a script from `settings.userScripts` matching exact or canonical path (`upstream/src/tsframe.h:1748-1755, 2480-2485`).
+    @discardableResult
+    func removeUserScript(at path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let targetCanonical = Self.canonicalFileURL(URL(fileURLWithPath: trimmed)).path
+        let before = settings.userScripts.count
+        settings.userScripts.removeAll { existing in
+            existing == trimmed || Self.canonicalFileURL(URL(fileURLWithPath: existing)).path == targetCanonical
+        }
+        if settings.userScripts.count != before {
+            savePreferences()
+            rebuildMenus?()
+            return true
+        }
+        return false
+    }
+
+    /// Cycles active tab across all split panes and tabs in visual display order (`upstream/src/tsframe.h:2244-2249`).
+    func cycleTabs(delta: Int) {
+        guard documents.count > 1, let active = activeDocument else { return }
+        var orderedIDs: [String] = []
+        var seen = Set<String>()
+        let liveIDs = Set(documents.map(\.id))
+        if let layout = tabLayout {
+            for group in layout.groups {
+                for tid in group.tabs where liveIDs.contains(tid) && seen.insert(tid).inserted {
+                    orderedIDs.append(tid)
+                }
+            }
+        }
+        for openDoc in documents where seen.insert(openDoc.id).inserted {
+            orderedIDs.append(openDoc.id)
+        }
+        guard orderedIDs.count > 1, let curIdx = orderedIDs.firstIndex(of: active.id) else { return }
+        let step = delta >= 0 ? 1 : (orderedIDs.count - 1)
+        let nextID = orderedIDs[(curIdx + step) % orderedIDs.count]
+        if let nextDoc = documents.first(where: { $0.id == nextID }) {
+            activateDocument(nextDoc)
         }
     }
 
@@ -3761,22 +3893,23 @@ final class WorkbenchState: ObservableObject {
             panel.allowsMultipleSelection = (id == "ADDSCRIPT")
             panel.canChooseDirectories = false
             panel.allowedContentTypes = [UTType(filenameExtension: "lobster") ?? .plainText]
+            if let initialDir = scriptPickerInitialDirectoryURL() {
+                panel.directoryURL = initialDir
+            }
             if panel.runModal() == .OK {
-                for url in panel.urls {
-                    if id == "ADDSCRIPT" {
-                        if !settings.userScripts.contains(url.path) {
-                            settings.userScripts.append(url.path)
-                        }
-                        savePreferences()
-                        rebuildMenus?()
-                    } else if let code = try? String(contentsOf: url, encoding: .utf8) {
-                        Task { @MainActor in
-                            do {
-                                _ = try await self.lobsterEngine.runScript(file: url.path, code: code)
-                            } catch {
-                                self.statusMessage = error.localizedDescription
+                if id == "ADDSCRIPT" {
+                    _ = addUserScripts(at: panel.urls)
+                } else {
+                    for url in panel.urls {
+                        if let code = try? String(contentsOf: url, encoding: .utf8) {
+                            Task { @MainActor in
+                                do {
+                                    _ = try await self.lobsterEngine.runScript(file: url.path, code: code)
+                                } catch {
+                                    self.statusMessage = error.localizedDescription
+                                }
+                                self.bumpRevision()
                             }
-                            self.bumpRevision()
                         }
                     }
                 }
@@ -3785,9 +3918,9 @@ final class WorkbenchState: ObservableObject {
         case "DETSCRIPT":
             guard !settings.userScripts.isEmpty else { return }
             if launchConfig.headless {
-                settings.userScripts.removeLast()
-                savePreferences()
-                rebuildMenus?()
+                if let last = settings.userScripts.last {
+                    _ = removeUserScript(at: last)
+                }
             } else {
                 activeDialog = .removeFromList(kind: .userScript, items: settings.userScripts)
             }
@@ -3893,10 +4026,7 @@ final class WorkbenchState: ObservableObject {
             NSApp.terminate(nil)
             return
         case "NEXTFILE", "PREVFILE":
-            guard documents.count > 1, let curIdx = documents.firstIndex(where: { $0.id == doc.id }) else { return }
-            let delta = (id == "NEXTFILE") ? 1 : -1
-            let nextIdx = (curIdx + documents.count + delta) % documents.count
-            activateDocument(documents[nextIdx])
+            cycleTabs(delta: (id == "NEXTFILE") ? 1 : -1)
             return
         case "SPLITHORIZONTAL":
             splitActivePane(axis: .x)
@@ -4179,9 +4309,12 @@ final class WorkbenchState: ObservableObject {
             try deleteRowOrColumn(in: doc, axis: .column)
             return
 
-        // Subgrid with size dialog
+        // Subgrid with size dialog (`upstream/src/document.h:3311-3336`)
         case "ENTERGRIDN":
-            if doc.doc.selection.map({ $0.w * $0.h > 1 }) == true {
+            guard let sel = doc.doc.selection else {
+                throw TreeSheetsError.invalidDimensions("Single cell required.")
+            }
+            if sel.w * sel.h > 1 {
                 throw TreeSheetsError.invalidDimensions("Single cell required.")
             }
             if doc.one?.grid != nil {
@@ -4299,10 +4432,14 @@ final class WorkbenchState: ObservableObject {
             try handleFilterCommand(id, on: doc)
             return
 
-        // Global Font Size & Colors & Dialogs
+        // Global Font Size & Colors & Dialogs (`upstream/src/document.h:2737-2749`, `main.cpp:28-29, 48-49`)
         case "INCFONTSIZE", "DECFONTSIZE", "RESETFONTSIZE":
-            let next: Double = (id == "RESETFONTSIZE") ? 12.0 : (settings.viewOptions.baseSize + (id == "INCFONTSIZE" ? 1.0 : -1.0))
-            settings.viewOptions.baseSize = max(10.0, min(20.0, next))
+            let minBase = Double(TreeSheetsConstants.minDefaultTextSize)
+            let maxBase = Double(TreeSheetsConstants.maxDefaultTextSize)
+            let next: Double = (id == "RESETFONTSIZE")
+                ? settings.defaultBaseSize
+                : (settings.viewOptions.baseSize + (id == "INCFONTSIZE" ? 1.0 : -1.0))
+            settings.viewOptions.baseSize = max(minBase, min(maxBase, next))
             savePreferences()
             return
         case "DEFAULTMAXCOLWIDTH":
