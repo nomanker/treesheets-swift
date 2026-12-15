@@ -1356,4 +1356,104 @@ final class WorkbenchUXParityTests: XCTestCase {
         XCTAssertEqual(childState["cellBackground"] as? Int, 0x2233cc, "Recursive custom color must apply to child subgrid cells")
         XCTAssertNotNil(childState["cellImageName"] as? String, "Recursive symbol icon must apply to child subgrid cells")
     }
+
+    // MARK: - Wave 14: Tray (`TOTRAY`/`SINGLETRAY`), Recent Files Canonical Dedup, Explicit `RELOAD`, & `IMPOPML`/`EXPMD` Parity
+
+    func testWave14TrayTOTRAYSINGLETRAYRecentFilesCanonicalDedupReloadAndExchangeParity() throws {
+        // 1. Unit checks for `IMPOPML` case-insensitive tags + `_note` attribute & `EXPMD` root formula evaluation
+        let opmlXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <OPML version="2.0">
+          <Head><Title>Wave14</Title></Head>
+          <Body>
+            <Outline text="Project Alpha" _note="Important OPML note">
+              <Outline title="Child Item"/>
+            </Outline>
+          </Body>
+        </OPML>
+        """
+        let opmlSheet = try TreeSheetsExchange.fromXML(opmlXML)
+        XCTAssertEqual(opmlSheet.cell(at: [0])?.text, "Project Alpha")
+        XCTAssertEqual(opmlSheet.cell(at: [0])?.note, "Important OPML note")
+        XCTAssertEqual(opmlSheet.cell(at: [0, 0])?.text, "Child Item")
+
+        var formulaRootSheet = Sheet.makeEmpty(cols: 1, rows: 1)
+        formulaRootSheet.root.text = "=21*2"
+        formulaRootSheet.root.type = 6
+        formulaRootSheet.root.modifyCell(at: [0]) { $0.text = "Leaf" }
+        let mdOut = TreeSheetsExchange.exportMarkdown(formulaRootSheet)
+        XCTAssertTrue(mdOut.hasPrefix("# 42\n"), "EXPMD must evaluate root formula cell for top-level heading, got: \(mdOut)")
+
+        // 2. End-to-end headless `TreeSheetsApp` checks for `TOTRAY`, `SINGLETRAY`, Recent Files symlink dedup, `FILE1`, `CLEARRECENT`, & `RELOAD`
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("treesheets-wave14-desktop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let configDir = tempDir.appendingPathComponent("config", isDirectory: true)
+        let realCTS = tempDir.appendingPathComponent("alpha.cts")
+        let symlinkCTS = tempDir.appendingPathComponent("alpha-link.cts")
+
+        var initialSheet = Sheet.makeEmpty(cols: 2, rows: 1)
+        initialSheet.root.modifyCell(at: [0]) { $0.text = "OriginalDiskText" }
+        initialSheet.root.modifyCell(at: [1]) { $0.text = "Col2" }
+        try TreeSheetsCTS.writeCTS(initialSheet).write(to: realCTS)
+        try FileManager.default.createSymbolicLink(at: symlinkCTS, withDestinationURL: realCTS)
+
+        let session = try launchSession(userDataDir: configDir, isolated: false, files: [realCTS])
+        defer { session.terminateAndWait() }
+
+        // 2a. `TOTRAY` + `SINGLETRAY` double-click vs single-click restore (`upstream/src/tsframe.h:2085-2112, 2286-2294`)
+        _ = try session.command("setPreference", args: ["id": "TOTRAY", "value": true])
+        _ = try session.command("setPreference", args: ["id": "SINGLETRAY", "value": false])
+        let afterMinTray = try session.command("windowMinimize")
+        XCTAssertEqual(afterMinTray["windowMinimized"] as? Bool, true)
+        XCTAssertEqual(afterMinTray["trayVisible"] as? Bool, true, "Minimizing with TOTRAY=true must activate tray icon")
+
+        // Single click must NOT restore when `SINGLETRAY == false`
+        let afterSingleClick = try session.command("triggerTrayClick", args: ["clickCount": 1])
+        XCTAssertEqual(afterSingleClick["windowMinimized"] as? Bool, true)
+        XCTAssertEqual(afterSingleClick["trayVisible"] as? Bool, true)
+
+        // Double click restores window and hides tray icon!
+        let afterDoubleClick = try session.command("triggerTrayClick", args: ["clickCount": 2])
+        XCTAssertEqual(afterDoubleClick["windowMinimized"] as? Bool, false)
+        XCTAssertEqual(afterDoubleClick["trayVisible"] as? Bool, false)
+
+        // Enable `SINGLETRAY = true`: single click restores immediately!
+        _ = try session.command("setPreference", args: ["id": "SINGLETRAY", "value": true])
+        let afterMinTray2 = try session.command("windowMinimize")
+        XCTAssertEqual(afterMinTray2["trayVisible"] as? Bool, true)
+        let afterSingleClickEnabled = try session.command("triggerTrayClick", args: ["clickCount": 1])
+        XCTAssertEqual(afterSingleClickEnabled["windowMinimized"] as? Bool, false)
+        XCTAssertEqual(afterSingleClickEnabled["trayVisible"] as? Bool, false)
+
+        // 2b. Recent Files canonical symlink deduplication & `CLEARRECENT`
+        _ = try session.command("openFile", args: ["path": symlinkCTS.path])
+        let stateAfterSymlink = try session.command("getState")
+        let recents = (stateAfterSymlink["recentFiles"] as? [String]) ?? []
+        XCTAssertEqual(recents.count, 1, "Opening same file via symlink must deduplicate Recent Files canonically, got: \(recents)")
+
+        // 2c. Explicit `RELOAD` command reloads external disk update on clean tab & prompts conflict on dirty tab
+        var updatedSheet = initialSheet
+        updatedSheet.root.modifyCell(at: [0]) { $0.text = "ReloadedFromDisk" }
+        try TreeSheetsCTS.writeCTS(updatedSheet).write(to: realCTS)
+        _ = try session.command("runCommand", args: ["id": "RELOAD"])
+        let stateAfterReload = try session.command("getState", args: ["path": "0"])
+        XCTAssertEqual(stateAfterReload["cellText"] as? String, "ReloadedFromDisk", "RELOAD must reload clean tab from disk")
+
+        // Make tab dirty, edit disk again, run `RELOAD` -> must open `dirtyReloadConflict` dialog rather than silently discarding edits!
+        _ = try session.command("setCellText", args: ["path": [0], "text": "UnsavedLocalEdit"])
+        updatedSheet.root.modifyCell(at: [0]) { $0.text = "ThirdDiskVersion" }
+        try TreeSheetsCTS.writeCTS(updatedSheet).write(to: realCTS)
+        _ = try session.command("runCommand", args: ["id": "RELOAD"])
+        let stateConflict = try session.command("getState")
+        let dialogDict = try XCTUnwrap(stateConflict["activeDialog"] as? [String: Any])
+        XCTAssertEqual(dialogDict["kind"] as? String, "dirtyReloadConflict")
+
+        // 2d. `CLEARRECENT` empties Recent Files cleanly
+        _ = try session.command("runCommand", args: ["id": "CLEARRECENT"])
+        let stateCleared = try session.command("getState")
+        XCTAssertEqual((stateCleared["recentFiles"] as? [String]) ?? ["nonempty"], [])
+    }
 }

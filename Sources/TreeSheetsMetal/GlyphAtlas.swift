@@ -175,8 +175,11 @@ public final class TreeSheetsGlyphAtlas {
         var shapedPieceKeys: [ShapedPieceKey] = []
         shapedPieceKeys.reserveCapacity(line.pieces.count)
         var hasNonEmptyPiece = false
-        for piece in line.pieces where !piece.text.isEmpty {
-            hasNonEmptyPiece = true
+        for piece in line.pieces {
+            if !piece.text.isEmpty {
+                hasNonEmptyPiece = true
+            }
+            // Keep key index-aligned with `line.pieces` so cached `ShapedRun.pieceIndex` never drifts across empty pieces.
             shapedPieceKeys.append(ShapedPieceKey(text: piece.text, styleMask: piece.style & 31))
         }
         guard hasNonEmptyPiece else { return }

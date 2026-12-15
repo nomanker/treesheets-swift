@@ -667,6 +667,7 @@ final class WorkbenchState: ObservableObject {
     lazy var lobsterEngine = LobsterScriptEngine(workbench: self)
     lazy var agentServer = AgentSocketServer(workbench: self)
     let globalHotKeyController = GlobalHotKeyController()
+    let trayIconController = TrayIconController()
 
     /// Callback set by `AppMenuController` to rebuild native macOS `NSMenu`s when shortcuts, templates, or scripts change.
     var rebuildMenus: (() -> Void)? = nil
@@ -731,6 +732,14 @@ final class WorkbenchState: ObservableObject {
         resolvedLocalization.setLanguage(settings.languagePreference)
         globalHotKeyController.onTrigger = { [weak self] in
             self?.toggleWindowViaGlobalHotKey()
+        }
+        trayIconController.headless = launchConfig.headless
+        trayIconController.onRestore = { [weak self] in
+            self?.restoreWindowFromMinimized()
+        }
+        trayIconController.onQuit = { [weak self] in
+            guard let self, !self.launchConfig.headless else { return }
+            NSApp.terminate(nil)
         }
     }
 
@@ -1187,6 +1196,7 @@ final class WorkbenchState: ObservableObject {
         periodicTimer?.invalidate()
         periodicTimer = nil
         globalHotKeyController.unregister()
+        trayIconController.hide()
         savePreferences()
         saveSession()
         agentServer.stop()
@@ -1287,7 +1297,14 @@ final class WorkbenchState: ObservableObject {
     func minimizeWindow() {
         saveOnDismissIfEnabled()
         isWindowMinimized = true
-        if let win = mainWindow, !win.isMiniaturized {
+        if settings.minimizeToTray {
+            // `upstream/src/tsframe.h:2085-2112`: hide to system tray when `TOTRAY` is enabled.
+            trayIconController.show(singleClickRestore: settings.singleClickTray)
+            if let win = mainWindow {
+                restoreZoomedOnDeminiaturize = win.isZoomed
+                win.orderOut(nil)
+            }
+        } else if let win = mainWindow, !win.isMiniaturized {
             restoreZoomedOnDeminiaturize = win.isZoomed
             win.miniaturize(nil)
         }
@@ -1296,6 +1313,7 @@ final class WorkbenchState: ObservableObject {
 
     func restoreWindowFromMinimized() {
         isWindowMinimized = false
+        trayIconController.hide()
         if let win = mainWindow {
             if win.isMiniaturized {
                 win.deminiaturize(nil)
@@ -2530,14 +2548,18 @@ final class WorkbenchState: ObservableObject {
     }
 
     private func recordRecentFile(_ url: URL) {
-        let path = url.standardizedFileURL.path
-        guard path.lowercased().hasSuffix(".cts") else { return }
-        settings.recentFiles.removeAll { $0 == path }
-        settings.recentFiles.insert(path, at: 0)
+        let stdPath = url.standardizedFileURL.path
+        guard stdPath.lowercased().hasSuffix(".cts") else { return }
+        let targetCanonical = Self.canonicalFileURL(url).path
+        settings.recentFiles.removeAll { existing in
+            existing == stdPath || Self.canonicalFileURL(URL(fileURLWithPath: existing)).path == targetCanonical
+        }
+        settings.recentFiles.insert(stdPath, at: 0)
         if settings.recentFiles.count > 12 {
             settings.recentFiles = Array(settings.recentFiles.prefix(12))
         }
         savePreferences()
+        rebuildMenus?()
     }
 
     // MARK: - Import, Export & Native macOS Printing
@@ -3377,9 +3399,16 @@ final class WorkbenchState: ObservableObject {
             return
         }
         if rawID.count == 5, rawID.hasPrefix("FILE"), let idx = Int(rawID.dropFirst(4)), idx >= 1, idx <= 9 {
+            // Match `AppMenus.populateRecentMenu` by indexing into existing readable recent files (`upstream/src/tsframe.h:198-219`).
+            let existing = settings.recentFiles.filter { FileManager.default.isReadableFile(atPath: $0) }
+            if existing.count != settings.recentFiles.count {
+                settings.recentFiles = existing
+                savePreferences()
+                rebuildMenus?()
+            }
             let pos = idx - 1
-            if pos < settings.recentFiles.count {
-                _ = try openDocument(at: URL(fileURLWithPath: settings.recentFiles[pos]))
+            if pos < existing.count {
+                _ = try openDocument(at: URL(fileURLWithPath: existing[pos]))
             }
             return
         }
@@ -3409,6 +3438,7 @@ final class WorkbenchState: ObservableObject {
         if rawID == "CLEARRECENT" {
             settings.recentFiles.removeAll()
             savePreferences()
+            rebuildMenus?()
             return
         }
         if rawID.hasPrefix("lang:") {
@@ -3670,6 +3700,21 @@ final class WorkbenchState: ObservableObject {
         switch id {
         case "SAVE", "SAVEAS":
             _ = saveDocument(doc, saveAs: id == "SAVEAS")
+            return
+        case "RELOAD":
+            guard let rawFileURL = doc.fileURL else { return }
+            let fileURL = rawFileURL.standardizedFileURL
+            guard FileManager.default.isReadableFile(atPath: fileURL.path),
+                  let diskData = try? Data(contentsOf: fileURL) else {
+                statusMessage = "\(doc.name) · Cannot read file from disk."
+                return
+            }
+            let digest = Self.sha256Hex(diskData)
+            if doc.dirty {
+                activeDialog = .dirtyReloadConflict(documentID: doc.id, fileURL: fileURL)
+            } else {
+                reloadDocumentFromDisk(doc, fileURL: fileURL, diskData: diskData, digest: digest)
+            }
             return
         case "SAVEALL":
             // Order active tab first, followed by background tabs (`workbench.ts:1284`), saving even clean tabs
@@ -4113,8 +4158,14 @@ final class WorkbenchState: ObservableObject {
         case "GLOBALKEY":
             settings.globalHotKey.toggle()
             applyGlobalHotKeySetting(settings.globalHotKey)
-        case "TOTRAY": settings.minimizeToTray.toggle()
-        case "SINGLETRAY": settings.singleClickTray.toggle()
+        case "TOTRAY":
+            settings.minimizeToTray.toggle()
+            if !settings.minimizeToTray && trayIconController.isVisible {
+                restoreWindowFromMinimized()
+            }
+        case "SINGLETRAY":
+            settings.singleClickTray.toggle()
+            trayIconController.updateSingleClick(settings.singleClickTray)
         case "ROUND0": settings.viewOptions.roundness = 0.0
         case "ROUND1": settings.viewOptions.roundness = 1.0
         case "ROUND2": settings.viewOptions.roundness = 2.0

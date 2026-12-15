@@ -761,17 +761,21 @@ final class CanvasInteractionTests: XCTestCase {
         view.doCommand(by: #selector(NSStandardKeyBindingResponding.deleteWordBackward(_:)))
         doc.finish()
 
-        // 3. External & Internal Hyperlink clicks (R065)
+        // 3. External & Internal Hyperlink clicks (`upstream/src/document.h:1510-1520` C++ parity:
+        //    plain click selects cell without opening link; Cmd+Click opens external/internal hyperlink!)
         let layout1 = view.controller.currentLayout()
         let link1Box = try XCTUnwrap(TreeSheetsLayout.box(for: [1], in: layout1))
         let link1Caret = TreeSheetsLayout.caretRect(in: link1Box, scalarIndex: 2, options: config.viewOptions)
         sendMouseClick(to: view, atDocumentPoint: CGPoint(x: link1Caret.minX + 2.0, y: link1Caret.midY))
+        XCTAssertNil(openedExternalURL, "Plain click on link must select cell without opening external URL (upstream/src/document.h:1510-1520)")
+        XCTAssertEqual(doc.onePath, [1])
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: link1Caret.minX + 2.0, y: link1Caret.midY), modifiers: [.command])
         XCTAssertEqual(openedExternalURL, "https://treesheets.example")
 
         let link2Box = try XCTUnwrap(TreeSheetsLayout.box(for: [2], in: layout1))
         let link2Caret = TreeSheetsLayout.caretRect(in: link2Box, scalarIndex: 2, options: config.viewOptions)
-        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: link2Caret.minX + 2.0, y: link2Caret.midY))
-        XCTAssertEqual(doc.onePath, [8], "R065: Internal hyperlink click must jump selection to target cell")
+        sendMouseClick(to: view, atDocumentPoint: CGPoint(x: link2Caret.minX + 2.0, y: link2Caret.midY), modifiers: [.command])
+        XCTAssertEqual(doc.onePath, [8], "Cmd+Click on internal hyperlink must jump selection to target cell (upstream/src/document.h:1510-1520)")
 
         // 4. Folded `+` badge click unfolds folded subgrid
         let foldBox = try XCTUnwrap(TreeSheetsLayout.box(for: [3], in: layout1))

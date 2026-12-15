@@ -244,8 +244,14 @@ public enum TreeSheetsVectorSVGRenderer {
             for (lineIdx, line) in b.lines.enumerated() {
                 let ty = b.vshift + Double(lineIdx) * b.lineH
                 if b.tiny {
-                    let barStroke = TreeSheetsColor.cssHex(b.found ? 0x0000ff : 0x808080)
-                    out += "<path d=\"M0 \(fmt(ty + 0.5))h\(fmt(line.width))\" stroke=\"\(barStroke)\"/>"
+                    let barStroke = TreeSheetsColor.cssHex(TreeSheetsLayout.tinyLineColor(for: b, in: sheet))
+                    var segPath = ""
+                    for span in TreeSheetsLayout.tinyLineWordSpans(for: line, fast: options.fast) {
+                        segPath += "M\(fmt(span.start)) \(fmt(ty + 0.5))h\(fmt(span.end - span.start))"
+                    }
+                    if !segPath.isEmpty {
+                        out += "<path d=\"\(segPath)\" stroke=\"\(barStroke)\"/>"
+                    }
                 } else {
                     let localTextX = TreeSheetsLayout.textOffset(in: b, line: line)
                     let rtl = TreeSheetsLayout.isRTL(line.text)
@@ -307,7 +313,7 @@ public enum TreeSheetsVectorSVGRenderer {
                 let y = b.vshift + 2.0
                 let left = x + max(0.0, floor((glyphW - size) / 2.0))
                 let top = y + floor((b.lineH - size) / 2.0)
-                let color = firstLine.pieces.first?.color ?? c.color
+                let color = TreeSheetsLayout.resolvedCheckboxColor(for: b)
                 let fgHex = TreeSheetsColor.cssHex(color)
                 let checked = (firstScalar.value == 0x2611)
                 let (r, g, bl) = TreeSheetsColor.components(color)
@@ -317,7 +323,7 @@ public enum TreeSheetsVectorSVGRenderer {
                 out += "<rect x=\"\(fmt(x))\" y=\"\(fmt(y))\" width=\"\(fmt(glyphW))\" height=\"\(fmt(b.lineH + 1.0))\" fill=\"\(bgHex)\"/>"
                 out += "<circle cx=\"\(fmt(left + size / 2.0))\" cy=\"\(fmt(top + size / 2.0))\" r=\"\(fmt(size / 2.0))\" fill=\"\(checked ? fgHex : bgHex)\" stroke=\"\(fgHex)\" stroke-width=\"\(fmt(max(1.0, size / 9.0)))\"/>"
                 if checked {
-                    out += "<path d=\"M\(fmt(left + size * 0.27)) \(fmt(top + size * 0.5))l\(fmt(size * 0.16)) \(fmt(size * 0.18)) \(fmt(size * 0.32)) -\(fmt(size * 0.38))\" fill=\"none\" stroke=\"\(light ? "black" : "white")\" stroke-width=\"\(fmt(max(1.0, size / 8.0)))\"/>"
+                    out += "<path d=\"M\(fmt(left + size * 0.30)) \(fmt(top + size * 0.50))L\(fmt(left + size * 0.45)) \(fmt(top + size * 0.65))L\(fmt(left + size * 0.70)) \(fmt(top + size * 0.35))\" fill=\"none\" stroke=\"\(light ? "black" : "white")\" stroke-width=\"\(fmt(max(1.0, size / 6.0)))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
                 }
                 out += "</g>"
             }
@@ -426,6 +432,9 @@ public enum TreeSheetsVectorSVGRenderer {
         )
 
         out += "<g pointer-events=\"none\" fill=\"none\">"
+        if !options.fast && hasBorder && b.cell.background != 0xffffff {
+            out += "<path d=\"\(d)\" shape-rendering=\"\(shapeRendering)\" stroke=\"#ffffff\"/>"
+        }
         out += "<path d=\"\(d)\" shape-rendering=\"\(shapeRendering)\" stroke=\"\(innerStroke)\""
         if !options.fast && hasBorder {
             out += " stroke-dasharray=\"1 3\""

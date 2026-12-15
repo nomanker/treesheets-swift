@@ -617,23 +617,26 @@ public enum TreeSheetsExchange {
         }
 
         var doc = Sheet.makeEmpty(cols: 1, rows: 1)
-        if rootElement.name == "opml" {
+        if rootElement.name.lowercased() == "opml" {
             func importOutlines(from parentEl: ParsedXMLElement, into owner: inout Cell, depth: Int) throws {
                 if depth > TreeSheetsConstants.maxDepth {
                     throw TreeSheetsError.invalidDimensions("Grid nesting is too deep.")
                 }
-                let items = parentEl.elementChildren.filter { $0.name == "outline" }
+                let items = parentEl.elementChildren.filter { $0.name.lowercased() == "outline" }
                 guard !items.isEmpty else { return }
                 var g = try Grid(cols: 1, rows: items.count, styleCell: owner)
                 for (idx, itemEl) in items.enumerated() {
                     let label = itemEl.attributeValue("text") ?? itemEl.attributeValue("title") ?? ""
                     g.cells[idx].text = cleanTreeSheetsText(label)
+                    if let opmlNote = itemEl.attributeValue("_note"), !opmlNote.isEmpty {
+                        g.cells[idx].note = cleanTreeSheetsText(opmlNote)
+                    }
                     try importOutlines(from: itemEl, into: &g.cells[idx], depth: depth + 1)
                 }
                 owner.grid = g
             }
 
-            if let body = rootElement.elementChildren.first(where: { $0.name == "body" }) {
+            if let body = rootElement.elementChildren.first(where: { $0.name.lowercased() == "body" }) {
                 try importOutlines(from: body, into: &doc.root, depth: 0)
             }
             return doc
@@ -794,7 +797,8 @@ public enum TreeSheetsExchange {
             }
         }
 
-        renderCell(rootCell, path: basePath, headingDepth: rootCell.text.isEmpty ? 0 : 1, bulletDepth: nil)
+        let rootDisplay = results[basePath] ?? rootCell.text
+        renderCell(rootCell, path: basePath, headingDepth: rootDisplay.isEmpty ? 0 : 1, bulletDepth: nil)
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
     }
 }
