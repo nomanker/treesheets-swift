@@ -1107,10 +1107,10 @@ public final class SheetDocument {
         }
 
         anchor = nil
-        if s.x == 0 && s.y == 0 && !s.grid.isEmpty && ((dx < 0 && s.h == 0) || (dy < 0 && s.w == 0)) {
-            parent()
-            return
-        } else if size == 0 {
+        // `upstream/src/selection.h:314-354` (`Dir`):
+        // - Perpendicular arrow from a thin line (`size == 0`) wraps modulo `limit` into a 1-cell selection.
+        // - Parallel arrow along a thin line (`other == 0`) moves along the grid and stops at `0` / `limit - 1` (never exits to parent).
+        if size == 0 {
             pos = (pos + (d < 0 ? -1 : 0) + limit) % limit
             size = 1
         } else if other == 0 {

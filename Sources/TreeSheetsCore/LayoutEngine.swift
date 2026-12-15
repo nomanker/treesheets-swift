@@ -1912,4 +1912,50 @@ public enum TreeSheetsLayout {
             return false
         }
     }
+
+    // MARK: - C++ Rendering Parity Helpers (`upstream/src/text.h:848-975, 1028-1040`)
+
+    /// Resolves tiny micro-bar stroke color matching `upstream/src/text.h:942-952`:
+    /// search match (`0x0000ff` bright red) > filtered (`0xc0c0c0`) > tag foreground > default gray (`0x808080`).
+    public static func tinyLineColor(for box: LayoutBox, in sheet: Sheet) -> UInt32 {
+        if box.found { return 0x0000ff }
+        if box.filtered { return 0xc0c0c0 }
+        if let tag = sheet.tagColors(for: box.cell.text) { return tag.foreground }
+        return 0x808080
+    }
+
+    /// Computes horizontal `[start, end)` micro-bar segments for a tiny text line (`upstream/src/text.h:953-974`).
+    /// When `fast` is true, returns a single continuous bar; otherwise breaks at spaces/tabs into per-word bars.
+    public static func tinyLineWordSpans(for line: LayoutLine, fast: Bool) -> [(start: Double, end: Double)] {
+        guard line.width > 0 else { return [] }
+        if fast {
+            return [(0.0, line.width)]
+        }
+        var spans: [(Double, Double)] = []
+        var segStart: Int? = nil
+        var idx = 0
+        for scalar in line.text.unicodeScalars {
+            if scalar.value == 0x20 || scalar.value == 0x09 {
+                if let s = segStart {
+                    spans.append((Double(s), Double(idx)))
+                    segStart = nil
+                }
+            } else if segStart == nil {
+                segStart = idx
+            }
+            idx += 1
+        }
+        if let s = segStart {
+            spans.append((Double(s), Double(idx)))
+        }
+        return spans
+    }
+
+    /// Resolves checkbox foreground color matching `upstream/src/text.h:1028-1040` (`setforeground` before checkbox draw):
+    /// search match (`0x0000ff`) > filtered (`0xc0c0c0`) > first line piece color / cell color.
+    public static func resolvedCheckboxColor(for box: LayoutBox) -> UInt32 {
+        if box.found { return 0x0000ff }
+        if box.filtered { return 0xc0c0c0 }
+        return box.lines.first?.pieces.first?.color ?? box.cell.color
+    }
 }

@@ -1147,6 +1147,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Toggle Toolbar", command: "SHOWTBAR"))
         menu.addItem(item("Toggle Status Bar", command: "SHOWSBAR"))
         menu.addItem(item("Tabs at Bottom", command: "BOTTOMTABS"))
+        menu.addItem(item("Minimize to Tray", command: "TOTRAY"))
+        menu.addItem(item("Single-Click Restore from Tray", command: "SINGLETRAY"))
         menu.addItem(item("Minimize on Close", command: "MINCLOSE"))
         menu.addItem(item("Start Minimized", command: "STARTMINIMIZED"))
         menu.addItem(item("Global Shortcut (Ctrl+Alt+Shift+Space)", command: "GLOBALKEY"))

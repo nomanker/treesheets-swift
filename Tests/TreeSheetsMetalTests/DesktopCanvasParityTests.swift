@@ -1330,7 +1330,8 @@ final class DesktopCanvasParityTests: XCTestCase {
         XCTAssertLessThan(knobCenterPx.g, 25)
         XCTAssertLessThan(knobCenterPx.b, 25)
 
-        // Extra selection [1] dashed outline: top edge has BOTH dark dash pixels AND light gap pixels!
+        // Extra selection [1] (`upstream/src/grid.h:596-618` `DrawSelect(dc, s, false)`):
+        // solid 3pt black frame WITHOUT bottom-right corner knob (aligned to original C++ TreeSheets rather than TS fork dashed outline).
         let extraRect = try XCTUnwrap(
             TreeSheetsLayout.selectionRect(for: visScene.extraSelections[0], in: visLayout, sheet: visualSheet)
         )
@@ -1338,9 +1339,16 @@ final class DesktopCanvasParityTests: XCTestCase {
             inDocRect: CGRect(x: extraRect.minX + 4.0, y: extraRect.minY - 1.5, width: min(32.0, extraRect.width - 8.0), height: 2.0),
             scale: 2.0
         )
-        let hasDarkDash = extraTopStrip.contains { Int($0.r) < 50 && Int($0.g) < 50 && Int($0.b) < 50 }
-        let hasLightGap = extraTopStrip.contains { Int($0.r) > 180 && Int($0.g) > 180 && Int($0.b) > 180 }
-        XCTAssertTrue(hasDarkDash && hasLightGap, "Extra selection outline must render distinct dashed strokes")
+        XCTAssertFalse(extraTopStrip.isEmpty)
+        XCTAssertTrue(
+            extraTopStrip.allSatisfy { Int($0.r) < 50 && Int($0.g) < 50 && Int($0.b) < 50 },
+            "Extra selection top bar must be solid 3pt black matching upstream/src/grid.h:596-618"
+        )
+        let extraKnobOutside = visBuf.pixel(
+            x: Int((extraRect.maxX + 2.5) * 2.0),
+            y: Int((extraRect.maxY + 2.5) * 2.0)
+        )
+        XCTAssertGreaterThan(extraKnobOutside.r, 120, "Extra selection must NOT draw a black bottom-right corner knob (upstream/src/grid.h:619)")
 
         // draw == 2 mind-map connector between [2] header and [2, 1] ("LowerBranch") renders #808080 stroke pixels
         let treeParentBox = try XCTUnwrap(TreeSheetsLayout.box(for: [2], in: visLayout))
@@ -1578,7 +1586,8 @@ final class DesktopCanvasParityTests: XCTestCase {
             step("SELECTALL", keyCode: 0, chars: "a", unmod: "a", mods: [.command]),
             step("END", keyCode: 119),
 
-            // 5. Subgrid entry (`Shift+Enter` -> `ENTERGRID`) & arrow exit to parent at `(0,0)` thin line, plus `Escape` (`CANCELEDIT`)!
+            // 5. Subgrid entry (`Shift+Enter` -> `ENTERGRID`) & C++ Escape exit (`CANCELEDIT`, `upstream/src/selection.h:389-396`)!
+            //    Note: original C++ `selection.h:314-354` stays on `(0,0)` thin line on parallel boundary arrows instead of exiting to parent.
             step("UP", keyCode: 126),
             step("UP", keyCode: 126),
             step("LEFT", keyCode: 123),
@@ -1591,11 +1600,9 @@ final class DesktopCanvasParityTests: XCTestCase {
             step("MLEFT", keyCode: 123, mods: [.command]),
             step("MRIGHT", keyCode: 124, mods: [.command]),
             step("HOME", keyCode: 115),
-            step("UP", keyCode: 126), // top thin line (0,0,1,0) inside subgrid
-            step("LEFT", keyCode: 123), // Left at (0,0,1,0) exits to parent cell (1,1)!
+            step("CANCELEDIT", keyCode: 53, chars: "\u{1b}"), // Escape exits subgrid to parent cell (1,1)
             step("ENTERGRID", keyCode: 36, chars: "\r", mods: [.shift]),
-            step("LEFT", keyCode: 123), // left thin line (0,0,0,1) inside subgrid
-            step("UP", keyCode: 126), // Up at (0,0,0,1) exits to parent cell (1,1)!
+            step("CANCELEDIT", keyCode: 53, chars: "\u{1b}"), // Escape exits subgrid to parent cell (1,1)
 
             // 6. Inline editing: `Enter` (`ENTERCELL`), `⌘+Left/Right` word jump, `⌘+Shift+Left/Right` word select,
             //    `Up/Down` wrapped visual lines + outer edge exit, `⌘+Enter` (`PROGRESSCELL`), `⌥+Enter` (`ENTERCELL_JUMPTOSTART`), `F2`, `Tab`/`Shift+Tab`!
@@ -2231,18 +2238,21 @@ final class DesktopCanvasParityTests: XCTestCase {
         arrowDoc.arrow(dx: 0, dy: 1, shift: false, thin: true)
         XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1), "Down from bottom thin line wraps back to (0,0) in 1x1 grid")
 
-        // Top thin line (0,0, w:1, h:0) -> Left exits to parent `[0]`!
+        // Original C++ `upstream/src/selection.h:314-354` (`Dir`):
+        // Parallel arrow at `(0,0)` thin line boundary stays on `(0,0)` thin line (never exits to parent); Escape (`parent()`) exits to parent!
         arrowDoc.arrow(dx: 0, dy: -1, shift: false, thin: true)
         XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 0))
         arrowDoc.arrow(dx: -1, dy: 0, shift: false, thin: true)
-        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "Left from (0,0) horizontal thin line must exit to parent")
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 0), "Left from (0,0) horizontal thin line must stay clamped at boundary (upstream/src/selection.h:314-317)")
 
-        // Left thin line (0,0, w:0, h:1) -> Up exits to parent `[0]`!
+        // Left thin line (0,0, w:0, h:1) -> Up stays clamped at boundary; Left wraps perpendicularly!
         arrowDoc.choose(GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1))
         arrowDoc.arrow(dx: -1, dy: 0, shift: false, thin: true)
         XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 0, h: 1))
         arrowDoc.arrow(dx: 0, dy: -1, shift: false, thin: true)
-        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "Up from (0,0) vertical thin line must exit to parent")
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 0, h: 1), "Up from (0,0) vertical thin line must stay clamped at boundary (upstream/src/selection.h:314-317)")
+        arrowDoc.parent()
+        XCTAssertEqual(arrowDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "parent() exits nested subgrid to parent cell")
 
         // 2. Multi-row (2x3) thin-line wrap at top/bottom & parallel slide
         arrowDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 0)) // top thin line
@@ -2314,5 +2324,207 @@ final class DesktopCanvasParityTests: XCTestCase {
         // Zoom back out to overview (`view == []`): overview width MUST remain untouched at 120px!
         XCTAssertTrue(photoDoc.zoom(-1))
         XCTAssertEqual(shownDetailWidth(), 120, "Per-view keyboard picture resize in detail layer must preserve overview scale")
+    }
+
+    // MARK: - Wave 14: Original C++ (`upstream/src/*`) Metal Visual, Hover Badge, Tiny Bars, Colored Grid & Cmd+Click Link Parity
+
+    func testWave14UpstreamCppMetalVisualHoverBadgeAndLinkCursorParity() throws {
+        // 1. Primary 5x5 selection knob + 1pt gap + editing L-knob (`upstream/src/grid.h:596-625`)
+        var sheet = Sheet.makeEmpty(cols: 2, rows: 2, defaultWidth: 40)
+        sheet.root.modifyCell(at: [0]) { c in
+            c.text = "Primary"
+            c.note = "Hover Note"
+        }
+        sheet.root.modifyCell(at: [1]) { c in
+            c.text = "☑ TaskMatch"
+        }
+        var foldedChild = try Grid(cols: 1, rows: 1, defaultWidth: 40)
+        foldedChild.folded = true
+        foldedChild.cells[0].text = "Hidden"
+        sheet.root.modifyCell(at: [2]) { c in
+            c.text = "FoldOwner"
+            c.grid = foldedChild
+        }
+        var coloredSub = try Grid(cols: 2, rows: 2, defaultWidth: 40)
+        coloredSub.spacing = 3
+        var subLeaf = try Grid(cols: 1, rows: 1, defaultWidth: 40)
+        subLeaf.cells[0].text = "Leaf"
+        coloredSub.cells[0].text = "SubA"
+        coloredSub.cells[0].grid = subLeaf
+        coloredSub.cells[1].text = "SubB"
+        coloredSub.cells[2].text = "SubC"
+        coloredSub.cells[3].text = "SubD"
+        sheet.root.modifyCell(at: [3]) { c in
+            c.text = "=6*7"
+            c.type = 6
+            c.background = 0x404040 // non-white parent cell -> white underlay beneath dashed inner grid (`upstream/src/grid.h:312-316`)
+            c.grid = coloredSub
+        }
+        sheet.selection = GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1)
+
+        let doc = SheetDocument(doc: sheet, name: "wave14-visual.cts")
+        var cfg = CanvasHostConfiguration()
+        cfg.viewOptions.baseSize = 12.0
+        cfg.viewOptions.centered = false
+        cfg.viewOptions.fast = false
+        cfg.viewOptions.hoverShadow = true
+        cfg.viewOptions.thin = true
+
+        let view = MetalCanvasView(frame: NSRect(x: 0, y: 0, width: 640, height: 420), document: doc, configuration: cfg)
+        view.controller.contentsScale = 2.0
+        let renderer = try XCTUnwrap(view.renderer)
+        let layout = view.controller.currentLayout()
+
+        // 1a. Non-editing primary selection: 5x5 black knob at `(maxX-2, maxY-2)` with 1pt white gap at `(maxX-2.5, maxY+0.5)`!
+        let normalImg = try view.renderOffscreenImage()
+        let normalBuf = PixelBuffer(cgImage: normalImg)
+        let selRect = try XCTUnwrap(TreeSheetsLayout.selectionRect(for: sheet.selection!, in: layout, sheet: sheet))
+        let knobPx = normalBuf.pixel(x: Int((selRect.maxX + 1.0) * 2.0), y: Int((selRect.maxY + 1.0) * 2.0))
+        XCTAssertLessThan(knobPx.r, 25, "Primary selection corner knob must be solid black (upstream/src/grid.h:619-623)")
+        let gapPx = normalBuf.pixel(x: Int((selRect.maxX - 2.5) * 2.0), y: Int((selRect.maxY + 0.5) * 2.0))
+        XCTAssertGreaterThan(gapPx.r, 200, "1pt gap between bottom bar and 5x5 knob must remain clear (upstream/src/grid.h:604, 622)")
+
+        // 1b. Editing primary selection: L-shaped knob STILL visible while editing (`upstream/src/grid.h:619-623`)!
+        doc.begin(.end)
+        let editImg = try view.renderOffscreenImage()
+        let editBuf = PixelBuffer(cgImage: editImg)
+        let editKnobPx = editBuf.pixel(x: Int((selRect.maxX + 1.0) * 2.0), y: Int((selRect.maxY + 1.0) * 2.0))
+        XCTAssertLessThan(editKnobPx.r, 25, "Editing selection must keep corner L-knob (upstream/src/grid.h:619-623)")
+        doc.finish()
+
+        // 2. Dashed inner grid lines on colored parent cell `[3]` draw white contrast underlay (`upstream/src/grid.h:312-316`)
+        let subBox0 = try XCTUnwrap(TreeSheetsLayout.box(for: [3, 0], in: layout))
+        let subBox1 = try XCTUnwrap(TreeSheetsLayout.box(for: [3, 1], in: layout))
+        let innerLineX = subBox1.x - 0.5
+        let innerLinePixels = normalBuf.pixels(
+            inDocRect: CGRect(x: innerLineX - 0.5, y: subBox0.y + 2.0, width: 1.5, height: max(4.0, subBox0.h - 4.0)),
+            scale: 2.0
+        )
+        let hasWhiteUnderlay = innerLinePixels.contains { Int($0.r) > 235 && Int($0.g) > 235 && Int($0.b) > 235 }
+        XCTAssertTrue(hasWhiteUnderlay, "Non-white parent cell must render white underlay beneath dashed inner grid lines (upstream/src/grid.h:312-316)")
+        let svgColored = TreeSheetsVectorSVGRenderer.renderSVG(sheet: sheet, options: cfg.viewOptions)
+        XCTAssertTrue(svgColored.contains("stroke=\"#ffffff\""), "SVG export must also emit white underlay on colored parent dashed grid lines")
+
+        // 3. Hover over thin vertical border between `[0]` and `[1]` sets thin `hoveredSelection` & renders hover shade (`upstream/src/document.h:515-525`)
+        let box0 = try XCTUnwrap(TreeSheetsLayout.box(for: [0], in: layout))
+        let box1 = try XCTUnwrap(TreeSheetsLayout.box(for: [1], in: layout))
+        let borderDocPt = CGPoint(x: box1.x - 1.0, y: box0.y + box0.h * 0.5)
+        let borderViewPt = view.controller.presentedCamera.documentToScreen(borderDocPt)
+        XCTAssertTrue(view.controller.updateHover(at: borderViewPt))
+        XCTAssertEqual(view.controller.hoveredSelection?.w, 0, "Hovering vertical cell border must track thin GridSelection (upstream/src/document.h:515-525)")
+
+        // 4. Interactive badge hover highlights (fold `+`, checkbox, note triangle) active even with `hoverShadow == false` (`upstream/src/document.h:1746-1752`)
+        var noShadowCfg = cfg
+        noShadowCfg.viewOptions.hoverShadow = false
+        view.configuration = noShadowCfg
+
+        let box2 = try XCTUnwrap(TreeSheetsLayout.box(for: [2], in: layout))
+        let foldRect = try XCTUnwrap(TreeSheetsLayout.imageOrBadgeFrame(in: box2))
+        _ = view.controller.updateHover(at: view.controller.presentedCamera.documentToScreen(CGPoint(x: foldRect.midX, y: foldRect.midY)))
+        XCTAssertNotNil(view.controller.hoverFoldIconRect, "Hovering fold badge must populate hoverFoldIconRect")
+
+        let checkDocPt = CGPoint(x: box1.x + 6.0, y: box1.y + box1.vshift + 2.0 + box1.lineH * 0.5)
+        _ = view.controller.updateHover(at: view.controller.presentedCamera.documentToScreen(checkDocPt))
+        XCTAssertNotNil(view.controller.hoverCheckRect, "Hovering checkbox must populate hoverCheckRect")
+
+        let noteDocPt = CGPoint(x: box0.x + box0.w - 2.0, y: box0.y + 1.5)
+        _ = view.controller.updateHover(at: view.controller.presentedCamera.documentToScreen(noteDocPt))
+        XCTAssertNotNil(view.controller.hoverNoteRect, "Hovering note triangle must populate hoverNoteRect")
+        let noteHoverImg = try view.renderOffscreenImage()
+        let noteHoverBuf = PixelBuffer(cgImage: noteHoverImg)
+        let notePxX = Int((box0.x + box0.w - 1.0) * 2.0)
+        let notePxY = Int((box0.y + 0.5) * 2.0)
+        let notePx = noteHoverBuf.pixel(x: notePxX, y: notePxY)
+        XCTAssertGreaterThan(Int(notePx.b) - Int(notePx.r), 80, "Hovered note triangle must highlight in blue system accent (upstream/src/document.h:1750-1752)")
+        _ = view.controller.clearHover()
+
+        // 5. Search-matched (`0x0000ff` -> bright red `#ff0000`) & filtered (`0xc0c0c0`) checkbox color parity (`upstream/src/text.h:1028-1040`)
+        var searchOpts = cfg.viewOptions
+        searchOpts.search = "TaskMatch"
+        let searchLayout = TreeSheetsLayout.layout(sheet: sheet, options: searchOpts)
+        let searchScene = CanvasRenderScene(
+            sheet: sheet,
+            layoutRoot: searchLayout,
+            options: searchOpts,
+            viewportSize: CGSize(width: 640, height: 420),
+            contentsScale: 2.0
+        )
+        let searchBuf = PixelBuffer(cgImage: try renderer.renderOffscreen(scene: searchScene))
+        let searchBox1 = try XCTUnwrap(TreeSheetsLayout.box(for: [1], in: searchLayout))
+        let cbPixels = searchBuf.pixels(
+            inDocRect: CGRect(x: searchBox1.x, y: searchBox1.y, width: 16.0, height: searchBox1.lineH + 4.0),
+            scale: 2.0
+        )
+        let hasRedCheckbox = cbPixels.contains { Int($0.r) > 200 && Int($0.g) < 40 && Int($0.b) < 40 }
+        XCTAssertTrue(hasRedCheckbox, "Search-matched checkbox must render in bright red #ff0000 (upstream/src/text.h:1028-1040)")
+        let svgSearch = TreeSheetsVectorSVGRenderer.renderSVG(sheet: sheet, options: searchOpts)
+        XCTAssertTrue(svgSearch.contains("fill=\"#ff0000\" stroke=\"#ff0000\""), "SVG checkbox must turn bright red on search match")
+
+        // 6. Tiny micro-bars: search match (`0x0000ff`) > filtered (`0xc0c0c0`) > tag fg > default (`0x808080`) + `!fast` word breaks (`upstream/src/text.h:942-975`)
+        var tinySheet = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: 40)
+        tinySheet.setTag("TaggedTiny", background: 0xffffff, foreground: 0x00aa22)
+        var deepGrid = try Grid(cols: 1, rows: 3, defaultWidth: 40)
+        deepGrid.cells[0].text = "TaggedTiny"
+        deepGrid.cells[0].size = 8
+        deepGrid.cells[1].text = "foo bar"
+        deepGrid.cells[1].size = 8
+        deepGrid.cells[2].text = "MatchTiny"
+        deepGrid.cells[2].size = 8
+        var outer = try Grid(cols: 1, rows: 1, defaultWidth: 40)
+        outer.cells[0].text = "Outer"
+        outer.cells[0].grid = deepGrid
+        tinySheet.root.modifyCell(at: [0]) { $0.text = "Top"; $0.grid = outer }
+        var tinyOpts = ViewOptions()
+        tinyOpts.baseSize = 6.0 // forces deep cells into `tiny == true`
+        tinyOpts.shrink = true
+        tinyOpts.fast = false
+        tinyOpts.search = "MatchTiny"
+        let tinyLayout = TreeSheetsLayout.layout(
+            sheet: tinySheet,
+            options: tinyOpts,
+            filter: Set([[0, 0, 0], [0, 0, 2]]) // `[0, 0, 1]` ("foo bar") is filtered out!
+        )
+        let tinyTagBox = try XCTUnwrap(TreeSheetsLayout.box(for: [0, 0, 0], in: tinyLayout))
+        let tinyFilteredBox = try XCTUnwrap(TreeSheetsLayout.box(for: [0, 0, 1], in: tinyLayout))
+        let tinyFoundBox = try XCTUnwrap(TreeSheetsLayout.box(for: [0, 0, 2], in: tinyLayout))
+        XCTAssertTrue(tinyTagBox.tiny && tinyFilteredBox.tiny && tinyFoundBox.tiny)
+        XCTAssertEqual(TreeSheetsLayout.tinyLineColor(for: tinyTagBox, in: tinySheet), 0x00aa22)
+        XCTAssertEqual(TreeSheetsLayout.tinyLineColor(for: tinyFilteredBox, in: tinySheet), 0xc0c0c0)
+        XCTAssertEqual(TreeSheetsLayout.tinyLineColor(for: tinyFoundBox, in: tinySheet), 0x0000ff)
+        let spansNonFast = TreeSheetsLayout.tinyLineWordSpans(for: tinyFilteredBox.lines[0], fast: false)
+        XCTAssertEqual(spansNonFast.count, 2, "Non-fast tiny line 'foo bar' must split into 2 word micro-bars (upstream/src/text.h:958-974)")
+        XCTAssertEqual(spansNonFast[0].start, 0.0)
+        XCTAssertEqual(spansNonFast[0].end, 3.0)
+        XCTAssertEqual(spansNonFast[1].start, 4.0)
+        XCTAssertEqual(spansNonFast[1].end, 7.0)
+        let spansFast = TreeSheetsLayout.tinyLineWordSpans(for: tinyFilteredBox.lines[0], fast: true)
+        XCTAssertEqual(spansFast.count, 1)
+
+        // 7. Evaluated formula breadcrumbs in `CanvasRenderScene` (`upstream/src/document.h:454`)
+        doc.choose(GridSelection(grid: [3], x: 0, y: 0, w: 1, h: 1))
+        XCTAssertTrue(doc.zoom(2)) // view == [3, 0] -> ancestor [3] ("=6*7" -> "42") appears in breadcrumbs!
+        let zoomedScene = view.controller.buildRenderScene(caretVisible: true)
+        XCTAssertEqual(zoomedScene.formulaResults[[3]], "42")
+        XCTAssertEqual(
+            TreeSheetsLayout.breadcrumbs(for: zoomedScene.sheet, formulaResults: zoomedScene.formulaResults),
+            ["42"],
+            "Metal scene must evaluate formula breadcrumbs identically to PDF/SVG and C++ document.h:454"
+        )
+        XCTAssertTrue(doc.zoom(-2))
+
+        // 8. Hyperlink cursor requires Cmd modifier (`upstream/src/document.h:501-505`, `tscanvas.h:268, 283`)
+        var linkSheet = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: 60)
+        linkSheet.root.modifyCell(at: [0]) { c in
+            c.text = "OpenLink"
+            c.links = [TextLink(start: 0, length: 8, internalLink: false, target: "https://example.org")]
+        }
+        let linkDoc = SheetDocument(doc: linkSheet, name: "link-cursor.cts")
+        let linkController = CanvasInteractionController(document: linkDoc, configuration: cfg)
+        let linkLayout = linkController.currentLayout()
+        let linkBox = try XCTUnwrap(TreeSheetsLayout.box(for: [0], in: linkLayout))
+        let linkCaret = TreeSheetsLayout.caretRect(in: linkBox, scalarIndex: 3, options: cfg.viewOptions)
+        let linkViewPt = linkController.presentedCamera.documentToScreen(CGPoint(x: linkCaret.minX + 1.0, y: linkCaret.midY))
+        XCTAssertEqual(linkController.cursor(at: linkViewPt, modifiers: [], isSpacePressed: false), .arrow, "Plain hover over hyperlink must show arrow cursor")
+        XCTAssertEqual(linkController.cursor(at: linkViewPt, modifiers: [.command], isSpacePressed: false), .pointingHand, "Cmd+hover over hyperlink must show pointingHand cursor")
     }
 }

@@ -2299,6 +2299,10 @@ final class AgentSocketServer {
         case "triggerGlobalHotKey":
             workbench.toggleWindowViaGlobalHotKey()
 
+        case "triggerTrayClick":
+            let clicks = (args["clickCount"] as? Int) ?? 1
+            _ = workbench.trayIconController.handleTrayClick(clickCount: clicks)
+
         case "requestQuit":
             let responses = (args["responses"] as? [String]) ?? []
             let shouldTerminate = (args["terminate"] as? Bool) ?? false
@@ -2862,6 +2866,8 @@ final class AgentSocketServer {
             "statusMessage": workbench.statusMessage,
             "statusBarFields": workbench.statusBarFields(for: doc),
             "windowMinimized": workbench.isWindowMinimized,
+            "trayVisible": workbench.trayIconController.isVisible,
+            "recentFiles": workbench.settings.recentFiles,
             "globalHotKeyRegistered": workbench.globalHotKeyController.isRegistered,
             "findMode": workbench.findMode?.rawValue ?? NSNull(),
             "inspectorOpen": workbench.inspectorOpen,

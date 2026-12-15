@@ -181,10 +181,18 @@ public final class CanvasInteractionController {
 
     public private(set) var targetCamera: CanvasCamera = CanvasCamera()
     public private(set) var hoveredPath: CellPath? = nil
+    public private(set) var hoveredSelection: GridSelection? = nil
+    public private(set) var hoverFoldIconRect: CGRect? = nil
+    public private(set) var hoverCheckRect: CGRect? = nil
+    public private(set) var hoverNoteRect: CGRect? = nil
     public private(set) var imeState: IMECompositionState? = nil
     public private(set) var picturePreview: PictureResizePreview? = nil
     public private(set) var dragIndicator: DragDropIndicator? = nil
     public var externalDragIndicator: DragDropIndicator? = nil
+
+    public var hasBadgeHover: Bool {
+        hoverFoldIconRect != nil || hoverCheckRect != nil || hoverNoteRect != nil
+    }
 
     public private(set) var layoutComputationCount: Int = 0
 
@@ -193,6 +201,7 @@ public final class CanvasInteractionController {
     private var cachedLayoutKey: LayoutCacheKey? = nil
     private var cachedLayoutRoot: LayoutBox? = nil
     private var cachedDisplaySheet: Sheet? = nil
+    private var cachedFormulaResults: [CellPath: String] = [:]
 
     private var scrollX: Double = 0.0
     private var scrollY: Double = 0.0
@@ -444,6 +453,7 @@ public final class CanvasInteractionController {
         cachedLayoutKey = key
         cachedLayoutRoot = computed
         cachedDisplaySheet = (imeState != nil) ? displaySheet : nil
+        cachedFormulaResults = formulas
         return computed
     }
 
@@ -510,6 +520,11 @@ public final class CanvasInteractionController {
             camera: presentedCamera,
             extraSelections: effectiveExtras,
             hoveredPath: hoveredPath,
+            hoveredSelection: hoveredSelection,
+            hoverFoldIconRect: hoverFoldIconRect,
+            hoverCheckRect: hoverCheckRect,
+            hoverNoteRect: hoverNoteRect,
+            formulaResults: cachedFormulaResults,
             inlineEdit: inlineEditRenderState(caretVisible: caretVisible),
             picturePreview: picturePreview,
             dragIndicator: dragIndicator ?? externalDragIndicator,
@@ -1232,8 +1247,17 @@ public final class CanvasInteractionController {
     // MARK: - Hover & Cursor Resolution
 
     public func clearHover() -> Bool {
-        guard hoveredPath != nil else { return false }
+        let hadAny = (hoveredPath != nil)
+            || (hoveredSelection != nil)
+            || (hoverFoldIconRect != nil)
+            || (hoverCheckRect != nil)
+            || (hoverNoteRect != nil)
+        guard hadAny else { return false }
         hoveredPath = nil
+        hoveredSelection = nil
+        hoverFoldIconRect = nil
+        hoverCheckRect = nil
+        hoverNoteRect = nil
         return true
     }
 
@@ -1241,19 +1265,57 @@ public final class CanvasInteractionController {
     public func updateHover(at viewPoint: CGPoint) -> Bool {
         let layoutRoot = currentLayout()
         let docPoint = presentedCamera.screenToDocument(viewPoint)
-        let nextHover: CellPath?
-        if let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint),
-           hitBox.path != layoutRoot.path {
-            nextHover = hitBox.path
+        let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint)
+        let nextHoverPath: CellPath?
+        if let hitBox, hitBox.path != layoutRoot.path {
+            nextHoverPath = hitBox.path
         } else {
-            nextHover = nil
+            nextHoverPath = nil
         }
-        guard nextHover != hoveredPath else { return false }
-        hoveredPath = nextHover
+
+        // `upstream/src/document.h:515-525, 1741-1752`: track both cell & thin-border hover selections and interactive badge rects.
+        let nextHoverSel: GridSelection?
+        if let hitBox,
+           hitBox.path != layoutRoot.path,
+           TreeSheetsLayout.pictureFrame(in: hitBox)?.contains(docPoint) == true {
+            nextHoverSel = document.doc.selectionFor(path: hitBox.path)
+        } else {
+            nextHoverSel = TreeSheetsLayout.hitTestSelection(
+                in: layoutRoot,
+                sheet: document.doc,
+                at: docPoint,
+                thinEnabled: configuration.viewOptions.thin
+            )
+        }
+
+        var nextFoldRect: CGRect? = nil
+        var nextCheckRect: CGRect? = nil
+        var nextNoteRect: CGRect? = nil
+        if let hitBox, hitBox.path != layoutRoot.path {
+            if hitFoldBadge(in: hitBox, at: docPoint) {
+                nextFoldRect = TreeSheetsLayout.imageOrBadgeFrame(in: hitBox)
+            } else if hitCheckbox(in: hitBox, at: docPoint) {
+                nextCheckRect = checkboxCircleRect(in: hitBox)
+            } else if hitNoteTriangle(in: hitBox, isRoot: false, at: docPoint) {
+                nextNoteRect = CGRect(x: hitBox.x + hitBox.w - 6.0, y: hitBox.y - 1.0, width: 7.0, height: 7.0)
+            }
+        }
+
+        let changed = (nextHoverPath != hoveredPath)
+            || (nextHoverSel != hoveredSelection)
+            || (nextFoldRect != hoverFoldIconRect)
+            || (nextCheckRect != hoverCheckRect)
+            || (nextNoteRect != hoverNoteRect)
+        guard changed else { return false }
+        hoveredPath = nextHoverPath
+        hoveredSelection = nextHoverSel
+        hoverFoldIconRect = nextFoldRect
+        hoverCheckRect = nextCheckRect
+        hoverNoteRect = nextNoteRect
         return true
     }
 
-    /// Returns the hovered cell's note text for native AppKit tooltip display (`Drawing.tsx` `<title>{cell.note}</title>` parity).
+    /// Returns the hovered cell's note text for native AppKit tooltip display (`upstream/src/document.h:559-567`).
     public func tooltip(at viewPoint: CGPoint) -> String? {
         let layoutRoot = currentLayout()
         let docPoint = presentedCamera.screenToDocument(viewPoint)
@@ -1266,7 +1328,11 @@ public final class CanvasInteractionController {
         return hitBox.cell.note
     }
 
-    public func cursor(at viewPoint: CGPoint, isSpacePressed: Bool) -> NSCursor {
+    public func cursor(
+        at viewPoint: CGPoint,
+        modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags,
+        isSpacePressed: Bool
+    ) -> NSCursor {
         if case .panning = activeDrag {
             return .closedHand
         }
@@ -1303,10 +1369,12 @@ public final class CanvasInteractionController {
         }
         if let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint),
            hitBox.path != layoutRoot.path {
+            let cmdHeld = modifiers.contains(.command) || modifiers.contains(.control)
+            // `upstream/src/document.h:501-505` & `tscanvas.h:268, 283`: hand cursor over hyperlink only when Cmd/Ctrl is held.
             if hitFoldBadge(in: hitBox, at: docPoint)
                 || hitCheckbox(in: hitBox, at: docPoint)
                 || hitNoteTriangle(in: hitBox, isRoot: false, at: docPoint)
-                || TreeSheetsLayout.hitTestLink(in: hitBox, at: docPoint, options: configuration.viewOptions) != nil {
+                || (cmdHeld && TreeSheetsLayout.hitTestLink(in: hitBox, at: docPoint, options: configuration.viewOptions) != nil) {
                 return .pointingHand
             }
             if document.editing != nil, document.onePath == hitBox.path {
@@ -1406,6 +1474,22 @@ public final class CanvasInteractionController {
         let y = box.y + box.vshift + 2.0
         let rect = CGRect(x: x - 1.0, y: y - 1.0, width: max(6.0, glyphW) + 2.0, height: box.lineH + 2.0)
         return rect.contains(docPoint)
+    }
+
+    private func checkboxCircleRect(in box: LayoutBox) -> CGRect? {
+        guard !box.tiny,
+              let firstLine = box.lines.first,
+              let firstScalar = box.cell.text.unicodeScalars.first,
+              (firstScalar.value == 0x2610 || firstScalar.value == 0x2611) else {
+            return nil
+        }
+        let glyphW = TreeSheetsLayout.checkGlyphWidth(in: box, options: configuration.viewOptions)
+        let size = max(5.0, floor((box.lineH * 3.0) / 5.0))
+        let x = box.x + TreeSheetsLayout.textOffset(in: box, line: firstLine)
+        let y = box.y + box.vshift + 2.0
+        let left = x + max(0.0, floor((glyphW - size) / 2.0))
+        let top = y + floor((box.lineH - size) / 2.0)
+        return CGRect(x: left, y: top, width: size, height: size)
     }
 
     private func hitNoteTriangle(in box: LayoutBox, isRoot: Bool, at docPoint: CGPoint) -> Bool {
@@ -1699,30 +1783,14 @@ public final class CanvasInteractionController {
                 return .requestedCommand("EDITNOTE")
             }
 
-            if !opt && !shift,
+            // `upstream/src/document.h:1510-1520`: ONLY Cmd/Ctrl+Click (`isctrlshiftdrag == 1`) opens hyperlinks;
+            // plain click selects the cell (and clicking again enters inline text edit) without firing the URL.
+            if cmd && !opt && !shift,
                let link = TreeSheetsLayout.hitTestLink(in: box, at: docPoint, options: configuration.viewOptions) {
-                if cmd {
-                    document.choose(cellSel)
-                    lastObservedSelection = document.doc.selection
-                    lastReconciledSelection = document.doc.selection
-                    return openHyperlink(link)
-                }
-                // Plain click on link: select cell now, open link on pointer up if not dragged
                 document.choose(cellSel)
                 lastObservedSelection = document.doc.selection
                 lastReconciledSelection = document.doc.selection
-                activeDrag = .cellDrag(
-                    CellDragSession(
-                        start: cellSel,
-                        startViewPoint: viewPoint,
-                        kind: .range,
-                        moved: false,
-                        before: before,
-                        clickCaretUTF16: nil,
-                        pendingLink: link
-                    )
-                )
-                return .changedSelection
+                return openHyperlink(link)
             }
         }
 
@@ -2286,7 +2354,7 @@ public final class CanvasInteractionController {
                     to: pos,
                     copy: session.kind == .copy
                 )) ?? false
-                hoveredPath = nil
+                _ = clearHover()
                 lastObservedSelection = document.doc.selection
                 lastReconciledSelection = document.doc.selection
                 recomputeTargetCamera(clampScroll: true)
@@ -2343,6 +2411,7 @@ public final class CanvasInteractionController {
 
         case .cellDrag(let session):
             activeDrag = .none
+            _ = clearHover()
             if restoreSelection {
                 document.choose(session.before.last)
                 document.extraSelections = session.before.isEmpty ? [] : Array(session.before.dropLast())
@@ -2387,7 +2456,16 @@ public final class CanvasInteractionController {
             } else {
                 dragIndicator = nil
             }
-            updateHover(at: viewPoint)
+            hoveredSelection = pos
+            if let pos, pos.w > 0, pos.h > 0, let g = document.doc.cell(at: pos.grid)?.grid,
+               pos.x >= 0, pos.y >= 0, pos.x < g.cols, pos.y < g.rows {
+                hoveredPath = pos.grid + [pos.y * g.cols + pos.x]
+            } else {
+                hoveredPath = nil
+            }
+            hoverFoldIconRect = nil
+            hoverCheckRect = nil
+            hoverNoteRect = nil
 
         case .none:
             dragIndicator = nil

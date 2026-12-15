@@ -250,11 +250,13 @@ public enum TreeSheetsVectorPDFRenderer {
                 let ty = box.vshift + Double(lineIdx) * box.lineH
                 if box.tiny {
                     if line.width > 0 {
-                        ctx.setStrokeColor(cgColor(box.found ? 0x0000ff : 0x808080))
+                        ctx.setStrokeColor(cgColor(TreeSheetsLayout.tinyLineColor(for: box, in: sheet)))
                         ctx.setLineWidth(1.0)
                         let y = CGFloat(box.y + ty + 0.5)
-                        ctx.move(to: CGPoint(x: CGFloat(box.x), y: y))
-                        ctx.addLine(to: CGPoint(x: CGFloat(box.x + line.width), y: y))
+                        for span in TreeSheetsLayout.tinyLineWordSpans(for: line, fast: options.fast) {
+                            ctx.move(to: CGPoint(x: CGFloat(box.x + span.start), y: y))
+                            ctx.addLine(to: CGPoint(x: CGFloat(box.x + span.end), y: y))
+                        }
                         ctx.strokePath()
                     }
                 } else if !line.pieces.isEmpty {
@@ -349,7 +351,7 @@ public enum TreeSheetsVectorPDFRenderer {
                 let y = box.y + box.vshift + 2.0
                 let left = x + max(0.0, floor((glyphW - size) / 2.0))
                 let top = y + floor((box.lineH - size) / 2.0)
-                let color = firstLine.pieces.first?.color ?? c.color
+                let color = TreeSheetsLayout.resolvedCheckboxColor(for: box)
                 let checked = (firstScalar.value == 0x2611)
 
                 ctx.setFillColor(cgColor(box.bg))
@@ -366,12 +368,12 @@ public enum TreeSheetsVectorPDFRenderer {
                     let (r, g, b) = TreeSheetsColor.components(color)
                     let lum = Double(r) * 0.2126 + Double(g) * 0.7152 + Double(b) * 0.0722
                     ctx.setStrokeColor(cgColor(lum > 127.0 ? 0x000000 : 0xffffff))
-                    ctx.setLineWidth(CGFloat(max(1.0, size / 8.0)))
+                    ctx.setLineWidth(CGFloat(max(1.0, size / 6.0)))
                     ctx.setLineCap(.round)
                     ctx.setLineJoin(.round)
-                    ctx.move(to: CGPoint(x: left + size * 0.27, y: top + size * 0.50))
-                    ctx.addLine(to: CGPoint(x: left + size * 0.43, y: top + size * 0.68))
-                    ctx.addLine(to: CGPoint(x: left + size * 0.75, y: top + size * 0.30))
+                    ctx.move(to: CGPoint(x: left + size * 0.30, y: top + size * 0.50))
+                    ctx.addLine(to: CGPoint(x: left + size * 0.45, y: top + size * 0.65))
+                    ctx.addLine(to: CGPoint(x: left + size * 0.70, y: top + size * 0.35))
                     ctx.strokePath()
                 }
             }
@@ -559,30 +561,39 @@ public enum TreeSheetsVectorPDFRenderer {
             : (!options.fast && hasBorder ? 0xe5b7b0 : 0xf2dcd8)
 
         ctx.saveGState()
-        ctx.setStrokeColor(cgColor(innerColorNative, 1.0))
         ctx.setLineWidth(1.0)
+        func traceInnerGridLines() {
+            ctx.beginPath()
+            if s <= g.cols - s {
+                let y1 = CGFloat(first.y - m - Double(s))
+                let y2 = CGFloat(bottom + m + Double(s))
+                for col in s...(g.cols - s) {
+                    let at = CGFloat((col == g.cols ? right : b.children[col].x - 1.0) + 0.5)
+                    ctx.move(to: CGPoint(x: at, y: y1))
+                    ctx.addLine(to: CGPoint(x: at, y: y2))
+                }
+            }
+            if s <= g.rows - s {
+                let x1 = CGFloat(first.x - m - Double(s))
+                let x2 = CGFloat(right + m + Double(s))
+                for row in s...(g.rows - s) {
+                    let at = CGFloat((row == g.rows ? bottom : b.children[row * g.cols].y - 1.0) + 0.5)
+                    ctx.move(to: CGPoint(x: x1, y: at))
+                    ctx.addLine(to: CGPoint(x: x2, y: at))
+                }
+            }
+        }
+        // `upstream/src/grid.h:312-316`: solid white underlay beneath dashed inner grid lines on colored parent cells.
+        if !options.fast && hasBorder && b.cell.background != 0xffffff {
+            ctx.setStrokeColor(cgColor(0xffffff, 1.0))
+            traceInnerGridLines()
+            ctx.strokePath()
+        }
+        ctx.setStrokeColor(cgColor(innerColorNative, 1.0))
         if !options.fast && hasBorder {
             ctx.setLineDash(phase: 0.0, lengths: [1.0, 3.0])
         }
-        ctx.beginPath()
-        if s <= g.cols - s {
-            let y1 = CGFloat(first.y - m - Double(s))
-            let y2 = CGFloat(bottom + m + Double(s))
-            for col in s...(g.cols - s) {
-                let at = CGFloat((col == g.cols ? right : b.children[col].x - 1.0) + 0.5)
-                ctx.move(to: CGPoint(x: at, y: y1))
-                ctx.addLine(to: CGPoint(x: at, y: y2))
-            }
-        }
-        if s <= g.rows - s {
-            let x1 = CGFloat(first.x - m - Double(s))
-            let x2 = CGFloat(right + m + Double(s))
-            for row in s...(g.rows - s) {
-                let at = CGFloat((row == g.rows ? bottom : b.children[row * g.cols].y - 1.0) + 0.5)
-                ctx.move(to: CGPoint(x: x1, y: at))
-                ctx.addLine(to: CGPoint(x: x2, y: at))
-            }
-        }
+        traceInnerGridLines()
         ctx.strokePath()
         ctx.restoreGState()
 

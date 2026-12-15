@@ -111,6 +111,11 @@ public struct CanvasRenderScene: Sendable {
     public var camera: CanvasCamera
     public var extraSelections: [GridSelection]
     public var hoveredPath: CellPath?
+    public var hoveredSelection: GridSelection?
+    public var hoverFoldIconRect: CGRect?
+    public var hoverCheckRect: CGRect?
+    public var hoverNoteRect: CGRect?
+    public var formulaResults: [CellPath: String]
     public var inlineEdit: InlineEditRenderState?
     public var picturePreview: PictureResizePreview?
     public var dragIndicator: DragDropIndicator?
@@ -126,6 +131,11 @@ public struct CanvasRenderScene: Sendable {
         camera: CanvasCamera = CanvasCamera(),
         extraSelections: [GridSelection] = [],
         hoveredPath: CellPath? = nil,
+        hoveredSelection: GridSelection? = nil,
+        hoverFoldIconRect: CGRect? = nil,
+        hoverCheckRect: CGRect? = nil,
+        hoverNoteRect: CGRect? = nil,
+        formulaResults: [CellPath: String] = [:],
         inlineEdit: InlineEditRenderState? = nil,
         picturePreview: PictureResizePreview? = nil,
         dragIndicator: DragDropIndicator? = nil,
@@ -140,6 +150,11 @@ public struct CanvasRenderScene: Sendable {
         self.camera = camera
         self.extraSelections = extraSelections
         self.hoveredPath = hoveredPath
+        self.hoveredSelection = hoveredSelection
+        self.hoverFoldIconRect = hoverFoldIconRect
+        self.hoverCheckRect = hoverCheckRect
+        self.hoverNoteRect = hoverNoteRect
+        self.formulaResults = formulaResults
         self.inlineEdit = inlineEdit
         self.picturePreview = picturePreview
         self.dragIndicator = dragIndicator
@@ -695,8 +710,8 @@ public final class TreeSheetsMetalRenderer {
             )
         }
 
-        // Breadcrumbs when zoomed into a sub-view
-        let crumbs = TreeSheetsLayout.breadcrumbs(for: scene.sheet)
+        // Breadcrumbs when zoomed into a sub-view (including evaluated formulas, matching `upstream/src/document.h:454`)
+        let crumbs = TreeSheetsLayout.breadcrumbs(for: scene.sheet, formulaResults: scene.formulaResults)
         for (idx, crumb) in crumbs.enumerated() {
             let cx = 6.0 + Double(idx) * 12.0
             let cy = 14.0 + Double(idx) * 14.0
@@ -740,10 +755,7 @@ public final class TreeSheetsMetalRenderer {
                     )
                 )
             } else if c.draw != 0 && !box.tiny && (hasHeader || c.grid != nil) {
-                let isHovered = (scene.options.hoverShadow && scene.hoveredPath == box.path)
-                let shadowCol = isHovered ? SIMD4<Float>(0.0, 0.0, 0.0, 0.22) : .zero
-                let shadowBlur: Float = isHovered ? 5.0 : 0.0
-                let shadowOffY: Float = isHovered ? 1.5 : 0.0
+                // `upstream/src/cell.h:196-208`: bubble (`DS_BLOBSHIER`) & line (`DS_BLOBLINE`) pills draw flat rounded rects without extra drop shadow.
                 if c.draw == 1 {
                     frame.addSDF(
                         SDFRectInstance(
@@ -754,10 +766,7 @@ public final class TreeSheetsMetalRenderer {
                                 Float(box.minH + 2.0 * parentGap)
                             ),
                             fillColor: rgba(box.bg, alpha: 1.0),
-                            shadowColor: shadowCol,
-                            cornerRadius: Float(scene.options.roundness),
-                            shadowBlur: shadowBlur,
-                            shadowOffsetY: shadowOffY
+                            cornerRadius: Float(scene.options.roundness)
                         )
                     )
                 } else if hasHeader {
@@ -770,10 +779,7 @@ public final class TreeSheetsMetalRenderer {
                                 Float(box.th + 2.0 * parentGap + 2.0)
                             ),
                             fillColor: rgba(box.bg, alpha: 1.0),
-                            shadowColor: shadowCol,
-                            cornerRadius: Float(scene.options.roundness),
-                            shadowBlur: shadowBlur,
-                            shadowOffsetY: shadowOffY
+                            cornerRadius: Float(scene.options.roundness)
                         )
                     )
                 }
@@ -834,21 +840,25 @@ public final class TreeSheetsMetalRenderer {
                     }
                     if box.tiny {
                         if line.width > 0 && box.x + line.width >= cullMinX {
-                            let barColor: UInt32 = box.found ? 0x0000ff : 0x808080
+                            // `upstream/src/text.h:942-975`: searchfound -> red, filtered -> gray, tag -> tag fg, else 0x808080; word-segmented when `!fast`.
+                            let barColor = TreeSheetsLayout.tinyLineColor(for: box, in: scene.sheet)
+                            let barRGBA = rgba(barColor, alpha: 1.0)
                             let y = lineTop + 0.5
-                            frame.addSDF(
-                                SDFRectInstance(
-                                    rect: SIMD4<Float>(
-                                        Float(box.x),
-                                        Float(y),
-                                        Float(box.x + line.width),
-                                        Float(y)
-                                    ),
-                                    strokeColor: rgba(barColor, alpha: 1.0),
-                                    strokeWidth: 1.0,
-                                    shapeKind: .lineSegment
+                            for span in TreeSheetsLayout.tinyLineWordSpans(for: line, fast: scene.options.fast) {
+                                frame.addSDF(
+                                    SDFRectInstance(
+                                        rect: SIMD4<Float>(
+                                            Float(box.x + span.start),
+                                            Float(y),
+                                            Float(box.x + span.end),
+                                            Float(y)
+                                        ),
+                                        strokeColor: barRGBA,
+                                        strokeWidth: 1.0,
+                                        shapeKind: .lineSegment
+                                    )
                                 )
-                            )
+                            }
                         }
                     } else {
                         let textX = box.x + TreeSheetsLayout.textOffset(in: box, line: line)
@@ -967,11 +977,18 @@ public final class TreeSheetsMetalRenderer {
             )
         }
 
-        // Hover overlay (`Canvas.tsx:716-721`: only shown when `hoverShadow` is enabled or dragging a cell/drop indicator)
+        // Hover shade overlay (`upstream/src/document.h:515-525, 1741-1745`): supports both cell hover and thin-border hover
+        let resolvedHoverSelection: GridSelection? = {
+            if let explicit = scene.hoveredSelection {
+                return explicit
+            }
+            if let hoveredPath = scene.hoveredPath, hoveredPath != scene.layoutRoot.path {
+                return scene.sheet.selectionFor(path: hoveredPath)
+            }
+            return nil
+        }()
         if (scene.options.hoverShadow || scene.dragIndicator != nil),
-           let hoveredPath = scene.hoveredPath,
-           hoveredPath != scene.layoutRoot.path {
-            let hoverSel = scene.sheet.selectionFor(path: hoveredPath)
+           let hoverSel = resolvedHoverSelection {
             emitSelectionMark(
                 selection: hoverSel,
                 in: scene.layoutRoot,
@@ -1010,6 +1027,37 @@ public final class TreeSheetsMetalRenderer {
                 hover: false,
                 hoverShadow: false,
                 into: &frame
+            )
+        }
+
+        // Interactive badge hover highlights (`upstream/src/document.h:1746-1752`) — drawn after selections so hovered
+        // fold/checkbox/note badges stay clearly highlighted even on the selected cell.
+        let systemHighlight = SIMD4<Float>(0.0, 0.40, 0.80, 96.0 / 255.0)
+        if let foldRect = scene.hoverFoldIconRect, !foldRect.isEmpty {
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: simdRect(foldRect),
+                    fillColor: systemHighlight,
+                    cornerRadius: 2.0
+                )
+            )
+        }
+        if let checkRect = scene.hoverCheckRect, !checkRect.isEmpty {
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: simdRect(checkRect),
+                    fillColor: systemHighlight,
+                    cornerRadius: Float(min(checkRect.width, checkRect.height) * 0.5)
+                )
+            )
+        }
+        if let noteRect = scene.hoverNoteRect, !noteRect.isEmpty {
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: simdRect(noteRect),
+                    fillColor: SIMD4<Float>(0.0, 0.40, 0.80, 1.0),
+                    shapeKind: .noteTriangle
+                )
             )
         }
 
@@ -1152,7 +1200,7 @@ public final class TreeSheetsMetalRenderer {
                     )
                 }
 
-                if r > 0.5 && signY != 0.0 {
+                if r > 0.01 && signY != 0.0 {
                     let segments = 6
                     for seg in 0..<segments {
                         let t0 = Double(seg) / Double(segments)
@@ -1198,6 +1246,9 @@ public final class TreeSheetsMetalRenderer {
         let innerColor = rgba(innerColorNative, alpha: 1.0)
         let dashOn: Float = (!options.fast && hasBorder) ? 1.0 : 0.0
         let dashOff: Float = (!options.fast && hasBorder) ? 3.0 : 0.0
+        // `upstream/src/grid.h:312-316`: draw solid white grid lines beneath dashed inner lines on non-white parent cells for contrast.
+        let needsWhiteUnderlay = (!options.fast && hasBorder && b.cell.background != 0xffffff)
+        let whiteUnderlay = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
 
         if s <= g.cols - s {
             let y1 = first.y - m - Double(s)
@@ -1231,6 +1282,16 @@ public final class TreeSheetsMetalRenderer {
                         segY1 = y1 + steps * period
                     } else {
                         segY1 = clampedY1
+                    }
+                    if needsWhiteUnderlay {
+                        frame.addSDF(
+                            SDFRectInstance(
+                                rect: SIMD4<Float>(Float(at), Float(segY1), Float(at), Float(clampedY2)),
+                                strokeColor: whiteUnderlay,
+                                strokeWidth: 1.0,
+                                shapeKind: .lineSegment
+                            )
+                        )
                     }
                     frame.addSDF(
                         SDFRectInstance(
@@ -1278,6 +1339,16 @@ public final class TreeSheetsMetalRenderer {
                         segX1 = x1 + steps * period
                     } else {
                         segX1 = clampedX1
+                    }
+                    if needsWhiteUnderlay {
+                        frame.addSDF(
+                            SDFRectInstance(
+                                rect: SIMD4<Float>(Float(segX1), Float(at), Float(clampedX2), Float(at)),
+                                strokeColor: whiteUnderlay,
+                                strokeWidth: 1.0,
+                                shapeKind: .lineSegment
+                            )
+                        )
                     }
                     frame.addSDF(
                         SDFRectInstance(
@@ -1359,7 +1430,8 @@ public final class TreeSheetsMetalRenderer {
         let y = box.y + box.vshift + 2.0
         let left = x + max(0.0, floor((glyphW - size) / 2.0))
         let top = y + floor((box.lineH - size) / 2.0)
-        let color = line.pieces.first?.color ?? box.cell.color
+        // `upstream/src/text.h:1028-1040`: search match & filter colors apply to checkboxes as well as text.
+        let color = TreeSheetsLayout.resolvedCheckboxColor(for: box)
         let checked = (box.cell.text.unicodeScalars.first?.value == 0x2611)
 
         // Mask underlying ☐/☑ glyph
@@ -1384,15 +1456,16 @@ public final class TreeSheetsMetalRenderer {
         )
 
         if checked {
+            // `upstream/src/text.h:888-892`: tick polyline (0.30, 0.50) -> (0.45, 0.65) -> (0.70, 0.35), stroke max(1, size/6)
             let (r, g, b) = TreeSheetsColor.components(color)
             let lum = Double(r) * 0.2126 + Double(g) * 0.7152 + Double(b) * 0.0722
             let tickCol: SIMD4<Float> = (lum > 127.0)
                 ? SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
                 : SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
-            let p0 = (x: left + size * 0.27, y: top + size * 0.50)
-            let p1 = (x: left + size * 0.43, y: top + size * 0.68)
-            let p2 = (x: left + size * 0.75, y: top + size * 0.30)
-            let strokeW = Float(max(1.0, size / 8.0))
+            let p0 = (x: left + size * 0.30, y: top + size * 0.50)
+            let p1 = (x: left + size * 0.45, y: top + size * 0.65)
+            let p2 = (x: left + size * 0.70, y: top + size * 0.35)
+            let strokeW = Float(max(1.0, size / 6.0))
             frame.addSDF(
                 SDFRectInstance(
                     rect: SIMD4<Float>(Float(p0.x), Float(p0.y), Float(p1.x), Float(p1.y)),
@@ -1462,7 +1535,7 @@ public final class TreeSheetsMetalRenderer {
             let bw = (vertical ? 3.0 : p.w) + 2.0 * expand
             let bh = (vertical ? p.h : 3.0) + 2.0 * expand
             let fill = hover
-                ? SIMD4<Float>(0.5, 0.5, 0.5, 0.22)
+                ? SIMD4<Float>(0.5, 0.5, 0.5, 56.0 / 255.0)
                 : SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
             frame.addSDF(
                 SDFRectInstance(
@@ -1479,63 +1552,57 @@ public final class TreeSheetsMetalRenderer {
         let h = Double(rect.height)
 
         if hover {
+            // `upstream/src/document.h:515-521, 1741-1745`: hover shade uses flat `rgba(128,128,128, 56/255)` over inflated cell rect.
             frame.addSDF(
                 SDFRectInstance(
                     rect: SIMD4<Float>(Float(x - 1.0), Float(y - 1.0), Float(w + 2.0), Float(h + 2.0)),
-                    fillColor: SIMD4<Float>(0.5, 0.5, 0.5, 0.22),
-                    shadowColor: hoverShadow ? SIMD4<Float>(0.0, 0.0, 0.0, 0.20) : .zero,
-                    cornerRadius: 0.0,
-                    shadowBlur: hoverShadow ? 4.0 : 0.0,
-                    shadowOffsetY: hoverShadow ? 1.0 : 0.0
+                    fillColor: SIMD4<Float>(0.5, 0.5, 0.5, 56.0 / 255.0)
                 )
             )
             return
         }
 
         let black = SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
+        // Exact `upstream/src/grid.h:596-625` (`DrawSelect`):
+        // - Primary selection (`knob = 1`): 3pt solid frame (2pt while `editing`), with bottom-right corner knob
+        //   formed by `(x+w, y+h-2, 3, 5)` + `(x+w-2, y+h-2+2*te, 2, 5-2*te)` (5x5 square with 1pt gap when not editing, L-knob while editing).
+        // - Extra selections (`primary == false`, `knob = 0`, `te = 0`): solid 3pt black frame without knob.
+        let te: Double = (primary && editing) ? 1.0 : 0.0
+        let knob: Double = primary ? 1.0 : 0.0
 
-        // Scattered multi-selection (`extraSelections`): crisp dashed outline without bottom-right knob
-        if !primary {
-            frame.addSDF(
-                SDFRectInstance(
-                    rect: SIMD4<Float>(Float(x - 1.0), Float(y - 1.0), Float(w + 2.0), Float(h + 2.0)),
-                    fillColor: .zero,
-                    strokeColor: black,
-                    strokeWidth: 2.0,
-                    dashOn: 4.0,
-                    dashOff: 2.5
-                )
-            )
-            return
-        }
-
-        let te = editing ? 1.0 : 0.0
-
-        // Exact TreeSheets 4-edge primary selection frame (thick 3pt when not editing, thin 2pt when inline editing) + 6x6 black bottom-right fill knob
+        // Top bar: (x - 2, y - 2, w + 4, 3 - te)
         frame.addSDF(SDFRectInstance(
             rect: SIMD4<Float>(Float(x - 2.0), Float(y - 2.0), Float(w + 4.0), Float(3.0 - te)),
             fillColor: black
         ))
+        // Bottom bar: (x - 2, y - 1 + h + te, w + 4 - 5 * knob, 3 - te)
         frame.addSDF(SDFRectInstance(
-            rect: SIMD4<Float>(Float(x - 2.0), Float(y - 1.0 + h + te), Float(max(0.0, w + 4.0 - (editing ? 0.0 : 5.0))), Float(3.0 - te)),
+            rect: SIMD4<Float>(Float(x - 2.0), Float(y - 1.0 + h + te), Float(max(0.0, w + 4.0 - 5.0 * knob)), Float(3.0 - te)),
             fillColor: black
         ))
+        // Left bar: (x - 2, y + 1 - te, 3 - te, h - 2 + 2 * te)
         frame.addSDF(SDFRectInstance(
             rect: SIMD4<Float>(Float(x - 2.0), Float(y + 1.0 - te), Float(3.0 - te), Float(max(0.0, h - 2.0 + 2.0 * te))),
             fillColor: black
         ))
+        // Right bar: (x - 1 + w + te, y + 1 - te, 3 - te, h - 2 + 2 * te - (2 + te) * knob)
         frame.addSDF(SDFRectInstance(
             rect: SIMD4<Float>(
                 Float(x - 1.0 + w + te),
                 Float(y + 1.0 - te),
                 Float(3.0 - te),
-                Float(max(0.0, h - 2.0 + 2.0 * te - (editing ? 0.0 : 2.0)))
+                Float(max(0.0, h - 2.0 + 2.0 * te - (2.0 + te) * knob))
             ),
             fillColor: black
         ))
-        if !editing {
+        if primary {
+            // Bottom-right resize/drag knob (`upstream/src/grid.h:619-623`)
             frame.addSDF(SDFRectInstance(
-                rect: SIMD4<Float>(Float(x + w - 3.0), Float(y + h - 3.0), 6.0, 6.0),
+                rect: SIMD4<Float>(Float(x + w), Float(y + h - 2.0), 3.0, 5.0),
+                fillColor: black
+            ))
+            frame.addSDF(SDFRectInstance(
+                rect: SIMD4<Float>(Float(x + w - 2.0), Float(y + h - 2.0 + 2.0 * te), 2.0, Float(5.0 - 2.0 * te)),
                 fillColor: black
             ))
         }

@@ -554,25 +554,30 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         trackingAreaRef = area
     }
 
-    private func refreshCursor(at topLeftPoint: CGPoint) {
-        let resolved = controller.cursor(at: topLeftPoint, isSpacePressed: false)
+    private func refreshCursor(
+        at topLeftPoint: CGPoint,
+        modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags
+    ) {
+        let resolved = controller.cursor(at: topLeftPoint, modifiers: modifiers, isSpacePressed: false)
         resolved.set()
     }
 
     override public func cursorUpdate(with event: NSEvent) {
         let pt = topLeftViewPoint(for: event)
-        refreshCursor(at: pt)
+        refreshCursor(at: pt, modifiers: event.modifierFlags)
     }
 
     override public func mouseMoved(with event: NSEvent) {
         let pt = topLeftViewPoint(for: event)
+        let hadBadgeHover = controller.hasBadgeHover
         let changed = controller.updateHover(at: pt)
         let nextTooltip = controller.tooltip(at: pt)
         if self.toolTip != nextTooltip {
             self.toolTip = nextTooltip
         }
-        refreshCursor(at: pt)
-        if changed && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil) {
+        refreshCursor(at: pt, modifiers: event.modifierFlags)
+        // `upstream/src/document.h:1746-1752`: badge hover highlights repaint even when `hoverShadow` is off.
+        if changed && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil || hadBadgeHover || controller.hasBadgeHover) {
             requestRender()
         }
     }
@@ -581,7 +586,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         if self.toolTip != nil {
             self.toolTip = nil
         }
-        if controller.clearHover() && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil) {
+        let hadBadgeHover = controller.hasBadgeHover
+        if controller.clearHover() && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil || hadBadgeHover) {
             requestRender()
         }
         NSCursor.arrow.set()
@@ -743,7 +749,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             let mouseInWin = win.mouseLocationOutsideOfEventStream
             let pt = topLeftViewPoint(fromWindowPoint: mouseInWin)
             if bounds.contains(convert(mouseInWin, from: nil)) {
-                refreshCursor(at: pt)
+                refreshCursor(at: pt, modifiers: event.modifierFlags)
             }
         }
     }
