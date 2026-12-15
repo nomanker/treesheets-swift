@@ -1,0 +1,788 @@
+import Foundation
+import CoreGraphics
+
+/// Row-major cell index path from the document root (`[]` refers to `Sheet.root`).
+public typealias CellPath = [Int]
+
+public enum TreeSheetsConstants {
+    public static let ctsVersion: UInt8 = 31
+    public static let maxCells: Int = 4 * 1024 * 1024
+    public static let maxDepth: Int = 500
+    public static let defaultRootBackground: UInt32 = 0xccdce2
+    public static let defaultCellBackground: UInt32 = 0xffffff
+    public static let defaultGridBorder: UInt32 = 0xa0a0a0
+    public static let defaultLinkColor: UInt32 = 0xcc6600
+}
+
+public enum TreeSheetsError: LocalizedError, Equatable {
+    case invalidMagic
+    case newerVersion(UInt8)
+    case unknownEncryptionMethod(UInt8)
+    case passwordRequired
+    case invalidEncryptionHeader
+    case incorrectPasswordOrDamagedFile
+    case corruptedFile(String)
+    case invalidDimensions(String)
+    case missingSelection
+    case scriptError(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidMagic:
+            return "Not a TreeSheets file."
+        case .newerVersion(let v):
+            return "File of newer version (\(v))."
+        case .unknownEncryptionMethod(let m):
+            return "Unknown encryption method (\(m))."
+        case .passwordRequired:
+            return "Password required."
+        case .invalidEncryptionHeader:
+            return "Invalid encryption header."
+        case .incorrectPasswordOrDamagedFile:
+            return "Incorrect password or damaged file."
+        case .corruptedFile(let detail):
+            return detail
+        case .invalidDimensions(let detail):
+            return detail
+        case .missingSelection:
+            return "This operation requires a selection."
+        case .scriptError(let detail):
+            return detail
+        }
+    }
+}
+
+/// Text style bit flags matching upstream TreeSheets & CTS format.
+public struct TextStyleFlags: OptionSet, Hashable, Codable, Sendable {
+    public let rawValue: UInt32
+    public init(rawValue: UInt32) { self.rawValue = rawValue }
+
+    public static let bold          = TextStyleFlags(rawValue: 1 << 0) // 1
+    public static let italic        = TextStyleFlags(rawValue: 1 << 1) // 2
+    public static let fixed         = TextStyleFlags(rawValue: 1 << 2) // 4 (monospace / code)
+    public static let underline     = TextStyleFlags(rawValue: 1 << 3) // 8
+    public static let strikethrough = TextStyleFlags(rawValue: 1 << 4) // 16
+}
+
+/// Cell semantic type in TreeSheets (`0` = data, `1..5` = program operations, `6` = evaluated `=` formula).
+public enum CellType: UInt8, Hashable, Codable, Sendable {
+    case data = 0
+    case code = 1
+    case vardef = 2
+    case varuse = 3
+    case viewh = 4
+    case viewv = 5
+    case formula = 6
+}
+
+public struct GridSelection: Hashable, Codable, Sendable {
+    public var grid: CellPath
+    public var x: Int
+    public var y: Int
+    public var w: Int
+    public var h: Int
+
+    public init(grid: CellPath = [], x: Int = 0, y: Int = 0, w: Int = 1, h: Int = 1) {
+        self.grid = grid
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+    }
+
+    /// True when either `w == 0` or `h == 0` (thin insertion line between columns or rows).
+    public var isThin: Bool {
+        w == 0 || h == 0
+    }
+}
+
+/// Unicode scalar (UTF-32 code point) span inside `Cell.text`, matching JS `[...text]` & CTS format.
+public struct TextRun: Hashable, Codable, Sendable {
+    public var start: Int
+    public var length: Int
+    public var style: UInt32
+    public var color: UInt32?
+
+    public init(start: Int, length: Int, style: UInt32, color: UInt32? = nil) {
+        self.start = start
+        self.length = length
+        self.style = style
+        self.color = color
+    }
+}
+
+/// Hyperlink span in Unicode scalar offsets inside `Cell.text`.
+public struct TextLink: Hashable, Codable, Sendable {
+    public var start: Int
+    public var length: Int
+    public var internalLink: Bool
+    public var target: String
+
+    public init(start: Int, length: Int, internalLink: Bool, target: String) {
+        self.start = start
+        self.length = length
+        self.internalLink = internalLink
+        self.target = target
+    }
+}
+
+public struct Grid: Hashable, Codable, Sendable {
+    public var cols: Int
+    public var rows: Int
+    public var widths: [Int]
+    public var border: UInt32
+    public var spacing: Int
+    public var folded: Bool
+    public var cells: [Cell]
+
+    public init(
+        cols: Int,
+        rows: Int,
+        styleCell: Cell? = nil,
+        defaultWidth: Int = 80,
+        border: UInt32 = TreeSheetsConstants.defaultGridBorder,
+        spacing: Int = 3,
+        folded: Bool = false,
+        cells: [Cell]? = nil
+    ) throws {
+        guard cols >= 1, rows >= 1, cols * rows <= TreeSheetsConstants.maxCells else {
+            throw TreeSheetsError.invalidDimensions("Invalid grid dimensions (\(cols)x\(rows)).")
+        }
+        self.cols = cols
+        self.rows = rows
+        self.widths = Array(repeating: max(5, defaultWidth), count: cols)
+        self.border = border & 0xffffff
+        self.spacing = max(0, min(spacing, 32))
+        self.folded = folded
+        if let cells {
+            guard cells.count == cols * rows else {
+                throw TreeSheetsError.invalidDimensions("Grid cells count mismatch.")
+            }
+            self.cells = cells
+        } else {
+            self.cells = (0..<(cols * rows)).map { _ in Cell(inheritingStyleFrom: styleCell) }
+        }
+    }
+
+    public subscript(col: Int, row: Int) -> Cell {
+        get { cells[row * cols + col] }
+        set { cells[row * cols + col] = newValue }
+    }
+}
+
+public struct Cell: Hashable, Codable, Sendable {
+    public var nodeId: String?
+    public var markdown: String?
+    public var text: String
+    public var type: UInt8
+    public var background: UInt32
+    public var color: UInt32
+    public var draw: UInt8
+    public var align: UInt8
+    public var valign: UInt8
+    public var vertical: Bool
+    public var note: String
+    public var size: Int32
+    public var style: UInt32
+    public var image: Int
+    public var edited: Int64
+    public var runs: [TextRun]
+    public var links: [TextLink]
+    public var grid: Grid?
+
+    public init(
+        inheritingStyleFrom template: Cell? = nil,
+        text: String = "",
+        type: UInt8 = 0,
+        note: String = "",
+        image: Int = -1,
+        edited: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        runs: [TextRun] = [],
+        links: [TextLink] = [],
+        grid: Grid? = nil
+    ) {
+        self.nodeId = nil
+        self.markdown = nil
+        self.text = text
+        self.type = type
+        self.background = template?.background ?? TreeSheetsConstants.defaultCellBackground
+        self.color = template?.color ?? 0x000000
+        self.draw = template?.draw ?? 0
+        self.align = template?.align ?? 0
+        self.valign = template?.valign ?? 0
+        self.vertical = template?.vertical ?? true
+        self.note = note
+        self.size = template?.size ?? 0
+        self.style = template?.style ?? 0
+        self.image = image
+        self.edited = edited
+        self.runs = runs
+        self.links = links
+        self.grid = grid
+    }
+
+    public var isVacant: Bool {
+        text.isEmpty && note.isEmpty && grid == nil && image < 0 && markdown == nil && nodeId == nil
+    }
+}
+
+public enum PictureFormat: Character, Hashable, Codable, Sendable {
+    case png = "I"
+    case jpeg = "J"
+
+    public var asciiByte: UInt8 {
+        switch self {
+        case .png: return 73  // 'I'
+        case .jpeg: return 74 // 'J'
+        }
+    }
+
+    public var fileExtension: String {
+        switch self {
+        case .png: return "png"
+        case .jpeg: return "jpg"
+        }
+    }
+
+    public var mimeType: String {
+        switch self {
+        case .png: return "image/png"
+        case .jpeg: return "image/jpeg"
+        }
+    }
+}
+
+public struct PictureLevels: Hashable, Codable, Sendable {
+    public var base: Double
+    public var scales: [Int: Double]
+
+    public init(base: Double, scales: [Int: Double] = [:]) {
+        self.base = base
+        self.scales = scales
+    }
+}
+
+public struct Picture: Hashable, Codable, Sendable {
+    public var format: PictureFormat
+    public var scale: Double
+    public var bytes: Data
+    public var levels: PictureLevels?
+
+    public init(format: PictureFormat, scale: Double = 1.0, bytes: Data, levels: PictureLevels? = nil) {
+        self.format = format
+        self.scale = scale
+        self.bytes = bytes
+        self.levels = levels
+    }
+}
+
+public struct TagEntry: Hashable, Codable, Sendable {
+    public var name: String
+    public var background: UInt32
+    public var foreground: UInt32
+
+    public init(name: String, background: UInt32 = 0xffffff, foreground: UInt32 = 0xff0000) {
+        self.name = name
+        self.background = background
+        self.foreground = foreground
+    }
+}
+
+public struct Sheet: Hashable, Codable, Sendable {
+    public var root: Cell
+    public var images: [Picture]
+    public var tags: [TagEntry]
+    public var selection: GridSelection?
+    public var view: CellPath
+    public var autoExport: UInt8
+
+    public init(
+        root: Cell,
+        images: [Picture] = [],
+        tags: [TagEntry] = [],
+        selection: GridSelection? = GridSelection(),
+        view: CellPath = [],
+        autoExport: UInt8 = 0
+    ) {
+        self.root = root
+        self.images = images
+        self.tags = tags
+        self.selection = selection
+        self.view = view
+        self.autoExport = autoExport
+    }
+
+    public static func makeEmpty(cols: Int = 10, rows: Int? = nil, defaultWidth: Int = 80) -> Sheet {
+        var root = Cell()
+        root.background = TreeSheetsConstants.defaultRootBackground
+        root.grid = try! Grid(cols: cols, rows: rows ?? cols, styleCell: root, defaultWidth: defaultWidth)
+        return Sheet(root: root, images: [], tags: [], selection: GridSelection(), view: [], autoExport: 0)
+    }
+
+    public func tagColors(for name: String) -> (background: UInt32, foreground: UInt32)? {
+        guard let found = tags.first(where: { $0.name == name }) else { return nil }
+        return (found.background, found.foreground)
+    }
+
+    public mutating func setTag(_ name: String, background: UInt32 = 0xffffff, foreground: UInt32 = 0xff0000) {
+        if let idx = tags.firstIndex(where: { $0.name == name }) {
+            tags[idx].background = background
+            tags[idx].foreground = foreground
+        } else {
+            tags.append(TagEntry(name: name, background: background, foreground: foreground))
+        }
+    }
+}
+
+// MARK: - Encryption Protection State
+
+public struct CTSProtection: Hashable, Sendable {
+    public var key: Data
+    public var salt: Data
+    public var memory: UInt32
+    public var passes: UInt32
+
+    public init(key: Data, salt: Data, memory: UInt32 = 65536, passes: UInt32 = 3) {
+        self.key = key
+        self.salt = salt
+        self.memory = memory
+        self.passes = passes
+    }
+}
+
+// MARK: - Text Caret & Print Settings
+
+/// UTF-16 or Unicode-scalar caret state for inline cell editing (`start` <= `end`, `backward` tracks focus side).
+public struct Caret: Hashable, Codable, Sendable {
+    public var start: Int
+    public var end: Int
+    public var backward: Bool
+
+    public init(start: Int = 0, end: Int? = nil, backward: Bool = false) {
+        self.start = start
+        self.end = end ?? start
+        self.backward = backward
+    }
+}
+
+public enum PrintPaperSize: String, CaseIterable, Hashable, Codable, Sendable {
+    case a3 = "A3"
+    case a4 = "A4"
+    case a5 = "A5"
+    case letter = "Letter"
+    case legal = "Legal"
+    case tabloid = "Tabloid"
+
+    public var sizeInPoints: CGSize {
+        switch self {
+        case .a3: return CGSize(width: 841.89, height: 1190.55)
+        case .a4: return CGSize(width: 595.28, height: 841.89)
+        case .a5: return CGSize(width: 419.53, height: 595.28)
+        case .letter: return CGSize(width: 612, height: 792)
+        case .legal: return CGSize(width: 612, height: 1008)
+        case .tabloid: return CGSize(width: 792, height: 1224)
+        }
+    }
+}
+
+public struct PrintSettings: Hashable, Codable, Sendable {
+    public var paper: PrintPaperSize
+    public var landscape: Bool
+    public var marginMM: Double
+    public var scaleWidthPixels: Double
+
+    public init(
+        paper: PrintPaperSize? = nil,
+        landscape: Bool = false,
+        marginMM: Double = 0,
+        scaleWidthPixels: Double = 0
+    ) {
+        if let paper {
+            self.paper = paper
+        } else {
+            let region = Locale.current.region?.identifier ?? ""
+            self.paper = (region == "US" || region == "CA") ? .letter : .a4
+        }
+        self.landscape = landscape
+        self.marginMM = marginMM
+        self.scaleWidthPixels = scaleWidthPixels
+    }
+}
+
+// MARK: - Layout Types (Shared Contract between LayoutEngine, MetalRenderer, VectorPDFRenderer & Canvas)
+
+public struct ViewOptions: Hashable, Codable, Sendable {
+    public var pdf: Bool
+    public var font: String
+    public var fixedFont: String
+    public var baseSize: Double
+    public var shrink: Bool
+    public var roundness: Double
+    public var centered: Bool
+    public var fast: Bool
+    public var innerBorder: Bool
+    public var thin: Bool
+    public var scaled: Bool
+    public var darken: Bool
+    public var caseSensitive: Bool
+    public var search: String
+    public var hoverShadow: Bool
+
+    public init(
+        pdf: Bool = false,
+        font: String = "Verdana",
+        fixedFont: String = "Courier New",
+        baseSize: Double = 12,
+        shrink: Bool = true,
+        roundness: Double = 3,
+        centered: Bool = true,
+        fast: Bool = true,
+        innerBorder: Bool = false,
+        thin: Bool = true,
+        scaled: Bool = false,
+        darken: Bool = false,
+        caseSensitive: Bool = true,
+        search: String = "",
+        hoverShadow: Bool = false
+    ) {
+        self.pdf = pdf
+        self.font = font
+        self.fixedFont = fixedFont
+        self.baseSize = baseSize
+        self.shrink = shrink
+        self.roundness = roundness
+        self.centered = centered
+        self.fast = fast
+        self.innerBorder = innerBorder
+        self.thin = thin
+        self.scaled = scaled
+        self.darken = darken
+        self.caseSensitive = caseSensitive
+        self.search = search
+        self.hoverShadow = hoverShadow
+    }
+}
+
+public struct LayoutPiece: Hashable, Sendable {
+    public var text: String
+    public var style: UInt32
+    public var color: UInt32
+    public var link: String?
+    public var internalLink: Bool
+
+    public init(
+        text: String,
+        style: UInt32,
+        color: UInt32,
+        link: String? = nil,
+        internalLink: Bool = false
+    ) {
+        self.text = text
+        self.style = style
+        self.color = color
+        self.link = link
+        self.internalLink = internalLink
+    }
+}
+
+public struct LayoutLine: Hashable, Sendable {
+    public var pieces: [LayoutPiece]
+    public var start: Int
+    public var text: String
+    public var width: Double
+
+    public init(pieces: [LayoutPiece], start: Int, text: String, width: Double) {
+        self.pieces = pieces
+        self.start = start
+        self.text = text
+        self.width = width
+    }
+}
+
+public struct LayoutImageInfo: Hashable, Sendable {
+    public var imageIndex: Int
+    public var width: Double
+    public var height: Double
+
+    public init(imageIndex: Int, width: Double, height: Double) {
+        self.imageIndex = imageIndex
+        self.width = width
+        self.height = height
+    }
+}
+
+public struct LayoutBox: Hashable, Sendable {
+    public var cell: Cell
+    public var path: CellPath
+    public var x: Double
+    public var y: Double
+    public var w: Double
+    public var h: Double
+    public var minW: Double
+    public var minH: Double
+    public var tw: Double
+    public var th: Double
+    public var ascent: Double
+    public var lineH: Double
+    public var charH: Double
+    public var fontSize: Double
+    public var tiny: Bool
+    public var vshift: Double
+    public var image: LayoutImageInfo?
+    public var lines: [LayoutLine]
+    public var align: UInt8
+    public var alignRoom: Double
+    public var textWidth: Double?
+    public var gridStart: Double
+    public var gridEnd: Double
+    public var gridMargin: Double
+    public var spacing: Double
+    public var gap: Double
+    public var children: [LayoutBox]
+    public var bg: UInt32
+    public var parentBg: UInt32
+    public var found: Bool
+    public var filtered: Bool
+
+    public init(
+        cell: Cell,
+        path: CellPath,
+        x: Double = 0,
+        y: Double = 0,
+        w: Double = 0,
+        h: Double = 0,
+        minW: Double = 0,
+        minH: Double = 0,
+        tw: Double = 0,
+        th: Double = 0,
+        ascent: Double = 0,
+        lineH: Double = 0,
+        charH: Double = 0,
+        fontSize: Double = 12,
+        tiny: Bool = false,
+        vshift: Double = 0,
+        image: LayoutImageInfo? = nil,
+        lines: [LayoutLine] = [],
+        align: UInt8 = 0,
+        alignRoom: Double = 0,
+        textWidth: Double? = nil,
+        gridStart: Double = 0,
+        gridEnd: Double = 0,
+        gridMargin: Double = 0,
+        spacing: Double = 0,
+        gap: Double = 0,
+        children: [LayoutBox] = [],
+        bg: UInt32 = 0xffffff,
+        parentBg: UInt32 = 0xffffff,
+        found: Bool = false,
+        filtered: Bool = false
+    ) {
+        self.cell = cell
+        self.path = path
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+        self.minW = minW
+        self.minH = minH
+        self.tw = tw
+        self.th = th
+        self.ascent = ascent
+        self.lineH = lineH
+        self.charH = charH
+        self.fontSize = fontSize
+        self.tiny = tiny
+        self.vshift = vshift
+        self.image = image
+        self.lines = lines
+        self.align = align
+        self.alignRoom = alignRoom
+        self.textWidth = textWidth
+        self.gridStart = gridStart
+        self.gridEnd = gridEnd
+        self.gridMargin = gridMargin
+        self.spacing = spacing
+        self.gap = gap
+        self.children = children
+        self.bg = bg
+        self.parentBg = parentBg
+        self.found = found
+        self.filtered = filtered
+    }
+
+    public var frame: CGRect {
+        CGRect(x: x, y: y, width: w, height: h)
+    }
+}
+
+// MARK: - Color & Tree Navigation Utilities
+
+public enum TreeSheetsColor {
+    /// TreeSheets stores RGB in little-endian integer bytes: `R = n & 0xff`, `G = (n >> 8) & 0xff`, `B = (n >> 16) & 0xff`.
+    @inline(__always)
+    public static func components(_ native: UInt32) -> (r: UInt8, g: UInt8, b: UInt8) {
+        (
+            UInt8(native & 0xff),
+            UInt8((native >> 8) & 0xff),
+            UInt8((native >> 16) & 0xff)
+        )
+    }
+
+    @inline(__always)
+    public static func normalizedComponents(_ native: UInt32) -> (r: Float, g: Float, b: Float) {
+        let (r, g, b) = components(native)
+        return (Float(r) / 255.0, Float(g) / 255.0, Float(b) / 255.0)
+    }
+
+    @inline(__always)
+    public static func make(r: UInt8, g: UInt8, b: UInt8) -> UInt32 {
+        UInt32(r) | (UInt32(g) << 8) | (UInt32(b) << 16)
+    }
+
+    public static func cssHex(_ native: UInt32) -> String {
+        let (r, g, b) = components(native)
+        return String(format: "#%02x%02x%02x", r, g, b)
+    }
+
+    public static func fromCSSHex(_ hex: String) -> UInt32? {
+        let trimmed = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        guard trimmed.count == 6, let rgb = UInt32(trimmed, radix: 16) else { return nil }
+        let r = UInt8((rgb >> 16) & 0xff)
+        let g = UInt8((rgb >> 8) & 0xff)
+        let b = UInt8(rgb & 0xff)
+        return make(r: r, g: g, b: b)
+    }
+
+    public static func dimmed(_ native: UInt32, factor: Double) -> UInt32 {
+        let (r, g, b) = components(native)
+        let clamp: (Double) -> UInt8 = { UInt8(max(0, min(255, floor($0)))) }
+        return make(
+            r: clamp(Double(r) * factor),
+            g: clamp(Double(g) * factor),
+            b: clamp(Double(b) * factor)
+        )
+    }
+}
+
+public extension Cell {
+    func cell(at path: CellPath) -> Cell? {
+        var current = self
+        for index in path {
+            guard let g = current.grid, index >= 0, index < g.cells.count else { return nil }
+            current = g.cells[index]
+        }
+        return current
+    }
+
+    mutating func modifyCell(at path: CellPath, _ body: (inout Cell) throws -> Void) rethrows {
+        if path.isEmpty {
+            try body(&self)
+            return
+        }
+        let head = path[0]
+        guard grid != nil, head >= 0, head < grid!.cells.count else { return }
+        try grid!.cells[head].modifyCell(at: Array(path.dropFirst()), body)
+    }
+
+    func walk(prefix: CellPath = [], visit: (Cell, CellPath) -> Void) {
+        visit(self, prefix)
+        if let g = grid {
+            for (i, child) in g.cells.enumerated() {
+                child.walk(prefix: prefix + [i], visit: visit)
+            }
+        }
+    }
+}
+
+public extension Sheet {
+    func cell(at path: CellPath) -> Cell? {
+        root.cell(at: path)
+    }
+
+    func requireCell(at path: CellPath) -> Cell {
+        root.cell(at: path)!
+    }
+
+    func within(_ path: CellPath, ancestor: CellPath) -> Bool {
+        guard ancestor.count <= path.count else { return false }
+        for (i, value) in ancestor.enumerated() where path[i] != value {
+            return false
+        }
+        return true
+    }
+
+    func selectionFor(path: CellPath) -> GridSelection {
+        guard let last = path.last else { return GridSelection() }
+        let parentPath = Array(path.dropLast())
+        guard let cols = root.cell(at: parentPath)?.grid?.cols, cols > 0 else {
+            return GridSelection()
+        }
+        return GridSelection(grid: parentPath, x: last % cols, y: last / cols, w: 1, h: 1)
+    }
+
+    func selectedPath() throws -> CellPath {
+        guard let s = selection else { throw TreeSheetsError.missingSelection }
+        guard let g = root.cell(at: s.grid)?.grid else { throw TreeSheetsError.missingSelection }
+        return s.grid + [s.y * g.cols + s.x]
+    }
+
+    func insideSelection(inner: GridSelection, outer: GridSelection?) -> Bool {
+        guard let outer else { return false }
+        guard within(inner.grid, ancestor: outer.grid) else { return false }
+        var resolved = inner
+        if inner.grid.count > outer.grid.count {
+            resolved = selectionFor(path: Array(inner.grid.prefix(outer.grid.count + 1)))
+        }
+        return resolved.x >= outer.x
+            && resolved.y >= outer.y
+            && resolved.x + resolved.w <= outer.x + outer.w
+            && resolved.y + resolved.h <= outer.y + outer.h
+    }
+
+    func selectedCells(recursive: Bool = false) -> [Cell] {
+        guard let s = selection, let g = root.cell(at: s.grid)?.grid else { return [] }
+        var direct: [Cell] = []
+        let maxY = min(g.rows, s.y + s.h)
+        let maxX = min(g.cols, s.x + s.w)
+        if s.y < maxY && s.x < maxX {
+            for y in max(0, s.y)..<maxY {
+                for x in max(0, s.x)..<maxX {
+                    direct.append(g.cells[y * g.cols + x])
+                }
+            }
+        }
+        if !recursive { return direct }
+        var all: [Cell] = []
+        for c in direct {
+            c.walk { child, _ in all.append(child) }
+        }
+        return all
+    }
+
+    func viewSizeBias() -> Int32 {
+        guard !view.isEmpty, let viewRoot = root.cell(at: view) else { return 0 }
+        var minSize: Int32 = .max
+        var found = false
+        viewRoot.walk { c, _ in
+            if c.grid == nil && !c.text.isEmpty {
+                minSize = min(minSize, c.size)
+                found = true
+            }
+        }
+        return found ? max(0, minSize) : 0
+    }
+}
+
+/// Replaces ASCII control bytes `0x00...0x1f` with spaces, matching `cleanText` in `model.ts`.
+public func cleanTreeSheetsText(_ text: String) -> String {
+    var scalars = String.UnicodeScalarView()
+    scalars.reserveCapacity(text.unicodeScalars.count)
+    for scalar in text.unicodeScalars {
+        if scalar.value <= 0x1f {
+            scalars.append(" ")
+        } else {
+            scalars.append(scalar)
+        }
+    }
+    return String(scalars)
+}
