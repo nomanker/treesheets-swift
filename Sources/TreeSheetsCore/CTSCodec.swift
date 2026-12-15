@@ -57,12 +57,19 @@ public enum TreeSheetsCTS {
             try r.take(8)
             var isEnd = false
             while !isEnd {
-                let length = Int(try r.u32(bigEndian: true))
+                let rawLength = try r.u32(bigEndian: true)
                 let name = try r.take(4)
-                guard length >= 0, length <= r.remaining - 4 else {
+                guard let length = Int(exactly: rawLength),
+                      length >= 0,
+                      r.remaining >= 4,
+                      length <= r.remaining - 4 else {
                     throw TreeSheetsError.corruptedFile("File corrupted!")
                 }
-                try r.take(length + 4)
+                let (payloadAndCRC, overflow) = length.addingReportingOverflow(4)
+                guard !overflow else {
+                    throw TreeSheetsError.corruptedFile("File corrupted!")
+                }
+                try r.take(payloadAndCRC)
                 isEnd = name.elementsEqual(pngIEND)
             }
 
@@ -135,10 +142,12 @@ public enum TreeSheetsCTS {
             let imageBytes: Data
             if v >= 22 {
                 let rawLen = try r.i64()
-                guard rawLen >= 0, rawLen <= Int64(r.remaining) else {
+                guard rawLen >= 0,
+                      let byteLen = Int(exactly: rawLen),
+                      byteLen <= r.remaining else {
                     throw TreeSheetsError.corruptedFile("File corrupted!")
                 }
-                imageBytes = try r.takeData(Int(rawLen))
+                imageBytes = try r.takeData(byteLen)
             } else {
                 imageBytes = try readLegacyImage(r, format: format)
             }
@@ -191,7 +200,8 @@ public enum TreeSheetsCTS {
                 if v <= 11 {
                     _ = try b.u32()
                 }
-                c.size = try b.i32()
+                let rawSize = Int(try b.i32())
+                c.size = Int32(max(-512, min(512, rawSize)))
                 let img = Int(try b.i32())
                 c.image = (img >= 0 && img < images.count) ? img : -1
                 c.style = v >= 7 ? try b.u32() : 0
@@ -199,21 +209,22 @@ public enum TreeSheetsCTS {
                     c.edited = try b.i64()
                 } else {
                     c.edited = legacyDate
-                    legacyDate -= 1
+                    legacyDate &+= -1
                 }
 
                 let maxScalars = c.text.unicodeScalars.count
                 if v >= 27 {
-                    let count = Int(try b.u32())
-                    if count > maxScalars {
+                    guard let count = Int(exactly: try b.u32()), count >= 0, count <= maxScalars else {
                         throw TreeSheetsError.corruptedFile("Invalid text runs.")
                     }
                     var end = 0
                     for _ in 0..<count {
-                        let start = max(Int(try b.u32()), end)
-                        let length = min(Int(try b.u32()), maxScalars - start)
+                        let rawStart = Int(try b.u32())
+                        let rawLength = Int(try b.u32())
                         let style = try b.u32()
                         let rawColor = try b.u32()
+                        let start = min(maxScalars, max(rawStart, end))
+                        let length = max(0, min(rawLength, maxScalars - start))
                         if length > 0 {
                             let runColor: UInt32? = (rawColor & 0x1000000) != 0 ? (rawColor & 0xffffff) : nil
                             c.runs.append(TextRun(start: start, length: length, style: style, color: runColor))
@@ -222,16 +233,17 @@ public enum TreeSheetsCTS {
                     }
                 }
                 if v >= 31 {
-                    let count = Int(try b.u32())
-                    if count > maxScalars {
+                    guard let count = Int(exactly: try b.u32()), count >= 0, count <= maxScalars else {
                         throw TreeSheetsError.corruptedFile("Invalid text links.")
                     }
                     var end = 0
                     for _ in 0..<count {
-                        let start = max(Int(try b.u32()), end)
-                        let length = min(Int(try b.u32()), maxScalars - start)
+                        let rawStart = Int(try b.u32())
+                        let rawLength = Int(try b.u32())
                         let internalLink = (try b.u8()) != 0
                         let target = try b.text()
+                        let start = min(maxScalars, max(rawStart, end))
+                        let length = max(0, min(rawLength, maxScalars - start))
                         if length > 0 && !target.isEmpty {
                             c.links.append(TextLink(start: start, length: length, internalLink: internalLink, target: target))
                             end = start + length
@@ -275,7 +287,7 @@ public enum TreeSheetsCTS {
                     widths = []
                     widths.reserveCapacity(cols)
                     for _ in 0..<cols {
-                        widths.append(max(5, Int(try b.i32())))
+                        widths.append(max(5, min(100_000, Int(try b.i32()))))
                     }
                 } else {
                     widths = Array(repeating: 80, count: cols)
@@ -327,6 +339,7 @@ public enum TreeSheetsCTS {
                     bg = 0xffffff
                     fg = 0xff0000
                 }
+                guard !cleanedTag.isEmpty else { continue }
                 if let existing = tagIndexByName[cleanedTag] {
                     tags[existing].background = bg
                     tags[existing].foreground = fg
@@ -339,29 +352,32 @@ public enum TreeSheetsCTS {
 
         if b.hasPrefix(pictureLevelsMarker) {
             try b.take(pictureLevelsMarker.count)
-            let count = Int(try b.u32())
-            if count > images.count {
+            guard let count = Int(exactly: try b.u32()), count >= 0, count <= images.count else {
                 throw TreeSheetsError.corruptedFile("Invalid picture sizes.")
             }
             for _ in 0..<count {
-                let imgIndex = Int(try b.u32())
+                let rawImgIndex = try b.u32()
                 let base = try b.extended()
-                let length = Int(try b.u32())
-                guard imgIndex >= 0,
+                let rawLength = try b.u32()
+                guard let imgIndex = Int(exactly: rawImgIndex),
+                      let length = Int(exactly: rawLength),
+                      imgIndex >= 0,
                       imgIndex < images.count,
                       base.isFinite,
-                      base > 0,
+                      base >= Double.leastNormalMagnitude,
+                      length >= 0,
                       length <= TreeSheetsConstants.maxDepth + 1 else {
                     throw TreeSheetsError.corruptedFile("Invalid picture sizes.")
                 }
                 var scales: [Int: Double] = [:]
                 for _ in 0..<length {
-                    let level = Int(try b.u32())
+                    let rawLevel = try b.u32()
                     let scale = try b.extended()
-                    guard level >= 0,
+                    guard let level = Int(exactly: rawLevel),
+                          level >= 0,
                           level <= TreeSheetsConstants.maxDepth,
                           scale.isFinite,
-                          scale > 0 else {
+                          scale >= Double.leastNormalMagnitude else {
                         throw TreeSheetsError.corruptedFile("Invalid picture size.")
                     }
                     scales[level] = scale
@@ -390,18 +406,19 @@ public enum TreeSheetsCTS {
 
         if b.hasPrefix(viewStateMarker) {
             try b.take(viewStateMarker.count)
-            let width = Int(try b.u32())
-            let height = Int(try b.u32())
-            let depth = Int(try b.u32())
-            if depth > TreeSheetsConstants.maxDepth {
+            let width = Int(exactly: try b.u32()) ?? Int.max
+            let height = Int(exactly: try b.u32()) ?? Int.max
+            guard let depth = Int(exactly: try b.u32()),
+                  depth >= 0,
+                  depth <= TreeSheetsConstants.maxDepth else {
                 throw TreeSheetsError.corruptedFile("Invalid view depth.")
             }
             view = []
             view.reserveCapacity(depth)
             var owner = root
             for _ in 0..<depth {
-                let index = Int(try b.u32())
-                guard let ownerGrid = owner.grid,
+                guard let index = Int(exactly: try b.u32()),
+                      let ownerGrid = owner.grid,
                       index >= 0,
                       index < ownerGrid.cells.count else {
                     throw TreeSheetsError.corruptedFile("Invalid view path.")
@@ -416,7 +433,9 @@ public enum TreeSheetsCTS {
             if width == 0 && height == 0 {
                 restoredSelection = nil
             } else {
-                guard let selGrid = root.cell(at: selection.grid)?.grid else {
+                guard let selGrid = root.cell(at: selection.grid)?.grid,
+                      selection.x >= 0, selection.x < selGrid.cols,
+                      selection.y >= 0, selection.y < selGrid.rows else {
                     throw TreeSheetsError.corruptedFile("Invalid selection grid.")
                 }
                 selection.w = max(1, min(width, selGrid.cols - selection.x))
@@ -546,14 +565,14 @@ public enum TreeSheetsCTS {
             }
 
             if let g = c.grid {
-                body.i32(Int32(g.cols))
-                body.i32(Int32(g.rows))
+                body.i32(Int32(clamping: g.cols))
+                body.i32(Int32(clamping: g.rows))
                 body.u32(g.border)
-                body.i32(Int32(g.spacing))
+                body.i32(Int32(clamping: g.spacing))
                 body.u8(c.vertical ? 1 : 0)
                 body.u8(g.folded ? 1 : 0)
                 for width in g.widths {
-                    body.i32(Int32(width))
+                    body.i32(Int32(clamping: width))
                 }
                 for (idx, child) in g.cells.enumerated() {
                     var childPath = path

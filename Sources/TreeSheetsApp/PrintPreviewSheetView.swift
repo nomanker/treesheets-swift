@@ -28,6 +28,7 @@ struct PrintPreviewSheetView: View {
                 Text(localization.tr("Print Preview"))
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(WorkbenchPalette.text)
+                    .accessibilityAddTraits(.isHeader)
 
                 Spacer()
 
@@ -84,6 +85,9 @@ struct PrintPreviewSheetView: View {
                 .stroke(WorkbenchPalette.line, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityLabel(localization.tr("Print Preview"))
         .onAppear {
             regeneratePreview()
         }
@@ -159,6 +163,18 @@ private final class SynchronousVectorPDFPageNSView: NSView {
 
     override var isOpaque: Bool {
         true
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .image
+    }
+
+    override func accessibilityLabel() -> String? {
+        "Print Preview Page"
     }
 
     override func draw(_ dirtyRect: NSRect) {

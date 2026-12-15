@@ -16,6 +16,7 @@ struct FormatInspectorView: View {
 
     @State private var formulaDraft: String = ""
     @FocusState private var formulaFocused: Bool
+    @FocusState private var focusedSwatch: InspectorAppearancePickerKind?
 
     var body: some View {
         let _ = workbench.revisionToken
@@ -187,6 +188,7 @@ struct FormatInspectorView: View {
                         )
                         .disabled(one == nil)
                         .opacity(one == nil ? 0.5 : 1.0)
+                        .accessibilityLabel(localization.label("Formula bar"))
                         .focused($formulaFocused)
                         .onKeyPress(.return) {
                             commitFormulaBar()
@@ -211,6 +213,8 @@ struct FormatInspectorView: View {
                 .fill(WorkbenchPalette.line)
                 .frame(width: 1)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localization.tr("Format"))
         .onAppear {
             syncDrafts()
         }
@@ -237,8 +241,9 @@ struct FormatInspectorView: View {
     // MARK: - Two-Stage Escape & Formula Commit (`FormatInspector.tsx` lines 41–47, 149–151, 178–191)
 
     private func handleEscapeKey() {
-        if workbench.activeInspectorPicker != nil {
+        if let openKind = workbench.activeInspectorPicker {
             workbench.activeInspectorPicker = nil
+            focusedSwatch = openKind
             return
         }
         if formulaFocused {
@@ -416,6 +421,7 @@ struct FormatInspectorView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(iconName)
                                 .help(iconName)
                             }
                         }
@@ -458,10 +464,12 @@ struct FormatInspectorView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(localization.tr("Custom color"))
                         .help(localization.tr("Custom color"))
 
                         // Cells #1..#41: 41 classic TreeSheets colors (`FormatInspector.tsx` lines 10–15, 78–79)
                         ForEach(TreeSheetsPalette.classicColors, id: \.self) { nativeCol in
+                            let hexLabel = TreeSheetsColor.cssHex(nativeCol)
                             Button {
                                 let recursive = NSEvent.modifierFlags.contains(.shift)
                                 workbench.applyColor(nativeCol, target: colorTarget, recursive: recursive)
@@ -477,7 +485,8 @@ struct FormatInspectorView: View {
                                     )
                             }
                             .buttonStyle(.plain)
-                            .help(TreeSheetsColor.cssHex(nativeCol))
+                            .accessibilityLabel(hexLabel)
+                            .help(hexLabel)
                         }
                     }
                     .padding(7)
@@ -503,6 +512,9 @@ struct FormatInspectorView: View {
         let isExpanded = (workbench.activeInspectorPicker == kind)
         return SwatchButtonContainer(title: title, isExpanded: isExpanded, disabled: disabled) {
             workbench.activeInspectorPicker = isExpanded ? nil : kind
+            if !isExpanded {
+                focusedSwatch = kind
+            }
         } content: {
             RoundedRectangle(cornerRadius: 4)
                 .fill(Self.swiftUIColor(from: color))
@@ -516,6 +528,7 @@ struct FormatInspectorView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.95)
         }
+        .focused($focusedSwatch, equals: kind)
     }
 
     private func symbolPickerButton(
@@ -526,6 +539,9 @@ struct FormatInspectorView: View {
         let isExpanded = (workbench.activeInspectorPicker == .symbol)
         return SwatchButtonContainer(title: title, isExpanded: isExpanded, disabled: disabled) {
             workbench.activeInspectorPicker = isExpanded ? nil : .symbol
+            if !isExpanded {
+                focusedSwatch = .symbol
+            }
         } content: {
             if let iconImg = AppResources.nuvolaNSImage(named: iconName) {
                 Image(nsImage: iconImg)
@@ -543,6 +559,7 @@ struct FormatInspectorView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.95)
         }
+        .focused($focusedSwatch, equals: .symbol)
     }
 
     // MARK: - Color Conversions (`R024`)

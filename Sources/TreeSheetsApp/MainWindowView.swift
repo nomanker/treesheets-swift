@@ -135,6 +135,7 @@ private struct StatusBarView: View {
                                 .font(.system(size: 9.5))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(localization.tr("Clear Filter"))
                     }
                     .foregroundStyle(WorkbenchPalette.accent)
                     .padding(.horizontal, 6)

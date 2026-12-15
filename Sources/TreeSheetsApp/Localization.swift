@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import TreeSheetsCore
 
 /// Bilingual (`zh-Hans`, `zh-Hant`, `en`) and GNU gettext `.mo`-backed UI localization manager (`R054`, `R055`, `R056`).
 @MainActor
@@ -403,69 +404,7 @@ final class AppLocalization: ObservableObject {
     // MARK: - GNU Gettext `.mo` Binary Reader
 
     nonisolated static func parseMOFile(_ data: Data) -> [String: String]? {
-        guard data.count >= 28 else { return nil }
-        let bytes = [UInt8](data)
-        func u32LE(_ offset: Int) -> UInt32 {
-            UInt32(bytes[offset])
-                | (UInt32(bytes[offset + 1]) << 8)
-                | (UInt32(bytes[offset + 2]) << 16)
-                | (UInt32(bytes[offset + 3]) << 24)
-        }
-        func u32BE(_ offset: Int) -> UInt32 {
-            (UInt32(bytes[offset]) << 24)
-                | (UInt32(bytes[offset + 1]) << 16)
-                | (UInt32(bytes[offset + 2]) << 8)
-                | UInt32(bytes[offset + 3])
-        }
-
-        let magicLE = u32LE(0)
-        let isLE: Bool
-        if magicLE == 0x950412de {
-            isLE = true
-        } else if u32BE(0) == 0x950412de {
-            isLE = false
-        } else {
-            return nil
-        }
-
-        let get: (Int) -> Int = { pos in
-            Int(isLE ? u32LE(pos) : u32BE(pos))
-        }
-        let count = get(8)
-        let originalsOffset = get(12)
-        let translationsOffset = get(16)
-        guard count >= 0,
-              originalsOffset >= 0,
-              translationsOffset >= 0,
-              originalsOffset + count * 8 <= bytes.count,
-              translationsOffset + count * 8 <= bytes.count else {
-            return nil
-        }
-
-        func readEntry(_ tableEntryOffset: Int) -> String? {
-            let length = get(tableEntryOffset)
-            let offset = get(tableEntryOffset + 4)
-            guard length >= 0, offset >= 0, offset + length <= bytes.count else { return nil }
-            let slice = bytes[offset..<(offset + length)]
-            let str = String(decoding: slice, as: UTF8.self)
-            if let nulIdx = str.firstIndex(of: "\0") {
-                return String(str[..<nulIdx])
-            }
-            return str
-        }
-
-        var catalog: [String: String] = [:]
-        catalog.reserveCapacity(count)
-        for i in 0..<count {
-            guard let orig = readEntry(originalsOffset + i * 8),
-                  !orig.isEmpty,
-                  let trans = readEntry(translationsOffset + i * 8),
-                  !trans.isEmpty else {
-                continue
-            }
-            catalog[orig] = trans
-        }
-        return catalog
+        TreeSheetsMOParser.parse(data)
     }
 
     // MARK: - Simplified Chinese (`zh_CN` / `zh-Hans`) Built-in Catalog

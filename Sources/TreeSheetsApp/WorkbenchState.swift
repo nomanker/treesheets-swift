@@ -2960,6 +2960,24 @@ final class WorkbenchState: ObservableObject {
         if id == "STYLELINE" || id == "LS" {
             return doc.one?.draw == 2
         }
+        if id == "V_GS" {
+            return doc.one?.vertical == true && doc.one?.draw == 0
+        }
+        if id == "V_BS" {
+            return doc.one?.vertical == true && doc.one?.draw == 1
+        }
+        if id == "V_LS" {
+            return doc.one?.vertical == true && doc.one?.draw == 2
+        }
+        if id == "H_GS" {
+            return doc.one?.vertical == false && doc.one?.draw == 0
+        }
+        if id == "H_BS" {
+            return doc.one?.vertical == false && doc.one?.draw == 1
+        }
+        if id == "H_LS" {
+            return doc.one?.vertical == false && doc.one?.draw == 2
+        }
         if id == "ORIENTATION" || id == "TEXTGRID" {
             return doc.one?.vertical == false
         }

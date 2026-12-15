@@ -313,8 +313,30 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                 menuItem.state = triState(workbench.activeDocument?.styleState(for: .strikethrough) ?? .off)
             } else if cmd == "TT" {
                 menuItem.state = triState(workbench.activeDocument?.styleState(for: .fixed) ?? .off)
+            } else if let hIndex = TreeSheetsEditCommands.horizontalAlignCommands.firstIndex(of: cmd) {
+                let hState = workbench.activeDocument?.horizontalAlignmentState() ?? (align: nil, mixed: false)
+                menuItem.state = hState.mixed ? .mixed : (hState.align == UInt8(hIndex) ? .on : .off)
+            } else if let vIndex = TreeSheetsEditCommands.verticalAlignCommands.firstIndex(of: cmd) {
+                let vState = workbench.activeDocument?.verticalAlignmentState() ?? (valign: nil, mixed: false)
+                menuItem.state = vState.mixed ? .mixed : (vState.valign == UInt8(vIndex) ? .on : .off)
             } else {
                 menuItem.state = workbench.isCommandChecked(cmd) ? .on : .off
+            }
+        } else if cmd.hasPrefix("tag:") {
+            let tagName = String(cmd.dropFirst(4))
+            if let doc = workbench.activeDocument {
+                let targets = doc.multiSelectedCellPaths(recursive: false).map(\.path)
+                if targets.isEmpty {
+                    menuItem.state = .off
+                } else {
+                    let evaluated = doc.evaluatedFormulas(variables: workbench.variables(for: doc))
+                    let matches = targets.filter { p in
+                        (evaluated[p] ?? (doc.doc.cell(at: p)?.text ?? "")) == tagName
+                    }.count
+                    menuItem.state = (matches == targets.count) ? .on : (matches > 0 ? .mixed : .off)
+                }
+            } else {
+                menuItem.state = .off
             }
         } else if cmd.hasPrefix("tab:") {
             let tabID = String(cmd.dropFirst(4))
@@ -374,7 +396,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "BOLD", "ITALIC", "UNDERLINE", "STRIKETHROUGH", "TT",
         "ALIGNAUTO", "ALIGNLEFT", "ALIGNCENTER", "ALIGNRIGHT",
         "VALIGNAUTO", "ALIGNTOP", "ALIGNMIDDLE", "ALIGNBOTTOM",
-        "STYLEGRID", "STYLEBUBBLE", "STYLELINE", "GS", "BS", "LS", "ORIENTATION", "TEXTGRID", "TOGGLECHECK",
+        "STYLEGRID", "STYLEBUBBLE", "STYLELINE", "GS", "BS", "LS",
+        "V_GS", "V_BS", "V_LS", "H_GS", "H_BS", "H_LS",
+        "ORIENTATION", "TEXTGRID", "TOGGLECHECK",
         "SHOWTBAR", "SHOWSBAR", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
         "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",

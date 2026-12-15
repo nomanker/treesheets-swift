@@ -76,6 +76,7 @@ struct ToolbarView: View {
                     ToolIconView(icon: .outline, size: 20)
                         .foregroundStyle(WorkbenchPalette.accent)
                 }
+                .accessibilityHidden(true)
 
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -95,6 +96,8 @@ struct ToolbarView: View {
                                         .padding(.horizontal, 3)
                                         .padding(.vertical, 2)
                                         .help(item.title)
+                                        .accessibilityLabel(item.title)
+                                        .accessibilityAddTraits(.isHeader)
                                         .id("crumb-active")
                                 } else {
                                     BreadcrumbButton(title: item.title, maxWidth: crumbMaxW) {
@@ -112,6 +115,8 @@ struct ToolbarView: View {
                         }
                         .padding(.vertical, 3)
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(localization.tr("View path"))
                     .onAppear {
                         proxy.scrollTo("crumb-active", anchor: .trailing)
                     }
@@ -246,6 +251,8 @@ struct ToolbarView: View {
                 .fill(WorkbenchPalette.line)
                 .frame(height: 1)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localization.tr("Document tools"))
     }
 
     @ViewBuilder
@@ -253,6 +260,7 @@ struct ToolbarView: View {
         Rectangle()
             .fill(WorkbenchPalette.line)
             .frame(width: 1, height: 30)
+            .accessibilityHidden(true)
     }
 }
 
@@ -278,6 +286,7 @@ private struct BreadcrumbButton: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
         .onHover { hovered = $0 }
         .help(title)
     }
@@ -379,10 +388,54 @@ private final class MoreActionsButtonNSView: NSView {
         isHovered = false
     }
 
+    override var acceptsFirstResponder: Bool {
+        true
+    }
+
+    override var canBecomeKeyView: Bool {
+        true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        needsDisplay = true
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        needsDisplay = true
+        return ok
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .menuButton
+    }
+
+    override func accessibilityLabel() -> String? {
+        localization?.tr("More actions") ?? "More actions"
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        openPopupMenu()
+        return true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        if isHovered {
+        let isFocused = (window?.firstResponder === self)
+        if isHovered || isFocused {
             WorkbenchPalette.hoverNS.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        }
+        if isFocused {
+            WorkbenchPalette.accentNS.setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: 6, yRadius: 6)
+            ring.lineWidth = 1.25
+            ring.stroke()
         }
         // Three centered dots matching `Toolbar.tsx` line 18: cx in [5, 12, 19], cy = 12, r = 1.6 on a 24x24 icon at 18x18 size
         WorkbenchPalette.textNS.setFill()
@@ -402,7 +455,28 @@ private final class MoreActionsButtonNSView: NSView {
         }
     }
 
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 49, 36, 76, 125: // Space, Return, Enter, DownArrow
+            openPopupMenu()
+        case 48: // Tab / Shift+Tab (`R088`)
+            if event.modifierFlags.contains(.shift) {
+                window?.selectPreviousKeyView(self)
+            } else {
+                window?.selectNextKeyView(self)
+            }
+        case 53: // Escape (`R087`)
+            workbench?.focusActiveCanvas()
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        openPopupMenu()
+    }
+
+    private func openPopupMenu() {
         guard let wb = workbench, let loc = localization else { return }
         let doc = wb.activeDocument
         let menu = NSMenu(title: loc.tr("More actions"))
@@ -435,7 +509,12 @@ private final class MoreActionsButtonNSView: NSView {
 
         isHovered = false
         let anchorY = isFlipped ? bounds.height + 4 : -4
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchorY), in: self)
+        let didTriggerItem = menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchorY), in: self)
+        if !didTriggerItem {
+            // R087: Pressing Esc inside popup menu closes menu and keeps focus on its trigger button
+            window?.makeFirstResponder(self)
+        }
+        needsDisplay = true
     }
 }
 

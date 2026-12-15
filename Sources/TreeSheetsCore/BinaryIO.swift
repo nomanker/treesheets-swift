@@ -15,11 +15,11 @@ public final class CTSReader {
     }
 
     public var remaining: Int {
-        bytes.count - pos
+        max(0, bytes.count - pos)
     }
 
     public func hasPrefix(_ prefix: [UInt8]) -> Bool {
-        guard remaining >= prefix.count else { return false }
+        guard pos >= 0, remaining >= prefix.count else { return false }
         for i in 0..<prefix.count {
             if bytes[pos + i] != prefix[i] {
                 return false
@@ -30,12 +30,16 @@ public final class CTSReader {
 
     @discardableResult
     public func take(_ n: Int) throws -> ArraySlice<UInt8> {
-        guard n >= 0, n <= remaining else {
+        guard pos >= 0, n >= 0, n <= remaining else {
+            throw TreeSheetsError.corruptedFile("File corrupted!")
+        }
+        let (nextPos, overflow) = pos.addingReportingOverflow(n)
+        guard !overflow, nextPos <= bytes.count else {
             throw TreeSheetsError.corruptedFile("File corrupted!")
         }
         let start = pos
-        pos += n
-        return bytes[start..<pos]
+        pos = nextPos
+        return bytes[start..<nextPos]
     }
 
     public func takeData(_ n: Int) throws -> Data {
@@ -43,7 +47,7 @@ public final class CTSReader {
     }
 
     public func u8() throws -> UInt8 {
-        guard pos < bytes.count else {
+        guard pos >= 0, pos < bytes.count else {
             throw TreeSheetsError.corruptedFile("File corrupted!")
         }
         let value = bytes[pos]
@@ -118,7 +122,8 @@ public final class CTSReader {
             return Double.nan
         }
 
-        let magnitude = Foundation.scalbn(Double(sig), exponent - 16383 - 63)
+        let effectiveExponent = (exponent == 0) ? (1 - 16383 - 63) : (exponent - 16383 - 63)
+        let magnitude = Foundation.scalbn(Double(sig), effectiveExponent)
         return negative ? -magnitude : magnitude
     }
 }
@@ -176,18 +181,31 @@ public final class CTSWriter {
 
     public func text(_ string: String) {
         let utf8 = Array(string.utf8)
-        u32(UInt32(utf8.count))
-        buffer.append(contentsOf: utf8)
+        let cappedCount = min(utf8.count, Int(UInt32.max))
+        u32(UInt32(cappedCount))
+        buffer.append(contentsOf: utf8.prefix(cappedCount))
     }
 
-    /// Writes wxDataStream's big-endian 80-bit Apple/IEEE extended precision float.
+    /// Writes wxDataStream's big-endian 80-bit Apple/IEEE extended precision float (normal & subnormal safe).
     public func extended(_ value: Double) throws {
         guard value.isFinite, value > 0 else {
             throw TreeSheetsError.corruptedFile("Invalid image display scale.")
         }
-        let e = value.exponent
-        let biasedExp = UInt16(e + 16383)
-        let sig = (UInt64(1) << 63) | (value.significand.significandBitPattern << 11)
+        let (frac, exp2) = Foundation.frexp(value)
+        // `value == frac * 2^exp2` with `0.5 <= frac < 1.0`, so `1.0 <= frac * 2.0 < 2.0` at exponent `exp2 - 1`.
+        let e = exp2 - 1
+        let rawBiased = e + 16383
+        guard rawBiased >= 1, rawBiased < 0x7fff else {
+            throw TreeSheetsError.corruptedFile("Invalid image display scale.")
+        }
+        let biasedExp = UInt16(rawBiased)
+        let scaledSig = Foundation.scalbn(frac, 64) // `frac * 2^64` in `[2^63, 2^64)`
+        let sig: UInt64
+        if scaledSig >= 18446744073709551616.0 { // 2^64 rounding guard
+            sig = UInt64.max
+        } else {
+            sig = max(UInt64(1) << 63, UInt64(scaledSig))
+        }
 
         buffer.append(UInt8(truncatingIfNeeded: biasedExp >> 8))
         buffer.append(UInt8(truncatingIfNeeded: biasedExp))
@@ -212,12 +230,15 @@ public final class CTSWriter {
 
 /// RFC 1950 zlib stream compression and decompression matching `fflate.zlibSync` / `unzlibSync`.
 public enum CTSZlib {
-    public static func inflate(_ compressed: Data) throws -> Data {
-        try inflate([UInt8](compressed))
+    /// Maximum decompressed `.cts` payload size (256 MiB) guarding against zip-bomb OOM crashes.
+    public static let maxInflatedBytes: Int = 256 * 1024 * 1024
+
+    public static func inflate(_ compressed: Data, maxOutputBytes: Int = maxInflatedBytes) throws -> Data {
+        try inflate([UInt8](compressed), maxOutputBytes: maxOutputBytes)
     }
 
-    public static func inflate(_ compressed: [UInt8]) throws -> Data {
-        guard !compressed.isEmpty else {
+    public static func inflate(_ compressed: [UInt8], maxOutputBytes: Int = maxInflatedBytes) throws -> Data {
+        guard !compressed.isEmpty, maxOutputBytes > 0 else {
             throw TreeSheetsError.corruptedFile("File corrupted!")
         }
 
@@ -231,7 +252,9 @@ public enum CTSZlib {
         }
 
         let chunkSize = 64 * 1024
-        var output = Data(capacity: max(chunkSize, compressed.count * 4))
+        let (estCap, capOverflow) = compressed.count.multipliedReportingOverflow(by: 4)
+        let initialCap = min(16 * 1024 * 1024, max(chunkSize, capOverflow ? (16 * 1024 * 1024) : estCap))
+        var output = Data(capacity: min(initialCap, maxOutputBytes))
         var chunk = [UInt8](repeating: 0, count: chunkSize)
 
         var finished = false
@@ -253,6 +276,10 @@ public enum CTSZlib {
 
                 let produced = chunkSize - Int(stream.avail_out)
                 if produced > 0 {
+                    let (nextSize, sizeOverflow) = output.count.addingReportingOverflow(produced)
+                    if sizeOverflow || nextSize > maxOutputBytes {
+                        throw TreeSheetsError.corruptedFile("Decompressed CTS payload exceeds maximum size.")
+                    }
                     output.append(&chunk, count: produced)
                 }
 
@@ -323,5 +350,109 @@ public enum CTSZlib {
         }
 
         return output
+    }
+}
+
+/// Crash-proof GNU Gettext `.mo` binary catalog parser using checked integer arithmetic and strict bounds verification.
+public enum TreeSheetsMOParser {
+    public static func parse(_ data: Data) -> [String: String]? {
+        guard data.count >= 28 else { return nil }
+        let bytes = [UInt8](data)
+
+        func u32LE(_ offset: Int) -> UInt32? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(4)
+            guard !overflow, end <= bytes.count else { return nil }
+            return UInt32(bytes[offset])
+                | (UInt32(bytes[offset + 1]) << 8)
+                | (UInt32(bytes[offset + 2]) << 16)
+                | (UInt32(bytes[offset + 3]) << 24)
+        }
+
+        func u32BE(_ offset: Int) -> UInt32? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(4)
+            guard !overflow, end <= bytes.count else { return nil }
+            return (UInt32(bytes[offset]) << 24)
+                | (UInt32(bytes[offset + 1]) << 16)
+                | (UInt32(bytes[offset + 2]) << 8)
+                | UInt32(bytes[offset + 3])
+        }
+
+        guard let magicLE = u32LE(0), let magicBE = u32BE(0) else { return nil }
+        let isLE: Bool
+        if magicLE == 0x950412de {
+            isLE = true
+        } else if magicBE == 0x950412de {
+            isLE = false
+        } else {
+            return nil
+        }
+
+        func getInt(_ pos: Int) -> Int? {
+            guard let raw = isLE ? u32LE(pos) : u32BE(pos) else { return nil }
+            return Int(exactly: raw)
+        }
+
+        // Major format revision (upper 16 bits of word at offset 4) must be 0 or 1 per GNU gettext spec.
+        if let revRaw = isLE ? u32LE(4) : u32BE(4), (revRaw >> 16) > 1 {
+            return nil
+        }
+
+        guard let count = getInt(8),
+              let originalsOffset = getInt(12),
+              let translationsOffset = getInt(16),
+              count >= 0,
+              originalsOffset >= 0,
+              translationsOffset >= 0 else {
+            return nil
+        }
+
+        let (tableByteLen, mulOverflow) = count.multipliedReportingOverflow(by: 8)
+        guard !mulOverflow else { return nil }
+        let (origEnd, origOverflow) = originalsOffset.addingReportingOverflow(tableByteLen)
+        let (transEnd, transOverflow) = translationsOffset.addingReportingOverflow(tableByteLen)
+        guard !origOverflow, !transOverflow,
+              origEnd <= bytes.count,
+              transEnd <= bytes.count else {
+            return nil
+        }
+
+        func readEntry(_ tableEntryOffset: Int) -> String? {
+            let (offsetPos, posOverflow) = tableEntryOffset.addingReportingOverflow(4)
+            guard !posOverflow,
+                  let length = getInt(tableEntryOffset),
+                  let offset = getInt(offsetPos),
+                  length >= 0,
+                  offset >= 0 else {
+                return nil
+            }
+            let (end, endOverflow) = offset.addingReportingOverflow(length)
+            guard !endOverflow, end <= bytes.count else { return nil }
+            let slice = bytes[offset..<end]
+            let str = String(decoding: slice, as: UTF8.self)
+            if let nulIdx = str.firstIndex(of: "\0") {
+                return String(str[..<nulIdx])
+            }
+            return str
+        }
+
+        var catalog: [String: String] = [:]
+        catalog.reserveCapacity(min(count, 16_384))
+        for i in 0..<count {
+            let (entryDelta, deltaOverflow) = i.multipliedReportingOverflow(by: 8)
+            guard !deltaOverflow else { return nil }
+            let (oPos, oOverflow) = originalsOffset.addingReportingOverflow(entryDelta)
+            let (tPos, tOverflow) = translationsOffset.addingReportingOverflow(entryDelta)
+            guard !oOverflow, !tOverflow else { return nil }
+            guard let orig = readEntry(oPos),
+                  !orig.isEmpty,
+                  let trans = readEntry(tPos),
+                  !trans.isEmpty else {
+                continue
+            }
+            catalog[orig] = trans
+        }
+        return catalog
     }
 }

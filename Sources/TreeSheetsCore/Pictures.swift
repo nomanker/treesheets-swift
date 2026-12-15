@@ -106,54 +106,74 @@ public enum TreeSheetsPictures {
     /// Reads PNG IHDR or JPEG SOF + EXIF orientation (`0x0112` values `5...8` swap axes) matching `pixels()` in `pictures.ts`.
     public static func pixels(_ pic: Picture) -> (width: Int, height: Int) {
         let bytes = [UInt8](pic.bytes)
-        func u16BE(_ offset: Int) -> Int {
-            (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
+        func u16BE(_ offset: Int) -> Int? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(2)
+            guard !overflow, end <= bytes.count else { return nil }
+            return (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
         }
-        func u16(_ offset: Int, littleEndian: Bool) -> Int {
-            littleEndian
+        func u16(_ offset: Int, littleEndian: Bool) -> Int? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(2)
+            guard !overflow, end <= bytes.count else { return nil }
+            return littleEndian
                 ? (Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8))
-                : u16BE(offset)
+                : ((Int(bytes[offset]) << 8) | Int(bytes[offset + 1]))
         }
-        func u32BE(_ offset: Int) -> Int {
-            (Int(bytes[offset]) << 24)
-                | (Int(bytes[offset + 1]) << 16)
-                | (Int(bytes[offset + 2]) << 8)
-                | Int(bytes[offset + 3])
+        func u32BE(_ offset: Int) -> UInt32? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(4)
+            guard !overflow, end <= bytes.count else { return nil }
+            return (UInt32(bytes[offset]) << 24)
+                | (UInt32(bytes[offset + 1]) << 16)
+                | (UInt32(bytes[offset + 2]) << 8)
+                | UInt32(bytes[offset + 3])
         }
-        func u32(_ offset: Int, littleEndian: Bool) -> Int {
-            littleEndian
-                ? (Int(bytes[offset])
-                    | (Int(bytes[offset + 1]) << 8)
-                    | (Int(bytes[offset + 2]) << 16)
-                    | (Int(bytes[offset + 3]) << 24))
+        func u32(_ offset: Int, littleEndian: Bool) -> UInt32? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(4)
+            guard !overflow, end <= bytes.count else { return nil }
+            return littleEndian
+                ? (UInt32(bytes[offset])
+                    | (UInt32(bytes[offset + 1]) << 8)
+                    | (UInt32(bytes[offset + 2]) << 16)
+                    | (UInt32(bytes[offset + 3]) << 24))
                 : u32BE(offset)
         }
         func swapsExifAxes(start: Int, end: Int) -> Bool {
-            guard end <= bytes.count, end - start >= 14 else { return false }
+            guard start >= 0, end <= bytes.count, end >= start, end - start >= 14 else { return false }
             guard u32BE(start) == 0x45786966, u16BE(start + 4) == 0 else { return false }
             let tiff = start + 6
-            let order = u16BE(tiff)
-            guard order == 0x4949 || order == 0x4d4d else { return false }
+            guard let order = u16BE(tiff), (order == 0x4949 || order == 0x4d4d) else { return false }
             let le = (order == 0x4949)
-            guard u16(tiff + 2, littleEndian: le) == 42 else { return false }
-            let dirOffset = u32(tiff + 4, littleEndian: le)
-            guard dirOffset >= 0 else { return false }
-            let dir = tiff + dirOffset
-            guard dir + 2 <= end else { return false }
-            let count = u16(dir, littleEndian: le)
-            var entry = dir + 2
+            guard u16(tiff + 2, littleEndian: le) == 42,
+                  let rawDirOffset = u32(tiff + 4, littleEndian: le),
+                  let dirOffset = Int(exactly: rawDirOffset),
+                  dirOffset >= 8 else {
+                return false
+            }
+            let (dir, dirOverflow) = tiff.addingReportingOverflow(dirOffset)
+            guard !dirOverflow else { return false }
+            let (dirHeaderEnd, hdrOverflow) = dir.addingReportingOverflow(2)
+            guard !hdrOverflow, dirHeaderEnd <= end,
+                  let count = u16(dir, littleEndian: le) else {
+                return false
+            }
+            var entry = dirHeaderEnd
             var i = 0
-            while i < count && entry + 12 <= end {
+            while i < count {
+                let (entryEnd, entryOverflow) = entry.addingReportingOverflow(12)
+                guard !entryOverflow, entryEnd <= end else { break }
                 defer {
                     i += 1
-                    entry += 12
+                    entry = entryEnd
                 }
                 guard u16(entry, littleEndian: le) == 0x0112,
                       u16(entry + 2, littleEndian: le) == 3,
-                      u32(entry + 4, littleEndian: le) == 1 else {
+                      u32(entry + 4, littleEndian: le) == 1,
+                      let orientation = u16(entry + 8, littleEndian: le) else {
                     continue
                 }
-                let orientation = u16(entry + 8, littleEndian: le)
                 return orientation >= 5 && orientation <= 8
             }
             return false
@@ -161,19 +181,38 @@ public enum TreeSheetsPictures {
 
         if pic.format == .png {
             guard bytes.count >= 24 else { return (0, 0) }
-            return (u32BE(16), u32BE(20))
+            let pngSig: [UInt8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+            let ihdrSig: [UInt8] = [0x49, 0x48, 0x44, 0x52]
+            for k in 0..<8 where bytes[k] != pngSig[k] {
+                return (0, 0)
+            }
+            for k in 0..<4 where bytes[12 + k] != ihdrSig[k] {
+                return (0, 0)
+            }
+            guard let rawW = u32BE(16),
+                  let rawH = u32BE(20),
+                  rawW >= 1, rawW <= 65_535,
+                  rawH >= 1, rawH <= 65_535 else {
+                return (0, 0)
+            }
+            return (Int(rawW), Int(rawH))
+        }
+
+        guard bytes.count >= 4, bytes[0] == 0xff, bytes[1] == 0xd8 else {
+            return (0, 0)
         }
 
         var width = 0
         var height = 0
         var rotated = false
         var i = 2
-        while i + 9 <= bytes.count {
+        while i + 4 <= bytes.count {
             if bytes[i] != 0xff {
                 i += 1
                 continue
             }
             i += 1
+            guard i < bytes.count else { break }
             let marker = bytes[i]
             i += 1
             if marker == 0xff {
@@ -183,19 +222,24 @@ public enum TreeSheetsPictures {
             if marker == 0xda || marker == 0xd9 {
                 break
             }
-            guard i + 2 <= bytes.count else { break }
-            let length = u16BE(i)
-            if length < 2 { break }
+            // Standalone markers without 2-byte length payloads (`0x00` stuffed byte, `0x01` TEM, `0xd0...0xd8` RST0..RST7/SOI)
+            if marker == 0x00 || marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8) {
+                continue
+            }
+            guard let length = u16BE(i), length >= 2 else { break }
+            let (nextPos, nextOverflow) = i.addingReportingOverflow(length)
             if marker == 0xe1 {
-                rotated = rotated || swapsExifAxes(start: i + 2, end: min(bytes.count, i + length))
+                let segEnd = nextOverflow ? bytes.count : min(bytes.count, nextPos)
+                rotated = rotated || swapsExifAxes(start: i + 2, end: segEnd)
             }
             if marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc {
-                guard i + 7 <= bytes.count else { break }
-                height = u16BE(i + 3)
-                width = u16BE(i + 5)
+                guard let hVal = u16BE(i + 3), let wVal = u16BE(i + 5) else { break }
+                height = hVal
+                width = wVal
                 break
             }
-            i += length
+            guard !nextOverflow, nextPos <= bytes.count else { break }
+            i = nextPos
         }
         return rotated ? (height, width) : (width, height)
     }

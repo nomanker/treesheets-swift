@@ -23,9 +23,18 @@ enum DialogSheetFocusHelper {
         return nil
     }
 
-    static func focusAndSelectFirstInput(in parentWindow: NSWindow?) {
+    static func focusAndSelectFirstInput(in parentWindow: NSWindow?, accessibilityTitle: String? = nil) {
         let sheetWindow = parentWindow?.attachedSheet ?? NSApp.keyWindow
         guard let win = sheetWindow, let contentView = win.contentView else { return }
+
+        if let accessibilityTitle, !accessibilityTitle.isEmpty {
+            if win !== parentWindow {
+                win.title = accessibilityTitle
+                win.setAccessibilityTitle(accessibilityTitle)
+                win.setAccessibilityLabel(accessibilityTitle)
+            }
+            contentView.setAccessibilityLabel(accessibilityTitle)
+        }
 
         if !(win.firstResponder is NSTextView),
            let firstInput = findFirstEditableInput(in: contentView) {
@@ -86,6 +95,7 @@ struct WorkbenchDialogSheetView: View {
         .foregroundStyle(WorkbenchPalette.text)
         .background(WorkbenchPalette.surface)
         .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
         .accessibilityLabel(dialog.accessibilityTitle(using: localization))
         .onAppear {
             initializeFields()
@@ -123,11 +133,12 @@ struct WorkbenchDialogSheetView: View {
     private func scheduleInitialFocusAndSelectAll() {
         focusedField = .primary
         let parentWin = workbench.mainWindow
+        let dialogTitle = dialog.accessibilityTitle(using: localization)
         DispatchQueue.main.async {
-            DialogSheetFocusHelper.focusAndSelectFirstInput(in: parentWin)
+            DialogSheetFocusHelper.focusAndSelectFirstInput(in: parentWin, accessibilityTitle: dialogTitle)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-            DialogSheetFocusHelper.focusAndSelectFirstInput(in: parentWin)
+            DialogSheetFocusHelper.focusAndSelectFirstInput(in: parentWin, accessibilityTitle: dialogTitle)
         }
     }
 
@@ -277,9 +288,11 @@ struct WorkbenchDialogSheetView: View {
         case .editNote:
             Text(localization.tr("Edit Note…"))
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             TextEditor(text: $noteText)
                 .font(.system(size: 12.5))
                 .frame(minHeight: 150)
+                .accessibilityLabel(localization.tr("Note"))
                 .focused($focusedField, equals: .primary)
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)

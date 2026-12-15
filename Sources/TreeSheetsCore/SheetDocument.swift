@@ -461,7 +461,9 @@ public final class SheetDocument {
                     let endX = min(gridVal.cols, startX + count)
                     guard startX < endX else { return }
                     for col in max(0, startX)..<endX {
-                        gridVal.widths[col] = max(5, gridVal.widths[col] + steps * 5)
+                        let (delta, mulOv) = steps.multipliedReportingOverflow(by: 5)
+                        let (nextW, addOv) = gridVal.widths[col].addingReportingOverflow(mulOv ? 0 : delta)
+                        gridVal.widths[col] = max(5, min(100_000, addOv ? (steps > 0 ? 100_000 : 5) : nextW))
                         if recursive {
                             for row in 0..<gridVal.rows {
                                 let idx = row * gridVal.cols + col
@@ -478,8 +480,11 @@ public final class SheetDocument {
                 doc.root.modifyCell(at: s.grid) { $0.grid = updatedGrid }
             } else {
                 func adjustTextSize(in cell: inout Cell) {
-                    let nextSize = Int32(max(Int(-32 - bias), min(Int(8 + bias), Int(cell.size) - steps)))
-                    cell.size = nextSize
+                    let minAllowed = -32 - Int(bias)
+                    let maxAllowed = 8 + Int(bias)
+                    let (candidate, subOv) = Int(cell.size).subtractingReportingOverflow(steps)
+                    let clamped = max(minAllowed, min(maxAllowed, subOv ? (steps > 0 ? minAllowed : maxAllowed) : candidate))
+                    cell.size = Int32(clamping: clamped)
                     if recursive, cell.grid != nil {
                         for idx in cell.grid!.cells.indices {
                             adjustTextSize(in: &cell.grid!.cells[idx])

@@ -3,23 +3,41 @@ import Foundation
 public enum TreeSheetsExchange {
     // MARK: - BOM-Aware Text Decoding (R052)
 
-    /// Decodes UTF-16 LE (`FF FE`), UTF-16 BE (`FE FF`), or UTF-8 (`EF BB BF` / unprefixed) text data (`R052`).
+    /// Decodes UTF-16 LE (`FF FE`), UTF-16 BE (`FE FF`), or UTF-8 (`EF BB BF` / unprefixed) text data (`R052`),
+    /// handling odd trailing bytes and unpaired UTF-16 surrogates deterministically without failing.
     public static func decodeTextData(_ data: Data) -> String {
         let bytes = [UInt8](data)
         if bytes.count >= 2 {
             if bytes[0] == 0xff && bytes[1] == 0xfe {
-                return String(data: data.dropFirst(2), encoding: .utf16LittleEndian)
-                    ?? String(decoding: data, as: UTF8.self)
+                return decodeUTF16Lossy(bytes: bytes, startOffset: 2, littleEndian: true)
             }
             if bytes[0] == 0xfe && bytes[1] == 0xff {
-                return String(data: data.dropFirst(2), encoding: .utf16BigEndian)
-                    ?? String(decoding: data, as: UTF8.self)
+                return decodeUTF16Lossy(bytes: bytes, startOffset: 2, littleEndian: false)
             }
         }
         if bytes.count >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
-            return String(decoding: data.dropFirst(3), as: UTF8.self)
+            return String(decoding: bytes.dropFirst(3), as: UTF8.self)
         }
-        return String(decoding: data, as: UTF8.self)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func decodeUTF16Lossy(bytes: [UInt8], startOffset: Int, littleEndian: Bool) -> String {
+        guard bytes.count > startOffset else { return "" }
+        let rem = bytes.count - startOffset
+        let pairCount = rem / 2
+        var units: [UInt16] = []
+        units.reserveCapacity(pairCount + (rem % 2))
+        var idx = startOffset
+        for _ in 0..<pairCount {
+            let b0 = UInt16(bytes[idx])
+            let b1 = UInt16(bytes[idx + 1])
+            units.append(littleEndian ? (b0 | (b1 << 8)) : ((b0 << 8) | b1))
+            idx += 2
+        }
+        if rem % 2 != 0 {
+            units.append(0xfffd)
+        }
+        return String(decoding: units, as: UTF16.self)
     }
 
     // MARK: - CSV / TSV Delimited Import & Export (R006, R040, R052)
@@ -258,7 +276,7 @@ public enum TreeSheetsExchange {
         addColorAttr("colorfg", c.color, 0)
         addColorAttr("colorbg", c.background, 0xffffff)
         addIntAttr("stylebits", Int(c.style), 0)
-        addIntAttr("relsize", Int(-c.size), 0)
+        addIntAttr("relsize", -Int(c.size), 0)
 
         var value = ""
         var end = 0
@@ -300,16 +318,22 @@ public enum TreeSheetsExchange {
         guard let raw else { return 0 }
         let trimmed = TreeSheetsFormulas.trimJSWhitespace(raw)
         if trimmed.hasPrefix("0x") || trimmed.hasPrefix("0X") {
-            return Int(trimmed.dropFirst(2), radix: 16) ?? 0
+            guard let u = UInt64(trimmed.dropFirst(2), radix: 16) else { return 0 }
+            return Int(min(u, UInt64(Int32.max)))
         }
         if trimmed.hasPrefix("-0x") || trimmed.hasPrefix("-0X") {
-            return -(Int(trimmed.dropFirst(3), radix: 16) ?? 0)
+            guard let u = UInt64(trimmed.dropFirst(3), radix: 16) else { return 0 }
+            let clamped = min(u, UInt64(Int32.max) + 1)
+            return -Int(clamped)
         }
-        if let intVal = Int(trimmed) {
-            return intVal
+        if let i64 = Int64(trimmed) {
+            return Int(max(Int64(Int32.min), min(Int64(Int32.max), i64)))
         }
         if let dblVal = Double(trimmed), dblVal.isFinite {
-            return Int(trunc(dblVal))
+            let truncated = trunc(dblVal)
+            if truncated <= Double(Int32.min) { return Int(Int32.min) }
+            if truncated >= Double(Int32.max) { return Int(Int32.max) }
+            return Int(truncated)
         }
         return 0
     }
@@ -377,6 +401,11 @@ public enum TreeSheetsExchange {
         var root: ParsedXMLElement?
         var stack: [ParsedXMLElement] = []
         var parseError: Error?
+        var depthExceeded: Bool = false
+        var elementCountExceeded: Bool = false
+        private var elementCount: Int = 0
+        private static let maxXMLParseDepth = TreeSheetsConstants.maxDepth + 16
+        private static let maxXMLElements = TreeSheetsConstants.maxCells + 1024
 
         func parser(
             _ parser: XMLParser,
@@ -385,6 +414,17 @@ public enum TreeSheetsExchange {
             qualifiedName qName: String?,
             attributes attributeDict: [String: String] = [:]
         ) {
+            if stack.count >= Self.maxXMLParseDepth {
+                depthExceeded = true
+                parser.abortParsing()
+                return
+            }
+            elementCount += 1
+            if elementCount > Self.maxXMLElements {
+                elementCountExceeded = true
+                parser.abortParsing()
+                return
+            }
             let sortedAttrs = attributeDict.keys.sorted().map { (name: $0, value: attributeDict[$0]!) }
             let el = ParsedXMLElement(name: elementName, attributes: sortedAttrs)
             if let parent = stack.last {
@@ -444,6 +484,12 @@ public enum TreeSheetsExchange {
         let builder = ExactXMLTreeBuilder()
         parser.delegate = builder
         let ok = parser.parse()
+        if builder.depthExceeded {
+            throw TreeSheetsError.invalidDimensions("Grid nesting is too deep.")
+        }
+        if builder.elementCountExceeded {
+            throw TreeSheetsError.invalidDimensions("XML document contains too many elements.")
+        }
         guard ok, builder.parseError == nil, let rootElement = builder.root else {
             throw TreeSheetsError.corruptedFile("Cannot parse XML.")
         }
@@ -477,7 +523,7 @@ public enum TreeSheetsExchange {
                         c.runs.append(TextRun(
                             start: scalarLen,
                             length: size,
-                            style: UInt32(max(0, intField(childEl, "stylebits", fallback: 0))),
+                            style: UInt32(clamping: max(0, intField(childEl, "stylebits", fallback: 0))),
                             color: fgColor
                         ))
                         rawText += runText
@@ -520,8 +566,9 @@ public enum TreeSheetsExchange {
                 c.color = UInt32(bitPattern: Int32(truncatingIfNeeded: intField(el, "colorfg", fallback: 0))) & 0xffffff
                 c.background = UInt32(bitPattern: Int32(truncatingIfNeeded: intField(el, "colorbg", fallback: 0xffffff))) & 0xffffff
                 c.type = UInt8(clamping: max(0, intField(el, "type", fallback: 0)))
-                c.style = UInt32(max(0, intField(el, "stylebits", fallback: 0)))
-                c.size = Int32(-intField(el, "relsize", fallback: 0))
+                c.style = UInt32(clamping: max(0, intField(el, "stylebits", fallback: 0)))
+                let relSize = max(-512, min(512, intField(el, "relsize", fallback: 0)))
+                c.size = Int32(-relSize)
                 c.align = UInt8(clamping: max(0, intField(el, "align", fallback: 0)))
                 c.valign = UInt8(clamping: max(0, intField(el, "valign", fallback: 0)))
             }
@@ -554,7 +601,11 @@ public enum TreeSheetsExchange {
                 if children.isEmpty && attributes.isEmpty {
                     return
                 }
-                var g = try Grid(cols: 1, rows: attributes.count + children.count)
+                let (totalRows, rowOverflow) = attributes.count.addingReportingOverflow(children.count)
+                guard !rowOverflow else {
+                    throw TreeSheetsError.invalidDimensions("Invalid grid dimensions.")
+                }
+                var g = try Grid(cols: 1, rows: totalRows)
                 for (idx, attrItem) in attributes.enumerated() {
                     g.cells[idx].text = cleanTreeSheetsText(attrItem.value)
                 }

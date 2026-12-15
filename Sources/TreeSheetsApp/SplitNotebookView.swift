@@ -255,6 +255,7 @@ private struct NotebookPaneView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
     let group: TabGroup
+    @FocusState private var focusedTabID: String?
 
     private var groupAnchorID: String {
         group.tabs.first ?? group.selected
@@ -411,17 +412,22 @@ private struct NotebookPaneView: View {
                                 isSelectedInGroup: group.selected == doc.id,
                                 isFocusedPane: isFocusedPane,
                                 insertIndicator: chipInsert,
+                                focusedTabID: $focusedTabID,
                                 onSelectNeighbor: { delta in
                                     guard !tabs.isEmpty else { return }
+                                    let anchorID = focusedTabID ?? group.selected
+                                    let baseIndex = tabs.firstIndex(where: { $0.id == anchorID }) ?? index
                                     let nextIndex: Int
                                     if delta == Int.min {
                                         nextIndex = 0
                                     } else if delta == Int.max {
                                         nextIndex = tabs.count - 1
                                     } else {
-                                        nextIndex = (index + tabs.count + delta) % tabs.count
+                                        nextIndex = (baseIndex + tabs.count + delta) % tabs.count
                                     }
-                                    workbench.activateDocument(tabs[nextIndex], focusCanvas: false)
+                                    let targetDoc = tabs[nextIndex]
+                                    focusedTabID = targetDoc.id
+                                    workbench.activateDocument(targetDoc, focusCanvas: false)
                                 }
                             )
                             .id("tab-\(doc.id)")
@@ -513,6 +519,7 @@ private struct NotebookPaneView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .accessibilityLabel(localization.tr("Open documents"))
                 .help(localization.tr("Open documents"))
             }
             .padding(.trailing, 6)
@@ -520,6 +527,8 @@ private struct NotebookPaneView: View {
         .frame(minHeight: 30)
         .background(WorkbenchPalette.subtle)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localization.tr("Open documents"))
         .onTapGesture {
             if let doc = selectedDocument, workbench.activeDocument?.id != doc.id {
                 workbench.activateDocument(doc)
@@ -552,6 +561,7 @@ private struct TabNavButton: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(tooltip)
         .onHover { hovered = $0 }
         .help(tooltip)
     }
@@ -568,6 +578,7 @@ private struct TabChipView: View {
     let isSelectedInGroup: Bool
     let isFocusedPane: Bool
     let insertIndicator: TabDropPosition?
+    var focusedTabID: FocusState<String?>.Binding
     let onSelectNeighbor: (Int) -> Void
 
     @State private var chipWidth: CGFloat = 100
@@ -605,6 +616,7 @@ private struct TabChipView: View {
                     .padding(.vertical, 3)
             }
             .buttonStyle(.plain)
+            .focused(focusedTabID, equals: doc.id)
             .accessibilityLabel(titleText)
             .accessibilityAddTraits(isSelectedInGroup ? .isSelected : [])
             .onKeyPress(.leftArrow) {
@@ -615,12 +627,24 @@ private struct TabChipView: View {
                 onSelectNeighbor(1)
                 return .handled
             }
+            .onKeyPress(.upArrow) {
+                onSelectNeighbor(-1)
+                return .handled
+            }
+            .onKeyPress(.downArrow) {
+                onSelectNeighbor(1)
+                return .handled
+            }
             .onKeyPress(.home) {
                 onSelectNeighbor(Int.min)
                 return .handled
             }
             .onKeyPress(.end) {
                 onSelectNeighbor(Int.max)
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                workbench.focusActiveCanvas()
                 return .handled
             }
 
@@ -639,6 +663,7 @@ private struct TabChipView: View {
             }
             .buttonStyle(.plain)
             .padding(.trailing, 3)
+            .accessibilityLabel("\(localization.label("&Close")) \(baseTitle)")
             .onHover { closeHovered = $0 }
             .help("\(localization.label("&Close")) \(baseTitle)")
         }

@@ -572,10 +572,10 @@ public enum TreeSheetsGrids {
         }
 
         if hasHeading(c) {
-            let offset = c.size - source.size
+            let offset = Int(c.size) - Int(source.size)
             if offset != 0 {
                 func adjustSize(_ cell: inout Cell) {
-                    cell.size += offset
+                    cell.size = Int32(clamping: max(-512, min(512, Int(cell.size) + offset)))
                     if cell.grid != nil {
                         for idx in cell.grid!.cells.indices {
                             adjustSize(&cell.grid!.cells[idx])

@@ -9,8 +9,24 @@ public struct RGBAPixelBuffer: Hashable, Sendable {
     public var height: Int
     public var data: [UInt8]
 
+    public static let maxDimension: Int = 32_768
+    public static let maxPixelBytes: Int = 256 * 1024 * 1024
+
+    public static func checkedRGBAByteCount(width: Int, height: Int) throws -> Int {
+        guard width >= 1, height >= 1, width <= maxDimension, height <= maxDimension else {
+            throw TreeSheetsError.invalidDimensions("Invalid RGBA dimensions (\(width)x\(height)).")
+        }
+        let (pixelCount, pOverflow) = width.multipliedReportingOverflow(by: height)
+        let (byteCount, bOverflow) = pixelCount.multipliedReportingOverflow(by: 4)
+        guard !pOverflow, !bOverflow, byteCount <= maxPixelBytes else {
+            throw TreeSheetsError.invalidDimensions("RGBA image dimensions exceed maximum supported pixel buffer (\(width)x\(height)).")
+        }
+        return byteCount
+    }
+
     public init(width: Int, height: Int, data: [UInt8]) throws {
-        guard width >= 1, height >= 1, data.count == width * height * 4 else {
+        let expectedBytes = try Self.checkedRGBAByteCount(width: width, height: height)
+        guard data.count == expectedBytes else {
             throw TreeSheetsError.invalidDimensions("Invalid RGBA pixel buffer (\(width)x\(height), \(data.count) bytes).")
         }
         self.width = width
@@ -45,7 +61,8 @@ public enum TreeSheetsImageResampler {
         if source.width == width && source.height == height {
             return source
         }
-        var out = [UInt8](repeating: 0, count: 4 * width * height)
+        let byteCount = try RGBAPixelBuffer.checkedRGBAByteCount(width: width, height: height)
+        var out = [UInt8](repeating: 0, count: byteCount)
         let columns = interpolation(source: source.width, target: width)
         let rows = interpolation(source: source.height, target: height)
         var write = 0
@@ -78,9 +95,7 @@ public enum TreeSheetsImageResampler {
 
     /// Resamples a straight-alpha RGBA pixel buffer to `(width, height)`, matching `wxImage::Scale` and `resample.ts` byte-for-byte.
     public static func resampleRGBA(_ source: RGBAPixelBuffer, width: Int, height: Int) throws -> RGBAPixelBuffer {
-        guard width >= 1, height >= 1 else {
-            throw TreeSheetsError.invalidDimensions("Target dimensions must be at least 1x1.")
-        }
+        _ = try RGBAPixelBuffer.checkedRGBAByteCount(width: width, height: height)
         if source.width == width && source.height == height {
             return source
         }
@@ -88,13 +103,16 @@ public enum TreeSheetsImageResampler {
         var working = source
         if width <= working.width && height <= working.height {
             let factor = Int(floor(min(Double(working.width) / Double(width), Double(working.height) / Double(height))))
-            working = try bilinear(working, width: width * factor, height: height * factor)
-            if factor == 1 {
-                return working
+            if factor >= 1 {
+                working = try bilinear(working, width: width * factor, height: height * factor)
+                if factor == 1 {
+                    return working
+                }
             }
         }
 
-        var out = [UInt8](repeating: 0, count: 4 * width * height)
+        let outBytes = try RGBAPixelBuffer.checkedRGBAByteCount(width: width, height: height)
+        var out = [UInt8](repeating: 0, count: outBytes)
         let columns: [(start: Int, end: Int)] = (0..<width).map { x in
             let start = Int(floor(Double(x * working.width) / Double(width)))
             let end = Int(ceil(Double((x + 1) * working.width) / Double(width)))
@@ -145,14 +163,25 @@ public enum TreeSheetsImageResampler {
         currentHeight: Int,
         targetWidth: Int
     ) throws -> (width: Int, height: Int) {
-        guard currentWidth >= 1, currentHeight >= 1, targetWidth >= 1 else {
+        guard currentWidth >= 1,
+              currentHeight >= 1,
+              targetWidth >= 1,
+              targetWidth <= RGBAPixelBuffer.maxDimension else {
             throw TreeSheetsError.invalidDimensions("Invalid image dimensions.")
         }
         if targetWidth == currentWidth {
+            guard currentHeight <= RGBAPixelBuffer.maxDimension else {
+                throw TreeSheetsError.invalidDimensions("Invalid image dimensions.")
+            }
             return (width: currentWidth, height: currentHeight)
         }
         let factor = Double(targetWidth) / Double(currentWidth)
-        let nextHeight = max(1, Int((Double(currentHeight) * factor).rounded(.towardZero)))
+        let scaledH = (Double(currentHeight) * factor).rounded(.towardZero)
+        guard scaledH.isFinite, scaledH <= Double(RGBAPixelBuffer.maxDimension) else {
+            throw TreeSheetsError.invalidDimensions("Target image height exceeds maximum dimensions.")
+        }
+        let nextHeight = max(1, Int(max(0.0, scaledH)))
+        _ = try RGBAPixelBuffer.checkedRGBAByteCount(width: targetWidth, height: nextHeight)
         return (width: targetWidth, height: nextHeight)
     }
 
@@ -166,8 +195,16 @@ public enum TreeSheetsImageResampler {
             throw TreeSheetsError.invalidDimensions("Invalid image scaling percentage.")
         }
         let factor = percent / 100.0
-        let nextWidth = max(1, Int((Double(currentWidth) * factor).rounded(.towardZero)))
-        let nextHeight = max(1, Int((Double(currentHeight) * factor).rounded(.towardZero)))
+        let scaledW = (Double(currentWidth) * factor).rounded(.towardZero)
+        let scaledH = (Double(currentHeight) * factor).rounded(.towardZero)
+        guard scaledW.isFinite, scaledH.isFinite,
+              scaledW <= Double(RGBAPixelBuffer.maxDimension),
+              scaledH <= Double(RGBAPixelBuffer.maxDimension) else {
+            throw TreeSheetsError.invalidDimensions("Scaled image dimensions exceed maximum supported size.")
+        }
+        let nextWidth = max(1, Int(max(0.0, scaledW)))
+        let nextHeight = max(1, Int(max(0.0, scaledH)))
+        _ = try RGBAPixelBuffer.checkedRGBAByteCount(width: nextWidth, height: nextHeight)
         return (width: nextWidth, height: nextHeight)
     }
 
@@ -178,24 +215,38 @@ public enum TreeSheetsImageResampler {
         let bytes = [UInt8](data)
         guard bytes.count >= 4, bytes[0] == 0xff, bytes[1] == 0xd8 else { return nil }
 
-        func u16BE(_ offset: Int) -> Int {
-            (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
+        func u16BE(_ offset: Int) -> Int? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(2)
+            guard !overflow, end <= bytes.count else { return nil }
+            return (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
         }
-        func u16(_ offset: Int, littleEndian: Bool) -> Int {
-            littleEndian ? (Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)) : u16BE(offset)
+        func u16(_ offset: Int, littleEndian: Bool) -> Int? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(2)
+            guard !overflow, end <= bytes.count else { return nil }
+            return littleEndian
+                ? (Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8))
+                : ((Int(bytes[offset]) << 8) | Int(bytes[offset + 1]))
         }
-        func u32BE(_ offset: Int) -> Int {
-            (Int(bytes[offset]) << 24)
-                | (Int(bytes[offset + 1]) << 16)
-                | (Int(bytes[offset + 2]) << 8)
-                | Int(bytes[offset + 3])
+        func u32BE(_ offset: Int) -> UInt32? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(4)
+            guard !overflow, end <= bytes.count else { return nil }
+            return (UInt32(bytes[offset]) << 24)
+                | (UInt32(bytes[offset + 1]) << 16)
+                | (UInt32(bytes[offset + 2]) << 8)
+                | UInt32(bytes[offset + 3])
         }
-        func u32(_ offset: Int, littleEndian: Bool) -> Int {
-            littleEndian
-                ? (Int(bytes[offset])
-                    | (Int(bytes[offset + 1]) << 8)
-                    | (Int(bytes[offset + 2]) << 16)
-                    | (Int(bytes[offset + 3]) << 24))
+        func u32(_ offset: Int, littleEndian: Bool) -> UInt32? {
+            guard offset >= 0 else { return nil }
+            let (end, overflow) = offset.addingReportingOverflow(4)
+            guard !overflow, end <= bytes.count else { return nil }
+            return littleEndian
+                ? (UInt32(bytes[offset])
+                    | (UInt32(bytes[offset + 1]) << 8)
+                    | (UInt32(bytes[offset + 2]) << 16)
+                    | (UInt32(bytes[offset + 3]) << 24))
                 : u32BE(offset)
         }
 
@@ -206,6 +257,7 @@ public enum TreeSheetsImageResampler {
                 continue
             }
             i += 1
+            guard i < bytes.count else { break }
             let marker = bytes[i]
             i += 1
             if marker == 0xff {
@@ -215,43 +267,49 @@ public enum TreeSheetsImageResampler {
             if marker == 0xda || marker == 0xd9 {
                 break
             }
-            guard i + 2 <= bytes.count else { break }
-            let length = u16BE(i)
-            if length < 2 { break }
+            if marker == 0x00 || marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8) {
+                continue
+            }
+            guard let length = u16BE(i), length >= 2 else { break }
+            let (nextPos, nextOverflow) = i.addingReportingOverflow(length)
 
             if marker == 0xe1 {
                 let start = i + 2
-                let end = min(bytes.count, i + length)
-                if end - start >= 14, u32BE(start) == 0x45786966, u16BE(start + 4) == 0 {
+                let end = nextOverflow ? bytes.count : min(bytes.count, nextPos)
+                if end >= start, end - start >= 14, u32BE(start) == 0x45786966, u16BE(start + 4) == 0 {
                     let tiff = start + 6
-                    let order = u16BE(tiff)
-                    if order == 0x4949 || order == 0x4d4d {
+                    if let order = u16BE(tiff), (order == 0x4949 || order == 0x4d4d) {
                         let le = (order == 0x4949)
-                        if u16(tiff + 2, littleEndian: le) == 42 {
-                            let dirOffset = u32(tiff + 4, littleEndian: le)
-                            if dirOffset >= 0, tiff + dirOffset + 2 <= end {
-                                let dir = tiff + dirOffset
-                                let count = u16(dir, littleEndian: le)
-                                var entry = dir + 2
+                        if u16(tiff + 2, littleEndian: le) == 42,
+                           let rawDirOffset = u32(tiff + 4, littleEndian: le),
+                           let dirOffset = Int(exactly: rawDirOffset),
+                           dirOffset >= 8 {
+                            let (dir, dirOverflow) = tiff.addingReportingOverflow(dirOffset)
+                            let (dirHdrEnd, hdrOverflow) = dir.addingReportingOverflow(2)
+                            if !dirOverflow, !hdrOverflow, dirHdrEnd <= end,
+                               let count = u16(dir, littleEndian: le) {
+                                var entry = dirHdrEnd
                                 var idx = 0
-                                while idx < count && entry + 12 <= end {
+                                while idx < count {
+                                    let (entryEnd, entryOverflow) = entry.addingReportingOverflow(12)
+                                    guard !entryOverflow, entryEnd <= end else { break }
                                     if u16(entry, littleEndian: le) == 0x0112,
                                        u16(entry + 2, littleEndian: le) == 3,
-                                       u32(entry + 4, littleEndian: le) == 1 {
-                                        let val = u16(entry + 8, littleEndian: le)
-                                        if val >= 1 && val <= 8 {
-                                            return val
-                                        }
+                                       u32(entry + 4, littleEndian: le) == 1,
+                                       let val = u16(entry + 8, littleEndian: le),
+                                       (1...8).contains(val) {
+                                        return val
                                     }
                                     idx += 1
-                                    entry += 12
+                                    entry = entryEnd
                                 }
                             }
                         }
                     }
                 }
             }
-            i += length
+            guard !nextOverflow, nextPos <= bytes.count else { break }
+            i = nextPos
         }
         return nil
     }
@@ -282,9 +340,10 @@ public enum TreeSheetsImageResampler {
         let swapsAxes = (5...8).contains(orientation)
         let outW = swapsAxes ? rawH : rawW
         let outH = swapsAxes ? rawW : rawH
+        let totalBytes = try RGBAPixelBuffer.checkedRGBAByteCount(width: outW, height: outH)
 
         let bytesPerRow = outW * 4
-        var premultiplied = [UInt8](repeating: 0, count: outH * bytesPerRow)
+        var premultiplied = [UInt8](repeating: 0, count: totalBytes)
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
 
@@ -331,7 +390,7 @@ public enum TreeSheetsImageResampler {
             throw TreeSheetsError.corruptedFile("Failed to render image into RGBA context.")
         }
 
-        var straight = [UInt8](repeating: 0, count: outH * bytesPerRow)
+        var straight = [UInt8](repeating: 0, count: totalBytes)
         let vErr = premultiplied.withUnsafeMutableBytes { srcPtr -> vImage_Error in
             straight.withUnsafeMutableBytes { dstPtr -> vImage_Error in
                 var srcV = vImage_Buffer(
@@ -365,8 +424,9 @@ public enum TreeSheetsImageResampler {
     ) throws -> Data {
         let width = buffer.width
         let height = buffer.height
+        let totalBytes = try RGBAPixelBuffer.checkedRGBAByteCount(width: width, height: height)
         let bytesPerRow = width * 4
-        var premultiplied = [UInt8](repeating: 0, count: height * bytesPerRow)
+        var premultiplied = [UInt8](repeating: 0, count: totalBytes)
 
         switch format {
         case .png:

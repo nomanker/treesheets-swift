@@ -130,7 +130,8 @@ public enum TreeSheetsProgram {
             return nil
         }
 
-        func applyOperation(_ op: String, left: Cell, right: Cell?, vertical: Bool) -> Cell {
+        func applyOperation(_ op: String, left: Cell, right: Cell?, vertical: Bool, depth: Int = 0) -> Cell {
+            guard depth <= TreeSheetsConstants.maxDepth + 16 else { return left }
             var out = left
             if gridAggregateOperations.contains(op), let g = out.grid {
                 func aggregateCells(_ cells: [Cell]) -> Cell {
@@ -153,11 +154,13 @@ public enum TreeSheetsProgram {
                 }
                 var result = Cell(inheritingStyleFrom: out)
                 let count = vertical ? g.cols : g.rows
-                var resultGrid = try! Grid(
+                guard var resultGrid = try? Grid(
                     cols: vertical ? count : 1,
                     rows: vertical ? 1 : count,
                     styleCell: result
-                )
+                ) else {
+                    return out
+                }
                 resultGrid.cells = (0..<count).map { i in
                     if vertical {
                         let colCells = g.cells.enumerated().compactMap { j, cell in
@@ -200,15 +203,18 @@ public enum TreeSheetsProgram {
                     } else {
                         rhs = right
                     }
-                    return applyOperation(op, left: child, right: rhs, vertical: vertical)
+                    return applyOperation(op, left: child, right: rhs, vertical: vertical, depth: depth + 1)
                 }
                 out.grid = g
             }
             return out
         }
 
-        func evalCell(at path: CellPath) -> Cell? {
-            guard let current = sheet.root.cell(at: path) else { return nil }
+        func evalCell(at path: CellPath, depth: Int = 0) -> Cell? {
+            guard depth <= TreeSheetsConstants.maxDepth + 16,
+                  let current = sheet.root.cell(at: path) else {
+                return nil
+            }
             guard let initialGrid = current.grid else {
                 if current.type == 4 {
                     if let v = vars[current.text] {
@@ -250,7 +256,7 @@ public enum TreeSheetsProgram {
                             continue
                         }
                         if acc == nil || (acc!.grid == nil && acc!.text.isEmpty) {
-                            acc = evalCell(at: childPath)
+                            acc = evalCell(at: childPath, depth: depth + 1)
                         }
                         guard let currentAcc = acc else {
                             k += 1
@@ -306,17 +312,17 @@ public enum TreeSheetsProgram {
                             let cond = jsParseFloat(currentAcc.text)
                             if !currentAcc.text.isEmpty {
                                 let branchOffset = (cond != 0) ? 1 : 2
-                                acc = evalCell(at: path + [indices[k + branchOffset]])
+                                acc = evalCell(at: path + [indices[k + branchOffset]], depth: depth + 1)
                             }
                         } else {
-                            let right = (arity == 2) ? evalCell(at: path + [indices[k + 1]]) : nil
+                            let right = (arity == 2) ? evalCell(at: path + [indices[k + 1]], depth: depth + 1) : nil
                             if arity == 1 || right != nil {
-                                acc = applyOperation(op, left: currentAcc, right: right, vertical: vertical)
+                                acc = applyOperation(op, left: currentAcc, right: right, vertical: vertical, depth: depth + 1)
                             }
                         }
                         k += arity - 1
                     } else {
-                        acc = evalCell(at: childPath)
+                        acc = evalCell(at: childPath, depth: depth + 1)
                     }
                     k += 1
                 }
@@ -344,7 +350,7 @@ public enum TreeSheetsProgram {
             }
             var mappedCells = refreshedGrid.cells
             for i in 0..<mappedCells.count {
-                if let evaluatedChild = evalCell(at: path + [i]) {
+                if let evaluatedChild = evalCell(at: path + [i], depth: depth + 1) {
                     mappedCells[i] = evaluatedChild
                 }
             }

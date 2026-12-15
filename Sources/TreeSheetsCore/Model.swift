@@ -145,7 +145,8 @@ public struct Grid: Hashable, Codable, Sendable {
         folded: Bool = false,
         cells: [Cell]? = nil
     ) throws {
-        guard cols >= 1, rows >= 1, cols * rows <= TreeSheetsConstants.maxCells else {
+        let (cellCount, countOverflow) = cols.multipliedReportingOverflow(by: rows)
+        guard cols >= 1, rows >= 1, !countOverflow, cellCount <= TreeSheetsConstants.maxCells else {
             throw TreeSheetsError.invalidDimensions("Invalid grid dimensions (\(cols)x\(rows)).")
         }
         self.cols = cols
@@ -155,12 +156,12 @@ public struct Grid: Hashable, Codable, Sendable {
         self.spacing = max(0, min(spacing, 32))
         self.folded = folded
         if let cells {
-            guard cells.count == cols * rows else {
+            guard cells.count == cellCount else {
                 throw TreeSheetsError.invalidDimensions("Grid cells count mismatch.")
             }
             self.cells = cells
         } else {
-            self.cells = (0..<(cols * rows)).map { _ in Cell(inheritingStyleFrom: styleCell) }
+            self.cells = (0..<cellCount).map { _ in Cell(inheritingStyleFrom: styleCell) }
         }
     }
 

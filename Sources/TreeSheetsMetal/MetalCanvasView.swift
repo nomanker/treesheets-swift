@@ -86,6 +86,25 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
     public private(set) var renderedFrameCount: Int = 0
     public private(set) var caretVisible: Bool = true
+    public private(set) var postedAccessibilityNotifications: [NSAccessibility.Notification] = []
+
+    private struct AccessibilityObservationKey: Equatable {
+        var documentID: String
+        var documentRevision: Int
+        var documentName: String
+        var viewPath: CellPath
+        var selection: GridSelection?
+        var extraSelections: [GridSelection]
+        var isEditing: Bool
+        var caret: Caret?
+        var imeState: IMECompositionState?
+    }
+
+    private var lastAccessibilityKey: AccessibilityObservationKey? = nil
+    private var lastAccessibilitySelectionKey: (docID: String, view: CellPath, sel: GridSelection?, extras: [GridSelection])? = nil
+    private var lastAccessibilityLabel: String = ""
+    private var lastAccessibilityValue: String = ""
+    private var lastAccessibilitySelectedRange: NSRange = NSRange(location: NSNotFound, length: 0)
 
     private var trackingAreaRef: NSTrackingArea? = nil
     private var activeDisplayLink: CADisplayLink? = nil
@@ -129,6 +148,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         self.layerContentsRedrawPolicy = .duringViewResize
         registerForDraggedTypes([.fileURL, .png, .tiff, .string])
         syncBackingLayerMetrics()
+        primeInitialAccessibilitySnapshot()
 
         focusObserver = NotificationCenter.default.addObserver(
             forName: Self.focusActiveCanvasNotification,
@@ -339,6 +359,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     }
 
     public func requestRender() {
+        syncAccessibilityNotificationsIfNeeded()
         updateDisplayLinkState()
         renderNow()
     }
@@ -1591,10 +1612,25 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         let tagsMenuItem = NSMenuItem(title: "Tags", action: nil, keyEquivalent: "")
         let tagsSubmenu = NSMenu(title: "Tags")
         tagsSubmenu.autoenablesItems = false
+        let evaluatedForMenu = document.evaluatedFormulas()
+        let selectedPathsForMenu = document.multiSelectedCellPaths(recursive: false).map(\.path)
         for tagEntry in document.doc.tags {
             let tagItem = NSMenuItem(title: tagEntry.name, action: #selector(contextMenuDelegateCommand(_:)), keyEquivalent: "")
             tagItem.target = self
             tagItem.isEnabled = hasCells
+            if !selectedPathsForMenu.isEmpty {
+                let matchCount = selectedPathsForMenu.filter { p in
+                    let disp = evaluatedForMenu[p] ?? (document.doc.cell(at: p)?.text ?? "")
+                    return disp == tagEntry.name
+                }.count
+                if matchCount == selectedPathsForMenu.count {
+                    tagItem.state = .on
+                } else if matchCount > 0 {
+                    tagItem.state = .mixed
+                } else {
+                    tagItem.state = .off
+                }
+            }
             tagItem.representedObject = "tag:\(tagEntry.name)"
             tagsSubmenu.addItem(tagItem)
         }
@@ -1825,5 +1861,454 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             return nil
         }
         return Picture(format: .png, scale: 1.0, bytes: pngBytes)
+    }
+
+    // MARK: - Native macOS Accessibility (NSAccessibility)
+
+    public func clearRecordedAccessibilityNotifications() {
+        postedAccessibilityNotifications.removeAll(keepingCapacity: true)
+    }
+
+    /// Explicitly synchronizes and posts pending `NSAccessibility` notifications after programmatic `document` mutations.
+    public func refreshAccessibilityState() {
+        syncAccessibilityNotificationsIfNeeded()
+    }
+
+    private func makeCurrentAccessibilityKey() -> AccessibilityObservationKey {
+        AccessibilityObservationKey(
+            documentID: document.id,
+            documentRevision: document.revision,
+            documentName: document.name,
+            viewPath: document.doc.view,
+            selection: document.doc.selection,
+            extraSelections: document.extraSelections,
+            isEditing: isInlineEditingForAccessibility,
+            caret: document.editing?.caret,
+            imeState: controller.imeState
+        )
+    }
+
+    private func primeInitialAccessibilitySnapshot() {
+        lastAccessibilityKey = makeCurrentAccessibilityKey()
+        lastAccessibilitySelectionKey = (
+            docID: document.id,
+            view: document.doc.view,
+            sel: document.doc.selection,
+            extras: document.extraSelections
+        )
+        lastAccessibilityLabel = accessibilityLabel() ?? ""
+        lastAccessibilityValue = (accessibilityValue() as? String) ?? ""
+        lastAccessibilitySelectedRange = accessibilitySelectedTextRange()
+    }
+
+    private func emitAccessibilityNotification(_ notification: NSAccessibility.Notification) {
+        if postedAccessibilityNotifications.count >= 128 {
+            postedAccessibilityNotifications.removeFirst(postedAccessibilityNotifications.count - 127)
+        }
+        postedAccessibilityNotifications.append(notification)
+        NSAccessibility.post(element: self, notification: notification)
+    }
+
+    private func syncAccessibilityNotificationsIfNeeded() {
+        let nextKey = makeCurrentAccessibilityKey()
+        guard nextKey != lastAccessibilityKey else { return }
+        let wasEditing = lastAccessibilityKey?.isEditing ?? false
+        lastAccessibilityKey = nextKey
+
+        let nextSelTuple = (
+            docID: document.id,
+            view: document.doc.view,
+            sel: document.doc.selection,
+            extras: document.extraSelections
+        )
+        let selectionOrViewChanged: Bool
+        if let prev = lastAccessibilitySelectionKey {
+            selectionOrViewChanged = prev.docID != nextSelTuple.docID
+                || prev.view != nextSelTuple.view
+                || prev.sel != nextSelTuple.sel
+                || prev.extras != nextSelTuple.extras
+        } else {
+            selectionOrViewChanged = true
+        }
+        lastAccessibilitySelectionKey = nextSelTuple
+
+        let nextLabel = accessibilityLabel() ?? ""
+        if nextLabel != lastAccessibilityLabel {
+            lastAccessibilityLabel = nextLabel
+            emitAccessibilityNotification(.titleChanged)
+        }
+
+        if selectionOrViewChanged {
+            emitAccessibilityNotification(.selectedChildrenChanged)
+        }
+
+        let nextValue = (accessibilityValue() as? String) ?? ""
+        if nextValue != lastAccessibilityValue {
+            lastAccessibilityValue = nextValue
+            emitAccessibilityNotification(.valueChanged)
+        }
+
+        let nextRange = accessibilitySelectedTextRange()
+        if (nextKey.isEditing || wasEditing) && nextRange != lastAccessibilitySelectedRange {
+            lastAccessibilitySelectedRange = nextRange
+            emitAccessibilityNotification(.selectedTextChanged)
+        } else {
+            lastAccessibilitySelectedRange = nextRange
+        }
+    }
+
+    private var isInlineEditingForAccessibility: Bool {
+        document.editing != nil || controller.imeState != nil
+    }
+
+    override public func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override public func accessibilityRole() -> NSAccessibility.Role? {
+        .table
+    }
+
+    override public func accessibilityRoleDescription() -> String? {
+        "TreeSheets hierarchical table"
+    }
+
+    override public func accessibilityLabel() -> String? {
+        let rawBase = (document.name as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let docTitle = rawBase.isEmpty ? "Untitled" : rawBase
+
+        var crumbs: [String] = ["Overview"]
+        let viewPath = document.doc.view
+        if !viewPath.isEmpty {
+            let evaluated = document.evaluatedFormulas()
+            var currentCell = document.doc.root
+            var currentPath: CellPath = []
+            for childIdx in viewPath {
+                guard let g = currentCell.grid, g.cols > 0, childIdx >= 0, childIdx < g.cells.count else {
+                    break
+                }
+                currentPath.append(childIdx)
+                currentCell = g.cells[childIdx]
+                let rawText = (evaluated[currentPath] ?? currentCell.text)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let firstLine = rawText
+                    .components(separatedBy: .newlines)
+                    .first?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let col1 = (childIdx % g.cols) + 1
+                let row1 = (childIdx / g.cols) + 1
+                crumbs.append(firstLine.isEmpty ? "Cell (\(col1), \(row1))" : firstLine)
+            }
+        }
+        return "\(docTitle) — \(crumbs.joined(separator: " › "))"
+    }
+
+    override public func accessibilityValue() -> Any? {
+        if isInlineEditingForAccessibility {
+            return controller.currentEffectiveEditingText() ?? ""
+        }
+        return buildSelectionAccessibilitySummary()
+    }
+
+    override public func accessibilitySelectedTextRange() -> NSRange {
+        guard isInlineEditingForAccessibility else {
+            return NSRange(location: NSNotFound, length: 0)
+        }
+        let liveText = (controller.currentEffectiveEditingText() ?? "") as NSString
+        let total = liveText.length
+        let raw = selectedRange()
+        guard raw.location != NSNotFound else {
+            return NSRange(location: total, length: 0)
+        }
+        let loc = max(0, min(total, raw.location))
+        let len = max(0, min(total - loc, raw.length))
+        return NSRange(location: loc, length: len)
+    }
+
+    override public func accessibilitySelectedText() -> String? {
+        guard isInlineEditingForAccessibility else {
+            return nil
+        }
+        let liveText = (controller.currentEffectiveEditingText() ?? "") as NSString
+        let clamped = accessibilitySelectedTextRange()
+        guard clamped.location != NSNotFound,
+              clamped.location >= 0,
+              clamped.location + clamped.length <= liveText.length else {
+            return ""
+        }
+        return liveText.substring(with: clamped)
+    }
+
+    override public func accessibilityNumberOfCharacters() -> Int {
+        if isInlineEditingForAccessibility {
+            return ((controller.currentEffectiveEditingText() ?? "") as NSString).length
+        }
+        return ((accessibilityValue() as? String) as NSString?)?.length ?? 0
+    }
+
+    override public func accessibilityString(for range: NSRange) -> String? {
+        let source: NSString
+        if isInlineEditingForAccessibility {
+            source = (controller.currentEffectiveEditingText() ?? "") as NSString
+        } else {
+            source = ((accessibilityValue() as? String) ?? "") as NSString
+        }
+        guard range.location != NSNotFound else { return nil }
+        let loc = max(0, min(source.length, range.location))
+        let len = max(0, min(source.length - loc, range.length))
+        return source.substring(with: NSRange(location: loc, length: len))
+    }
+
+    override public func accessibilityChildren() -> [Any]? {
+        buildCellAccessibilityElements(selectedOnly: false)
+    }
+
+    override public func accessibilitySelectedChildren() -> [Any]? {
+        buildCellAccessibilityElements(selectedOnly: true)
+    }
+
+    internal func summarizeCellForAccessibility(cell: Cell, path: CellPath, col: Int, row: Int, evaluated: [CellPath: String]) -> String {
+        var parts: [String] = ["(\(col + 1), \(row + 1))"]
+        if cell.type == 6 {
+            let evalStr = evaluated[path] ?? cell.text
+            parts.append("\(evalStr) (\(cell.text))")
+        } else if !cell.text.isEmpty {
+            parts.append(cell.text)
+        } else {
+            parts.append("Empty")
+        }
+
+        if !cell.note.isEmpty {
+            let compactNote = cell.note
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview = compactNote.count > 80 ? String(compactNote.prefix(80)) + "…" : compactNote
+            parts.append("Note: \(preview)")
+        }
+
+        if cell.image >= 0, cell.image < document.doc.images.count {
+            let pic = document.doc.images[cell.image]
+            let (pw, ph) = TreeSheetsPictures.pixels(pic)
+            parts.append("Image \(pw)×\(ph) px")
+        }
+
+        if let sub = cell.grid {
+            if sub.folded {
+                parts.append("Folded subgrid \(sub.cols)×\(sub.rows)")
+            } else {
+                parts.append("Subgrid \(sub.cols)×\(sub.rows)")
+            }
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private func buildSelectionAccessibilitySummary() -> String {
+        guard let sel = document.doc.selection else {
+            return "No selection"
+        }
+        if sel.isThin {
+            return "Insertion (\(sel.x + 1), \(sel.y + 1)) [\(sel.w)×\(sel.h)]"
+        }
+
+        let evaluated = document.evaluatedFormulas()
+        if sel.w == 1, sel.h == 1, document.extraSelections.isEmpty,
+           let path = document.onePath,
+           let cell = document.one {
+            return summarizeCellForAccessibility(cell: cell, path: path, col: sel.x, row: sel.y, evaluated: evaluated)
+        }
+
+        var parts: [String] = ["(\(sel.x + 1), \(sel.y + 1)) [\(sel.w)×\(sel.h)]"]
+        let targets = document.multiSelectedCellPaths(recursive: false)
+        if !document.extraSelections.isEmpty {
+            parts.append("\(targets.count) cells selected")
+        }
+
+        var snippets: [String] = []
+        var noteCount = 0
+        var imageCount = 0
+        var foldedCount = 0
+        for entry in targets {
+            guard let c = document.doc.cell(at: entry.path) else { continue }
+            let disp = (c.type == 6 ? (evaluated[entry.path] ?? c.text) : c.text)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !disp.isEmpty && snippets.count < 4 {
+                snippets.append(disp)
+            }
+            if !c.note.isEmpty { noteCount += 1 }
+            if c.image >= 0, c.image < document.doc.images.count { imageCount += 1 }
+            if c.grid?.folded == true { foldedCount += 1 }
+        }
+        if !snippets.isEmpty {
+            parts.append(snippets.joined(separator: "; "))
+        }
+        if noteCount > 0 {
+            parts.append("\(noteCount) note\(noteCount == 1 ? "" : "s")")
+        }
+        if imageCount > 0 {
+            parts.append("\(imageCount) image\(imageCount == 1 ? "" : "s")")
+        }
+        if foldedCount > 0 {
+            parts.append("\(foldedCount) folded")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private func buildCellAccessibilityElements(selectedOnly: Bool) -> [CanvasCellAccessibilityElement] {
+        let evaluated = document.evaluatedFormulas()
+        let selectedSet = Set(document.multiSelectedCellPaths(recursive: false).map(\.path))
+
+        if selectedOnly {
+            var elements: [CanvasCellAccessibilityElement] = []
+            for (idx, entry) in document.multiSelectedCellPaths(recursive: false).prefix(256).enumerated() {
+                guard let parentGrid = document.doc.cell(at: entry.parentGridPath)?.grid,
+                      parentGrid.cols > 0,
+                      let childIdx = entry.path.last,
+                      let cell = document.doc.cell(at: entry.path) else {
+                    continue
+                }
+                let col = childIdx % parentGrid.cols
+                let row = childIdx / parentGrid.cols
+                elements.append(
+                    CanvasCellAccessibilityElement(
+                        canvas: self,
+                        cellPath: entry.path,
+                        parentGridPath: entry.parentGridPath,
+                        col: col,
+                        row: row,
+                        index: idx,
+                        isSelected: true,
+                        summary: summarizeCellForAccessibility(cell: cell, path: entry.path, col: col, row: row, evaluated: evaluated)
+                    )
+                )
+            }
+            return elements
+        }
+
+        let activeGridPath = document.doc.selection?.grid ?? document.doc.view
+        guard let activeGrid = document.doc.cell(at: activeGridPath)?.grid, activeGrid.cols > 0 else {
+            return []
+        }
+
+        let maxExposed = 256
+        var candidateIndices: [Int] = []
+        candidateIndices.reserveCapacity(min(activeGrid.cells.count, maxExposed))
+        for i in 0..<min(activeGrid.cells.count, maxExposed) {
+            candidateIndices.append(i)
+        }
+        // Ensure any selected cells in `activeGridPath` beyond index 255 are still included for VoiceOver.
+        if activeGrid.cells.count > maxExposed {
+            for selPath in selectedSet where selPath.count == activeGridPath.count + 1 && Array(selPath.dropLast()) == activeGridPath {
+                if let last = selPath.last, last >= maxExposed, last < activeGrid.cells.count, !candidateIndices.contains(last) {
+                    candidateIndices.append(last)
+                }
+            }
+        }
+
+        return candidateIndices.enumerated().map { elemIdx, cellIdx in
+            let path = activeGridPath + [cellIdx]
+            let col = cellIdx % activeGrid.cols
+            let row = cellIdx / activeGrid.cols
+            let cell = activeGrid.cells[cellIdx]
+            return CanvasCellAccessibilityElement(
+                canvas: self,
+                cellPath: path,
+                parentGridPath: activeGridPath,
+                col: col,
+                row: row,
+                index: elemIdx,
+                isSelected: selectedSet.contains(path),
+                summary: summarizeCellForAccessibility(cell: cell, path: path, col: col, row: row, evaluated: evaluated)
+            )
+        }
+    }
+
+    internal func screenAccessibilityFrame(for cellPath: CellPath) -> NSRect {
+        let layoutRoot = controller.currentLayout()
+        guard let box = TreeSheetsLayout.box(for: cellPath, in: layoutRoot) else {
+            let winRect = convert(bounds, to: nil)
+            return window?.convertToScreen(winRect) ?? winRect
+        }
+        let topLeftRect = controller.presentedCamera.documentToScreen(box.frame)
+        let localRect = appKitViewRect(fromTopLeftViewRect: topLeftRect)
+        let winRect = convert(localRect, to: nil)
+        return window?.convertToScreen(winRect) ?? winRect
+    }
+
+    internal func selectCellFromAccessibility(parentGridPath: CellPath, col: Int, row: Int) {
+        window?.makeFirstResponder(self)
+        delegate?.canvasDidActivate(document)
+        document.choose(GridSelection(grid: parentGridPath, x: col, y: row, w: 1, h: 1))
+        controller.revealSelection(animated: false)
+        notifyDocumentMutatedAndRender()
+    }
+}
+
+// MARK: - Child Cell Accessibility Element (`NSAccessibilityElement`)
+
+@MainActor
+public final class CanvasCellAccessibilityElement: NSAccessibilityElement {
+    private weak var canvas: MetalCanvasView?
+    public let cellPath: CellPath
+    public let parentGridPath: CellPath
+    public let col: Int
+    public let row: Int
+    private let elementIndex: Int
+    private let selectedFlag: Bool
+    private let summaryText: String
+
+    init(
+        canvas: MetalCanvasView,
+        cellPath: CellPath,
+        parentGridPath: CellPath,
+        col: Int,
+        row: Int,
+        index: Int,
+        isSelected: Bool,
+        summary: String
+    ) {
+        self.canvas = canvas
+        self.cellPath = cellPath
+        self.parentGridPath = parentGridPath
+        self.col = col
+        self.row = row
+        self.elementIndex = index
+        self.selectedFlag = isSelected
+        self.summaryText = summary
+        super.init()
+    }
+
+    override public func accessibilityParent() -> Any? {
+        canvas
+    }
+
+    override public func accessibilityRole() -> NSAccessibility.Role? {
+        .cell
+    }
+
+    override public func accessibilityLabel() -> String? {
+        "Cell (\(col + 1), \(row + 1))"
+    }
+
+    override public func accessibilityValue() -> Any? {
+        summaryText
+    }
+
+    override public func accessibilityIndex() -> Int {
+        elementIndex
+    }
+
+    override public func isAccessibilitySelected() -> Bool {
+        selectedFlag
+    }
+
+    override public func accessibilityFrame() -> NSRect {
+        canvas?.screenAccessibilityFrame(for: cellPath) ?? .zero
+    }
+
+    override public func accessibilityPerformPress() -> Bool {
+        guard let canvas else { return false }
+        canvas.selectCellFromAccessibility(parentGridPath: parentGridPath, col: col, row: row)
+        return true
     }
 }

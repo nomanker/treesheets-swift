@@ -502,6 +502,7 @@ struct ToolIconView: View {
         }
         .frame(width: size, height: size)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -512,6 +513,7 @@ struct WorkbenchToolButton: View {
     var caption: String? = nil
     var captionFontSize: CGFloat? = nil
     var tooltip: String = ""
+    var accessibilityLabelOverride: String? = nil
     var pressed: Bool = false
     var mixed: Bool = false
     var disabled: Bool = false
@@ -522,6 +524,23 @@ struct WorkbenchToolButton: View {
     let action: (_ recursive: Bool) -> Void
 
     @State private var isHovered: Bool = false
+
+    private var resolvedAccessibilityLabel: String {
+        if let explicit = accessibilityLabelOverride, !explicit.isEmpty {
+            return explicit
+        }
+        if !tooltip.isEmpty {
+            if let parenRange = tooltip.range(of: " (", options: .backwards),
+               tooltip.hasSuffix(")") {
+                let stripped = String(tooltip[..<parenRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !stripped.isEmpty {
+                    return stripped
+                }
+            }
+            return tooltip
+        }
+        return caption ?? ""
+    }
 
     private var foregroundColor: Color {
         if pressed || mixed {
@@ -594,6 +613,9 @@ struct WorkbenchToolButton: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.4 : 1.0)
+        .accessibilityLabel(resolvedAccessibilityLabel)
+        .accessibilityAddTraits(pressed ? .isSelected : [])
+        .modifier(OptionalAccessibilityValueModifier(value: mixed ? "mixed" : nil))
         .onHover { hovering in
             isHovered = hovering
         }
@@ -601,9 +623,21 @@ struct WorkbenchToolButton: View {
     }
 }
 
+private struct OptionalAccessibilityValueModifier: ViewModifier {
+    let value: String?
+
+    func body(content: Content) -> some View {
+        if let value {
+            content.accessibilityValue(value)
+        } else {
+            content
+        }
+    }
+}
+
 struct WorkbenchPanelButton: View {
     let title: String
-    var expanded: Bool = false
+    var expanded: Bool? = nil
     var primary: Bool = false
     var disabled: Bool = false
     var fullWidth: Bool = false
@@ -616,7 +650,7 @@ struct WorkbenchPanelButton: View {
         if primary {
             return WorkbenchPalette.primaryActionBlue
         }
-        if expanded {
+        if expanded == true {
             return WorkbenchPalette.tint
         }
         if isHovered && !disabled {
@@ -629,7 +663,7 @@ struct WorkbenchPanelButton: View {
         if primary {
             return .white
         }
-        if expanded {
+        if expanded == true {
             return WorkbenchPalette.accent
         }
         return WorkbenchPalette.text
@@ -657,6 +691,9 @@ struct WorkbenchPanelButton: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.4 : 1.0)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(expanded == true ? .isSelected : [])
+        .modifier(OptionalAccessibilityValueModifier(value: expanded.map { $0 ? "expanded" : "collapsed" }))
         .onHover { hovering in
             isHovered = hovering
         }

@@ -35,6 +35,7 @@ struct FindBarView: View {
                                     .foregroundStyle(WorkbenchPalette.secondary.opacity(0.68))
                                     .lineLimit(1)
                                     .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
                             }
 
                             TextField(
@@ -50,6 +51,7 @@ struct FindBarView: View {
                             .textFieldStyle(.plain)
                             .font(.system(size: 13))
                             .foregroundStyle(WorkbenchPalette.text)
+                            .accessibilityLabel(localization.tr("Find in document"))
                             .focused($focusedField, equals: .search)
                             .onKeyPress(keys: [.return]) { press in
                                 let reverse = press.modifiers.contains(.shift) || NSEvent.modifierFlags.contains(.shift)
@@ -77,6 +79,7 @@ struct FindBarView: View {
                                     .foregroundStyle(WorkbenchPalette.secondary)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(localization.tr("Clear"))
                         }
                     }
                     .padding(.horizontal, 8)
@@ -147,6 +150,7 @@ struct FindBarView: View {
                                         .foregroundStyle(WorkbenchPalette.secondary.opacity(0.68))
                                         .lineLimit(1)
                                         .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
                                 }
 
                                 TextField(
@@ -161,6 +165,7 @@ struct FindBarView: View {
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 13))
                                 .foregroundStyle(WorkbenchPalette.text)
+                                .accessibilityLabel(localization.tr("Replace with"))
                                 .focused($focusedField, equals: .replace)
                                 .onKeyPress(.return) {
                                     workbench.runCommand("REPLACEONCEJ")
@@ -185,6 +190,7 @@ struct FindBarView: View {
                                         .foregroundStyle(WorkbenchPalette.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(localization.tr("Clear"))
                             }
                         }
                         .padding(.horizontal, 8)
@@ -228,6 +234,8 @@ struct FindBarView: View {
                 .fill(WorkbenchPalette.line)
                 .frame(height: 1)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localization.tr("Search"))
         .onAppear {
             focusedField = (workbench.findMode == .replace) ? .replace : .search
         }

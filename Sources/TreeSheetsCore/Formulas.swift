@@ -21,6 +21,8 @@ public enum TreeSheetsFormulas {
         case sourcedNumber(number: Double, source: String)
     }
 
+    private static let maxFormulaStringUTF8Bytes: Int = 4 * 1024 * 1024
+
     private static let textArity: [String: Int] = [
         "LEN": 1,
         "LEFT": 2,
@@ -635,7 +637,7 @@ public enum TreeSheetsFormulas {
 
                 var picked: [PickedCell] = []
                 func addGrid(_ g: Grid, basePath: CellPath?, level: Int) {
-                    guard y0 < g.rows, x0 < g.cols else { return }
+                    guard level <= TreeSheetsConstants.maxDepth, y0 < g.rows, x0 < g.cols else { return }
                     let maxY = Swift.min(g.rows - 1, y1)
                     let maxX = Swift.min(g.cols - 1, x1)
                     guard y0 <= maxY, x0 <= maxX else { return }
@@ -663,7 +665,8 @@ public enum TreeSheetsFormulas {
                 var nums: [(number: Double, source: String)] = []
                 var texts: [String] = []
 
-                func collect(_ node: Cell, nodePath: CellPath?, nested: Bool) throws {
+                func collect(_ node: Cell, nodePath: CellPath?, nested: Bool, treeDepth: Int) throws {
+                    guard treeDepth <= TreeSheetsConstants.maxDepth else { return }
                     let isSelf = (nodePath != nil && nodePath == path)
                     if !isSelf && !(nested && node.type == 6) {
                         let source = try evaluateDetachedOrTreeCell(node, path: nodePath)
@@ -675,13 +678,18 @@ public enum TreeSheetsFormulas {
                     }
                     if tree, let g = node.grid {
                         for (childIdx, child) in g.cells.enumerated() {
-                            try collect(child, nodePath: nodePath.map { $0 + [childIdx] }, nested: true)
+                            try collect(
+                                child,
+                                nodePath: nodePath.map { $0 + [childIdx] },
+                                nested: true,
+                                treeDepth: treeDepth + 1
+                            )
                         }
                     }
                 }
 
                 for p in picked {
-                    try collect(p.cell, nodePath: p.path, nested: p.nested)
+                    try collect(p.cell, nodePath: p.path, nested: p.nested, treeDepth: 0)
                 }
                 return (nums, texts)
             }
@@ -749,7 +757,7 @@ public enum TreeSheetsFormulas {
                     let sChars = Array(s.unicodeScalars)
                     func countArg(_ idx: Int) throws -> Int {
                         let raw = try asNumber(args[idx])
-                        guard raw >= 0 else { throw FormulaFailure("#VALUE!") }
+                        guard raw.isFinite, raw >= 0 else { throw FormulaFailure("#VALUE!") }
                         let floored = floor(raw)
                         return floored >= 1e9 ? 1_000_000_000 : Int(floored)
                     }
@@ -780,7 +788,24 @@ public enum TreeSheetsFormulas {
                     default: // SUBSTITUTE
                         let target = try asString(args[1])
                         let replacement = try asString(args[2])
-                        return .string(target.isEmpty ? s : s.replacingOccurrences(of: target, with: replacement, options: .literal))
+                        if target.isEmpty {
+                            return .string(s)
+                        }
+                        if replacement.utf8.count > target.utf8.count {
+                            let occurrences = s.components(separatedBy: target).count - 1
+                            if occurrences > 0 {
+                                let (growth, ov) = occurrences.multipliedReportingOverflow(by: replacement.utf8.count - target.utf8.count)
+                                let (estTotal, ov2) = s.utf8.count.addingReportingOverflow(growth)
+                                if ov || ov2 || estTotal > maxFormulaStringUTF8Bytes {
+                                    throw FormulaFailure("#ERROR!")
+                                }
+                            }
+                        }
+                        let replaced = s.replacingOccurrences(of: target, with: replacement, options: .literal)
+                        guard replaced.utf8.count <= maxFormulaStringUTF8Bytes else {
+                            throw FormulaFailure("#ERROR!")
+                        }
+                        return .string(replaced)
                     }
                 }
 
@@ -848,7 +873,13 @@ public enum TreeSheetsFormulas {
             func parseConcat() throws -> FormulaValue {
                 var v = try parseExpr()
                 while eat("&") {
-                    v = .string(try asString(v) + asString(parseExpr()))
+                    let lhs = try asString(v)
+                    let rhs = try asString(parseExpr())
+                    let (combinedBytes, overflow) = lhs.utf8.count.addingReportingOverflow(rhs.utf8.count)
+                    guard !overflow, combinedBytes <= maxFormulaStringUTF8Bytes else {
+                        throw FormulaFailure("#ERROR!")
+                    }
+                    v = .string(lhs + rhs)
                 }
                 return v
             }
