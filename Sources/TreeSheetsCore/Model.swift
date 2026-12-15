@@ -314,8 +314,8 @@ public struct Sheet: Hashable, Codable, Sendable {
 
     public static func makeEmpty(cols: Int = 10, rows: Int? = nil, defaultWidth: Int = 80) -> Sheet {
         var root = Cell()
-        root.background = TreeSheetsConstants.defaultRootBackground
         root.grid = try! Grid(cols: cols, rows: rows ?? cols, styleCell: root, defaultWidth: defaultWidth)
+        root.background = TreeSheetsConstants.defaultRootBackground
         return Sheet(root: root, images: [], tags: [], selection: GridSelection(), view: [], autoExport: 0)
     }
 

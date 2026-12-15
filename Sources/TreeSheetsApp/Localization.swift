@@ -12,6 +12,8 @@ final class AppLocalization: ObservableObject {
     @Published private(set) var resolvedCatalog: String = "en"
 
     private var moMessages: [String: String] = [:]
+    /// Monotonic request counter preventing slower earlier async language switches from clobbering newer ones (`R055`).
+    private var languageRequestVersion: UInt64 = 0
 
     var isChinese: Bool {
         resolvedCatalog.hasPrefix("zh")
@@ -26,7 +28,11 @@ final class AppLocalization: ObservableObject {
     }
 
     /// Resolves a preference or system language tag to a canonical catalog identifier (`R054`).
-    nonisolated static func resolveCatalogCode(preference: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+    nonisolated static func resolveCatalogCode(
+        preference: String,
+        preferredLanguages: [String] = Locale.preferredLanguages,
+        strictExplicit: Bool = false
+    ) -> String? {
         let raw = preference.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidateTag = raw.isEmpty ? (preferredLanguages.first ?? "en") : raw
         let normalized = candidateTag.replacingOccurrences(of: "-", with: "_")
@@ -52,21 +58,130 @@ final class AppLocalization: ObservableObject {
         if let match = available.first(where: { $0 == base || $0.hasPrefix(base + "_") }) {
             return match
         }
-        return "en"
+        return (strictExplicit && !raw.isEmpty) ? nil : "en"
+    }
+
+    /// Non-optional catalog code helper matching `languageCode(pref)` in `locale.ts` (`R054`).
+    nonisolated static func resolveCatalogCode(preference: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        resolveCatalogCode(preference: preference, preferredLanguages: preferredLanguages, strictExplicit: false) ?? "en"
+    }
+
+    /// Loads and applies `nextPreference`, throwing if an explicit catalog is missing or unreadable while preserving the prior working locale (`R056`).
+    func trySetLanguage(
+        _ nextPreference: String,
+        moLoader: ((String) throws -> Data)? = nil
+    ) throws {
+        languageRequestVersion &+= 1
+        let trimmed = nextPreference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let catalog = Self.resolveCatalogCode(preference: trimmed, strictExplicit: !trimmed.isEmpty) else {
+            throw NSError(
+                domain: "TreeSheetsLocalization",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Cannot load language \(trimmed)"]
+            )
+        }
+
+        if catalog == "en" {
+            self.preference = nextPreference
+            self.resolvedCatalog = "en"
+            self.moMessages = [:]
+            return
+        }
+
+        var loaded: [String: String]? = nil
+        if let moLoader {
+            let data = try moLoader(catalog)
+            guard let parsed = Self.parseMOFile(data) else {
+                throw NSError(
+                    domain: "TreeSheetsLocalization",
+                    code: 422,
+                    userInfo: [NSLocalizedDescriptionKey: "Cannot load language \(catalog)"]
+                )
+            }
+            loaded = parsed
+        } else if let moURL = AppResources.translationMOFileURL(for: catalog),
+                  let data = try? Data(contentsOf: moURL),
+                  let parsed = Self.parseMOFile(data) {
+            loaded = parsed
+        } else if catalog == "zh_CN" || catalog == "zh_TW" {
+            // Built-in complete Simplified & Traditional Chinese dictionaries are always available.
+            loaded = [:]
+        }
+
+        guard let validCatalogMessages = loaded else {
+            throw NSError(
+                domain: "TreeSheetsLocalization",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Cannot load language \(catalog)"]
+            )
+        }
+
+        self.preference = nextPreference
+        self.resolvedCatalog = catalog
+        self.moMessages = validCatalogMessages
+    }
+
+    /// Asynchronous language loader with monotonic request fencing (`R055`, `R056`):
+    /// If a newer `setLanguage` / `setLanguageAsync` call starts before `moLoader` resolves, the stale completion is ignored.
+    func setLanguageAsync(
+        _ nextPreference: String,
+        moLoader: ((String) async throws -> Data)? = nil
+    ) async throws {
+        languageRequestVersion &+= 1
+        let myVersion = languageRequestVersion
+        let trimmed = nextPreference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let catalog = Self.resolveCatalogCode(preference: trimmed, strictExplicit: !trimmed.isEmpty) else {
+            throw NSError(
+                domain: "TreeSheetsLocalization",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Cannot load language \(trimmed)"]
+            )
+        }
+
+        if catalog == "en" {
+            guard myVersion == languageRequestVersion else { return }
+            self.preference = nextPreference
+            self.resolvedCatalog = "en"
+            self.moMessages = [:]
+            return
+        }
+
+        var loaded: [String: String]? = nil
+        if let moLoader {
+            let data = try await moLoader(catalog)
+            guard let parsed = Self.parseMOFile(data) else {
+                throw NSError(
+                    domain: "TreeSheetsLocalization",
+                    code: 422,
+                    userInfo: [NSLocalizedDescriptionKey: "Cannot load language \(catalog)"]
+                )
+            }
+            loaded = parsed
+        } else if let moURL = AppResources.translationMOFileURL(for: catalog),
+                  let data = try? Data(contentsOf: moURL),
+                  let parsed = Self.parseMOFile(data) {
+            loaded = parsed
+        } else if catalog == "zh_CN" || catalog == "zh_TW" {
+            loaded = [:]
+        }
+
+        guard let validCatalogMessages = loaded else {
+            throw NSError(
+                domain: "TreeSheetsLocalization",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Cannot load language \(catalog)"]
+            )
+        }
+
+        // R055: Discard stale completion if another language change began while we were loading.
+        guard myVersion == languageRequestVersion else { return }
+        self.preference = nextPreference
+        self.resolvedCatalog = catalog
+        self.moMessages = validCatalogMessages
     }
 
     func setLanguage(_ nextPreference: String) {
-        let catalog = Self.resolveCatalogCode(preference: nextPreference)
-        var loaded: [String: String] = [:]
-        if catalog != "en",
-           let moURL = AppResources.translationMOFileURL(for: catalog),
-           let data = try? Data(contentsOf: moURL),
-           let parsed = Self.parseMOFile(data) {
-            loaded = parsed
-        }
-        self.preference = nextPreference
-        self.resolvedCatalog = catalog
-        self.moMessages = loaded
+        _ = try? trySetLanguage(nextPreference)
     }
 
     /// Translates `key` into the active language (`R054`, `R055`, `R056`).

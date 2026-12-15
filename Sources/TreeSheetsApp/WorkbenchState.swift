@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CryptoKit
+import Darwin
 import Foundation
 import TreeSheetsCore
 import TreeSheetsMetal
@@ -319,6 +320,196 @@ enum WorkbenchDialog: Identifiable {
         case .dirtyReloadConflict(let docID, _): return "dirtyReload:\(docID)"
         }
     }
+
+    var kindName: String {
+        switch self {
+        case .openEncryptedPassword(_, _, let isReload): return isReload ? "encryptedReloadPassword" : "openEncryptedPassword"
+        case .setPassword: return "setPassword"
+        case .editHyperlink: return "editHyperlink"
+        case .editNote: return "editNote"
+        case .resizeImageInView: return "resizeImageInView"
+        case .scaleOrResampleImage(let mode, _): return "scaleOrResampleImage:\(mode.rawValue)"
+        case .filterDateRange: return "filterDateRange"
+        case .filterByTag: return "filterByTag"
+        case .gridSizePrompt(let sub): return sub ? "newSubgrid" : "newSheet"
+        case .pageSetup: return "pageSetup"
+        case .numberPrompt(let kind, _): return "numberPrompt:\(kind.rawValue)"
+        case .backgroundColorPrompt: return "backgroundColorPrompt"
+        case .customColorPrompt: return "customColorPrompt"
+        case .fontPrompt(let fixed): return fixed ? "fixedFontPrompt" : "fontPrompt"
+        case .customizeShortcuts: return "customizeShortcuts"
+        case .removeFromList(let kind, _): return "removeFromList:\(kind.rawValue)"
+        case .saveTemplateNamePrompt: return "saveTemplateNamePrompt"
+        case .openExamplePicker: return "openExamplePicker"
+        case .lobsterScriptRunner: return "lobsterScriptRunner"
+        case .dirtyReloadConflict: return "dirtyReloadConflict"
+        }
+    }
+
+    @MainActor
+    func accessibilityTitle(using localization: AppLocalization) -> String {
+        switch self {
+        case .openEncryptedPassword: return localization.tr("Password")
+        case .setPassword: return localization.tr("Set Password…")
+        case .editHyperlink: return localization.tr("Edit Hyperlink…")
+        case .editNote: return localization.tr("Edit Note…")
+        case .resizeImageInView: return localization.tr("Resize in this view…")
+        case .scaleOrResampleImage(let mode, _):
+            switch mode {
+            case .viewScalePercent: return localization.tr("Scale Image in Current View (%)…")
+            case .resampleWidth: return localization.tr("Resample Image Pixels (Width)…")
+            case .resamplePercent: return localization.tr("Resample Image Pixels (%)…")
+            }
+        case .filterDateRange: return localization.tr("Filter by Date Range…")
+        case .filterByTag: return localization.tr("Filter by Tag…")
+        case .gridSizePrompt(let isSubgrid): return isSubgrid ? localization.tr("New subgrid") : localization.tr("New Sheet")
+        case .pageSetup: return localization.tr("Page setup")
+        case .numberPrompt(let kind, _):
+            return kind == .defaultColumnWidth ? localization.tr("Default Column Width…") : localization.tr("Print scale width (px, 0 = auto fit)")
+        case .backgroundColorPrompt: return localization.tr("Document Background Color…")
+        case .customColorPrompt: return localization.tr("Colors…")
+        case .fontPrompt(let isFixed): return isFixed ? localization.tr("Typewriter Font…") : localization.tr("Font…")
+        case .customizeShortcuts: return localization.tr("Customize Shortcuts…")
+        case .removeFromList(let kind, _): return kind == .template ? localization.tr("Remove Template…") : localization.tr("Remove Script from Menu…")
+        case .saveTemplateNamePrompt: return localization.tr("Save Current Document as Template…")
+        case .openExamplePicker: return localization.tr("Open example...")
+        case .lobsterScriptRunner: return localization.tr("Run Lobster Code…")
+        case .dirtyReloadConflict: return localization.tr("External File Modification")
+        }
+    }
+}
+
+// MARK: - System Pasteboard Adapter (`R027`, `R028`, `R068`)
+
+@MainActor
+protocol SystemPasteboardControlling: AnyObject {
+    var changeCount: Int { get }
+    func writeRich(text: String, html: String?, ctsData: Data?) throws
+    func writePlainText(_ text: String) throws
+    func writePNG(_ pngData: Data) throws
+    func readString() -> String?
+    func readCTSData() -> Data?
+    func readImageData() -> Data?
+}
+
+@MainActor
+final class LiveNSPasteboardAdapter: SystemPasteboardControlling {
+    private let pasteboard: NSPasteboard
+
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
+
+    var changeCount: Int {
+        pasteboard.changeCount
+    }
+
+    func writeRich(text: String, html: String?, ctsData: Data?) throws {
+        let item = NSPasteboardItem()
+        var ok = item.setString(text, forType: .string)
+        if let html, !html.isEmpty {
+            ok = item.setString(html, forType: .html) && ok
+        }
+        if let ctsData {
+            ok = item.setData(ctsData, forType: WorkbenchState.structuredPasteboardType) && ok
+        }
+        pasteboard.clearContents()
+        guard ok, pasteboard.writeObjects([item]) else {
+            throw TreeSheetsError.corruptedFile("Rich clipboard write unavailable.")
+        }
+    }
+
+    func writePlainText(_ text: String) throws {
+        pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else {
+            throw TreeSheetsError.corruptedFile("Clipboard write rejected.")
+        }
+    }
+
+    func writePNG(_ pngData: Data) throws {
+        pasteboard.clearContents()
+        guard pasteboard.setData(pngData, forType: .png) else {
+            throw TreeSheetsError.corruptedFile("Clipboard image write rejected.")
+        }
+    }
+
+    func readString() -> String? {
+        pasteboard.string(forType: .string)
+    }
+
+    func readCTSData() -> Data? {
+        pasteboard.data(forType: WorkbenchState.structuredPasteboardType)
+    }
+
+    func readImageData() -> Data? {
+        pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
+    }
+}
+
+/// Isolated in-process pasteboard supporting rich, plain-text-only (`R027`), rejected-write (`R028`), and PNG (`R068`) simulation.
+@MainActor
+final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
+    enum WriteBehavior: String, Sendable {
+        case normal
+        case plainTextOnly
+        case rejectAllWrites
+    }
+
+    var behavior: WriteBehavior = .normal
+    private(set) var changeCount: Int = 1
+    private(set) var storedString: String? = nil
+    private(set) var storedHTML: String? = nil
+    private(set) var storedCTSData: Data? = nil
+    private(set) var storedImageData: Data? = nil
+
+    func writeRich(text: String, html: String?, ctsData: Data?) throws {
+        switch behavior {
+        case .rejectAllWrites:
+            throw TreeSheetsError.corruptedFile("Copy cancelled")
+        case .plainTextOnly:
+            throw TreeSheetsError.corruptedFile("Rich clipboard unavailable")
+        case .normal:
+            changeCount += 1
+            storedString = text
+            storedHTML = html
+            storedCTSData = ctsData
+            storedImageData = nil
+        }
+    }
+
+    func writePlainText(_ text: String) throws {
+        if behavior == .rejectAllWrites {
+            throw TreeSheetsError.corruptedFile("Copy cancelled")
+        }
+        changeCount += 1
+        storedString = text
+        storedHTML = nil
+        storedCTSData = nil
+        storedImageData = nil
+    }
+
+    func writePNG(_ pngData: Data) throws {
+        if behavior == .rejectAllWrites {
+            throw TreeSheetsError.corruptedFile("Copy cancelled")
+        }
+        changeCount += 1
+        storedString = nil
+        storedHTML = nil
+        storedCTSData = nil
+        storedImageData = pngData
+    }
+
+    func setExternalContent(string: String? = nil, html: String? = nil, ctsData: Data? = nil, imageData: Data? = nil) {
+        changeCount += 1
+        storedString = string
+        storedHTML = html
+        storedCTSData = ctsData
+        storedImageData = imageData
+    }
+
+    func readString() -> String? { storedString }
+    func readCTSData() -> Data? { storedCTSData }
+    func readImageData() -> Data? { storedImageData }
 }
 
 enum ImageSizePromptMode: String, Sendable {
@@ -360,7 +551,7 @@ final class WorkbenchState: ObservableObject {
     @Published var findMode: FindPanelMode? = nil
     @Published var findFocusToken: Int = 0
     @Published var formulaFocusToken: Int = 0
-    @Published var requestedInspectorPicker: InspectorAppearancePickerKind? = nil
+    @Published var activeInspectorPicker: InspectorAppearancePickerKind? = nil
     @Published var replaceText: String = ""
     @Published var inspectorOpen: Bool = false
     @Published var showPrintPreview: Bool = false
@@ -383,15 +574,35 @@ final class WorkbenchState: ObservableObject {
     /// Tracks companion split-pane views viewing the SAME underlying document (`doc.id -> clusterID`).
     private var linkedDocumentClusters: [String: String] = [:]
     private var documentVariables: [String: [String: Cell]] = [:]
+    /// Remembers the active password per document cluster so external re-encryptions with a fresh Argon2id salt auto-reload seamlessly.
+    private var documentPasswords: [String: String] = [:]
+    private var openingPaths = Set<String>()
+    var pasteboard: SystemPasteboardControlling = LiveNSPasteboardAdapter()
     private var internalClipboard: (changeCount: Int, payload: StructuredClipboard)? = nil
     private var periodicTimer: Timer? = nil
+    private var lastAutoSaveCheckTime: Date = .distantPast
     private var pendingConflictPaths = Set<String>()
+    private var pendingSaveAsSnapshot: PendingSaveAsSnapshot? = nil
     private var sharedMetalRenderer: TreeSheetsMetalRenderer? = nil
     private var lastNormalWindowFrame: PersistedWindowFrame? = nil
     var restoreZoomedOnDeminiaturize: Bool = false
     private var isReady: Bool = false
     var isTerminating: Bool = false
     weak var mainWindow: NSWindow? = nil
+
+    private struct PendingSaveAsSnapshot {
+        let documentID: String
+        let version: String
+        let sheet: Sheet
+        let protection: CTSProtection?
+        let password: String?
+        let filtered: Set<CellPath>?
+        let variables: [String: Cell]
+    }
+
+    var hasPendingSaveAs: Bool {
+        pendingSaveAsSnapshot != nil
+    }
 
     init(
         launchConfig: LaunchConfiguration = LaunchConfiguration.parse(),
@@ -454,6 +665,7 @@ final class WorkbenchState: ObservableObject {
 
     func closeInspector() {
         inspectorOpen = false
+        activeInspectorPicker = nil
         bumpRevision(persistSession: true)
         focusActiveCanvas()
     }
@@ -719,7 +931,12 @@ final class WorkbenchState: ObservableObject {
         var copy = settings
         copy.viewOptions.search = ""
         guard let data = try? JSONEncoder().encode(copy) else { return }
-        try? Self.writeDataAtomically(data, to: preferencesURL)
+        do {
+            try Self.writeDataAtomically(data, to: preferencesURL)
+        } catch {
+            // R060: Session changes remain active in memory even when persistent preference storage is full or unwritable.
+            statusMessage = localization.tr("Preferences could not be saved for the next session.")
+        }
     }
 
     func bootstrapOnLaunch() {
@@ -1039,16 +1256,18 @@ final class WorkbenchState: ObservableObject {
 
     private func startPeriodicTimer() {
         periodicTimer?.invalidate()
-        periodicTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        periodicTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handlePeriodicMaintenance()
+                self?.handlePeriodicTimerTick()
             }
         }
     }
 
-    func handlePeriodicMaintenance() {
+    private func handlePeriodicTimerTick() {
         guard isReady, !isTerminating else { return }
-        if settings.autoSaveRecovery {
+        let now = Date()
+        if settings.autoSaveRecovery && now.timeIntervalSince(lastAutoSaveCheckTime) >= 1.5 {
+            lastAutoSaveCheckTime = now
             performAutoSaveRecoveryCheck(forceInactive: !NSApp.isActive || isWindowMinimized)
         }
         if settings.autoReloadFiles {
@@ -1056,24 +1275,55 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
+    func handlePeriodicMaintenance() {
+        guard isReady, !isTerminating else { return }
+        if settings.autoSaveRecovery {
+            lastAutoSaveCheckTime = Date()
+            performAutoSaveRecoveryCheck(forceInactive: !NSApp.isActive || isWindowMinimized)
+        }
+        if settings.autoReloadFiles {
+            performAutoReloadCheck()
+        }
+    }
+
+    nonisolated static func canonicalFileURL(_ url: URL) -> URL {
+        url.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    func siblingRecoveryFileURL(for ctsURL: URL) -> URL {
+        ctsURL.deletingPathExtension().appendingPathExtension("tmp")
+    }
+
     func recoveryFileURL(for doc: SheetDocument) -> URL {
-        let keySource = doc.fileURL?.standardizedFileURL.path ?? linkedClusterID(for: doc.id)
+        let keySource = doc.fileURL.map { Self.canonicalFileURL($0).path } ?? linkedClusterID(for: doc.id)
         let hash = Self.sha256Hex(Data(keySource.utf8)).prefix(32)
         return recoveryDirectoryURL.appendingPathComponent("\(hash).cts")
     }
 
     func hasRecoveryCopy(for doc: SheetDocument) -> Bool {
-        FileManager.default.fileExists(atPath: recoveryFileURL(for: doc).path)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: recoveryFileURL(for: doc).path) {
+            return true
+        }
+        if let fileURL = doc.fileURL, fm.fileExists(atPath: siblingRecoveryFileURL(for: fileURL).path) {
+            return true
+        }
+        return false
     }
 
     func discardRecoveryCopy(for doc: SheetDocument) {
-        let url = recoveryFileURL(for: doc)
-        try? FileManager.default.removeItem(at: url)
+        let fm = FileManager.default
+        try? fm.removeItem(at: recoveryFileURL(for: doc))
+        if let fileURL = doc.fileURL {
+            try? fm.removeItem(at: siblingRecoveryFileURL(for: fileURL))
+            try? fm.removeItem(at: siblingRecoveryFileURL(for: Self.canonicalFileURL(fileURL)))
+        }
     }
 
     func performAutoSaveRecoveryCheck(forceInactive: Bool = false) {
         var didUpdateAny = false
         var processedClusters = Set<String>()
+        var errors: [String] = []
         for doc in documents {
             let cluster = linkedClusterID(for: doc.id)
             guard processedClusters.insert(cluster).inserted else { continue }
@@ -1083,15 +1333,24 @@ final class WorkbenchState: ObservableObject {
                 let bytes = try serializeCTSBytes(for: doc)
                 let recURL = recoveryFileURL(for: doc)
                 try Self.writeDataAtomically(bytes, to: recURL)
-                if let fileURL = doc.fileURL, doc.doc.autoExport != 0 {
-                    try? writeAutoExportCompanions(for: doc, alongside: fileURL)
+                if let fileURL = doc.fileURL {
+                    try Self.writeDataAtomically(bytes, to: siblingRecoveryFileURL(for: fileURL))
+                    if (doc.doc.autoExport & 7) != 0 {
+                        // Do NOT swallow companion export errors (`desktop-export.ts` lines 176–205):
+                        // if companion write fails (e.g. `north.html` is a directory), leave `doc` unmarked so autosave retries cleanly!
+                        try writeAutoExportCompanions(for: doc, alongside: fileURL)
+                    }
                 }
                 doc.markWritten(version, recovery: true)
                 syncLinkedViews(from: doc)
                 didUpdateAny = true
             } catch {
-                statusMessage = "\(doc.name): \(error.localizedDescription)"
+                errors.append("\(doc.name) · \(error.localizedDescription)")
             }
+        }
+        if !errors.isEmpty {
+            statusMessage = errors.joined(separator: "\n")
+            didUpdateAny = true
         }
         if didUpdateAny {
             bumpRevision()
@@ -1099,14 +1358,18 @@ final class WorkbenchState: ObservableObject {
     }
 
     func performAutoReloadCheck() {
-        guard activeDialog == nil else { return }
+        guard settings.autoReloadFiles, activeDialog == nil else { return }
         var checkedClusters = Set<String>()
         for doc in documents {
             let cluster = linkedClusterID(for: doc.id)
             guard checkedClusters.insert(cluster).inserted else { continue }
-            guard let fileURL = doc.fileURL?.standardizedFileURL,
-                  fileURL.pathExtension.lowercased() == "cts",
-                  FileManager.default.isReadableFile(atPath: fileURL.path) else {
+            guard let rawFileURL = doc.fileURL,
+                  rawFileURL.pathExtension.lowercased() == "cts" else {
+                continue
+            }
+            let fileURL = rawFileURL.standardizedFileURL
+            let canonicalPath = Self.canonicalFileURL(fileURL).path
+            guard FileManager.default.isReadableFile(atPath: fileURL.path) else {
                 continue
             }
             guard let diskData = try? Data(contentsOf: fileURL) else { continue }
@@ -1116,15 +1379,10 @@ final class WorkbenchState: ObservableObject {
             }
 
             if doc.dirty {
-                guard !pendingConflictPaths.contains(fileURL.path) else { continue }
-                pendingConflictPaths.insert(fileURL.path)
-                if launchConfig.headless {
-                    doc.diskDigest = currentDigest
-                    syncLinkedViews(from: doc)
-                    pendingConflictPaths.remove(fileURL.path)
-                } else {
-                    activeDialog = .dirtyReloadConflict(documentID: doc.id, fileURL: fileURL)
-                }
+                guard !pendingConflictPaths.contains(canonicalPath) else { continue }
+                pendingConflictPaths.insert(canonicalPath)
+                activeDialog = .dirtyReloadConflict(documentID: doc.id, fileURL: fileURL)
+                bumpRevision()
                 break
             } else {
                 reloadDocumentFromDisk(doc, fileURL: fileURL, diskData: diskData, digest: currentDigest)
@@ -1132,10 +1390,22 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
+    func resolveActiveReloadConflict(reloadFromDisk: Bool) {
+        guard case .dirtyReloadConflict(let documentID, let fileURL) = activeDialog else { return }
+        activeDialog = nil
+        resolveDirtyReloadConflict(documentID: documentID, fileURL: fileURL, reloadFromDisk: reloadFromDisk)
+    }
+
     func resolveDirtyReloadConflict(documentID: String, fileURL: URL, reloadFromDisk: Bool) {
+        let canonicalPath = Self.canonicalFileURL(fileURL).path
+        pendingConflictPaths.remove(canonicalPath)
         pendingConflictPaths.remove(fileURL.standardizedFileURL.path)
+        if case .dirtyReloadConflict(let activeID, _) = activeDialog, activeID == documentID {
+            activeDialog = nil
+        }
         guard let doc = documents.first(where: { $0.id == documentID }),
               let diskData = try? Data(contentsOf: fileURL) else {
+            bumpRevision()
             return
         }
         let digest = Self.sha256Hex(diskData)
@@ -1148,17 +1418,47 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
+    func cancelEncryptedReload(fileURL: URL, encryptedData: Data) {
+        let canonicalPath = Self.canonicalFileURL(fileURL).path
+        if let doc = documents.first(where: { $0.fileURL.map { Self.canonicalFileURL($0).path } == canonicalPath }) {
+            doc.diskDigest = Self.sha256Hex(encryptedData)
+            syncLinkedViews(from: doc)
+        }
+        activeDialog = nil
+        bumpRevision()
+    }
+
     private func reloadDocumentFromDisk(_ doc: SheetDocument, fileURL: URL, diskData: Data, digest: String) {
         do {
             let hdr = try TreeSheetsCTS.header(diskData)
+            var reloadedData = diskData
+            var updatedProtection = doc.protection
+
             if hdr.encrypted {
-                activeDialog = .openEncryptedPassword(fileURL: fileURL, data: diskData, isReload: true)
-                return
+                let cluster = linkedClusterID(for: doc.id)
+                if let activeProt = doc.protection,
+                   let decryptedBytes = try? TreeSheetsEncryption.unprotect(encryptedData: diskData, protection: activeProt) {
+                    reloadedData = decryptedBytes
+                    updatedProtection = activeProt
+                } else if let knownPassword = documentPasswords[cluster],
+                          !knownPassword.isEmpty,
+                          let decrypted = try? TreeSheetsEncryption.unprotect(encryptedData: diskData, password: knownPassword) {
+                    reloadedData = decrypted.data
+                    updatedProtection = decrypted.protection
+                } else {
+                    activeDialog = .openEncryptedPassword(fileURL: fileURL, data: diskData, isReload: true)
+                    bumpRevision()
+                    return
+                }
+            } else {
+                updatedProtection = nil
             }
+
             let previousView = doc.doc.view
-            let reloadedSheet = try TreeSheetsCTS.readCTS(diskData)
+            let reloadedSheet = try TreeSheetsCTS.readCTS(reloadedData)
             doc.finish(cancel: true)
             doc.doc = reloadedSheet
+            doc.protection = updatedProtection
             if doc.doc.view.isEmpty && !previousView.isEmpty && doc.doc.cell(at: previousView)?.grid != nil {
                 doc.doc.view = previousView
             }
@@ -1171,7 +1471,10 @@ final class WorkbenchState: ObservableObject {
             statusMessage = localization.tr("File has been re-loaded because of modifications of another program / computer")
             bumpRevision()
         } catch {
-            statusMessage = "\(doc.name): \(error.localizedDescription)"
+            // Record the seen corrupt digest so periodic watcher doesn't loop forever on the same corrupt bytes (`desktop-reload.ts` line 107).
+            doc.diskDigest = digest
+            syncLinkedViews(from: doc)
+            statusMessage = "\(doc.name) · \(error.localizedDescription)"
             bumpRevision()
         }
     }
@@ -1313,6 +1616,27 @@ final class WorkbenchState: ObservableObject {
         activateDocument(doc, focusCanvas: focusCanvas)
     }
 
+    /// Switches tabs inside the active tab group using `←` (`-1`), `→` (`+1`), `Home` (`Int.min`), or `End` (`Int.max`) (`R085`).
+    func selectNeighborTabInActiveGroup(delta: Int) {
+        let tabs: [SheetDocument]
+        if let group = activeGroup {
+            tabs = group.tabs.compactMap { tid in documents.first(where: { $0.id == tid }) }
+        } else {
+            tabs = documents
+        }
+        guard !tabs.isEmpty else { return }
+        let curIndex = tabs.firstIndex(where: { $0.id == activeDocument?.id }) ?? 0
+        let nextIndex: Int
+        if delta == Int.min {
+            nextIndex = 0
+        } else if delta == Int.max {
+            nextIndex = tabs.count - 1
+        } else {
+            nextIndex = (curIndex + tabs.count + delta) % tabs.count
+        }
+        activateDocument(tabs[nextIndex], focusCanvas: false)
+    }
+
     func moveTab(_ id: String, to targetID: String, position: TabDropPosition) {
         guard let layout = tabLayout else { return }
         tabLayout = layout.moveTab(id, to: targetID, position: position)
@@ -1428,11 +1752,25 @@ final class WorkbenchState: ObservableObject {
         addToRecent: Bool = true
     ) throws -> SheetDocument? {
         let fileURL = rawURL.standardizedFileURL
+        let canonicalPath = Self.canonicalFileURL(fileURL).path
 
-        if !asTemplate,
-           let existing = documents.first(where: { $0.fileURL?.standardizedFileURL.path == fileURL.path }) {
-            activateDocument(existing)
-            return existing
+        if !asTemplate {
+            if let existing = documents.first(where: { $0.fileURL.map { Self.canonicalFileURL($0).path } == canonicalPath }) {
+                activateDocument(existing)
+                return existing
+            }
+            // R093: Guard against overlapping concurrent opens of the same canonical file path.
+            if openingPaths.contains(canonicalPath) {
+                return documents.first(where: { $0.fileURL.map { Self.canonicalFileURL($0).path } == canonicalPath })
+            }
+        }
+        if !asTemplate {
+            openingPaths.insert(canonicalPath)
+        }
+        defer {
+            if !asTemplate {
+                openingPaths.remove(canonicalPath)
+            }
         }
 
         let ext = fileURL.pathExtension.lowercased()
@@ -1444,12 +1782,16 @@ final class WorkbenchState: ObservableObject {
 
         var workingData = rawData
         var usedRecovery = false
-        let potentialRecoveryURL: URL = {
-            let hash = Self.sha256Hex(Data(fileURL.path.utf8)).prefix(32)
+        let siblingRecURL = siblingRecoveryFileURL(for: fileURL)
+        let hashedRecURL: URL = {
+            let hash = Self.sha256Hex(Data(canonicalPath.utf8)).prefix(32)
             return recoveryDirectoryURL.appendingPathComponent("\(hash).cts")
         }()
+        let availableRecoveryURL: URL? = FileManager.default.isReadableFile(atPath: siblingRecURL.path)
+            ? siblingRecURL
+            : (FileManager.default.isReadableFile(atPath: hashedRecURL.path) ? hashedRecURL : nil)
 
-        if !asTemplate && !launchConfig.headless && password == nil && FileManager.default.isReadableFile(atPath: potentialRecoveryURL.path) {
+        if !asTemplate && !launchConfig.headless && password == nil, let recCandidate = availableRecoveryURL {
             let alert = NSAlert()
             alert.messageText = localization.tr("Recovery File Found")
             alert.informativeText = localization
@@ -1458,7 +1800,7 @@ final class WorkbenchState: ObservableObject {
             alert.addButton(withTitle: localization.tr("Load Recovery Copy"))
             alert.addButton(withTitle: localization.tr("Open Disk File"))
             if alert.runModal() == .alertFirstButtonReturn,
-               let recBytes = try? Data(contentsOf: potentialRecoveryURL) {
+               let recBytes = try? Data(contentsOf: recCandidate) {
                 workingData = recBytes
                 usedRecovery = true
             }
@@ -1486,6 +1828,9 @@ final class WorkbenchState: ObservableObject {
             fileURL: asTemplate ? nil : fileURL
         )
         doc.protection = derivedProtection
+        if let password, !password.isEmpty, !asTemplate {
+            documentPasswords[linkedClusterID(for: doc.id)] = password
+        }
         doc.diskDigest = asTemplate ? nil : Self.sha256Hex(rawData)
         if usedRecovery || asTemplate {
             if usedRecovery {
@@ -1503,24 +1848,48 @@ final class WorkbenchState: ObservableObject {
         return doc
     }
 
+    func setDocumentPassword(_ password: String, for doc: SheetDocument) throws {
+        let cluster = linkedClusterID(for: doc.id)
+        if password.isEmpty {
+            documentPasswords.removeValue(forKey: cluster)
+            doc.setProtection(nil)
+        } else {
+            let prot = try TreeSheetsEncryption.deriveProtection(password: password)
+            documentPasswords[cluster] = password
+            doc.setProtection(prot)
+        }
+        syncLinkedViews(from: doc)
+    }
+
     func completeEncryptedOpen(fileURL: URL, encryptedData: Data, password: String, isReload: Bool) throws {
         let decrypted = try TreeSheetsEncryption.unprotect(encryptedData: encryptedData, password: password)
         let sheet = try TreeSheetsCTS.readCTS(decrypted.data)
-        if isReload, let existing = documents.first(where: { $0.fileURL?.standardizedFileURL.path == fileURL.standardizedFileURL.path }) {
+        let canonicalPath = Self.canonicalFileURL(fileURL).path
+        if isReload, let existing = documents.first(where: { $0.fileURL.map { Self.canonicalFileURL($0).path } == canonicalPath }) {
+            let previousView = existing.doc.view
             existing.finish(cancel: true)
             existing.doc = sheet
+            if existing.doc.view.isEmpty && !previousView.isEmpty && existing.doc.cell(at: previousView)?.grid != nil {
+                existing.doc.view = previousView
+            }
+            existing.maintainView()
             existing.protection = decrypted.protection
+            documentPasswords[linkedClusterID(for: existing.id)] = password
             existing.diskDigest = Self.sha256Hex(encryptedData)
             existing.saved = existing.saveVersion
             existing.markWritten(existing.saveVersion, recovery: false)
             syncLinkedViews(from: existing)
             discardRecoveryCopy(for: existing)
+            activeDialog = nil
+            statusMessage = localization.tr("File has been re-loaded because of modifications of another program / computer")
             bumpRevision()
             return
         }
         let doc = SheetDocument(doc: sheet, name: fileURL.lastPathComponent, fileURL: fileURL.standardizedFileURL)
         doc.protection = decrypted.protection
+        documentPasswords[linkedClusterID(for: doc.id)] = password
         doc.diskDigest = Self.sha256Hex(encryptedData)
+        activeDialog = nil
         addDocument(doc, insertFirst: false, activate: true)
         recordRecentFile(fileURL)
         statusMessage = "\(localization.tr("Loaded")) \(fileURL.lastPathComponent)"
@@ -1547,11 +1916,100 @@ final class WorkbenchState: ObservableObject {
 
     func serializeCTSBytes(for doc: SheetDocument) throws -> Data {
         let sheetToSave = doc.sheetForSave()
-        let rawCTS = try TreeSheetsCTS.writeCTS(sheetToSave)
-        if let protection = doc.protection {
+        return try serializeCTSBytes(sheet: sheetToSave, protection: doc.protection)
+    }
+
+    private func serializeCTSBytes(sheet: Sheet, protection: CTSProtection?) throws -> Data {
+        let rawCTS = try TreeSheetsCTS.writeCTS(sheet)
+        if let protection {
             return try TreeSheetsEncryption.protect(ctsData: rawCTS, protection: protection)
         }
         return rawCTS
+    }
+
+    private func captureSaveSnapshot(for doc: SheetDocument) -> PendingSaveAsSnapshot {
+        let cluster = linkedClusterID(for: doc.id)
+        return PendingSaveAsSnapshot(
+            documentID: doc.id,
+            version: doc.saveVersion,
+            sheet: doc.sheetForSave(),
+            protection: doc.protection,
+            password: documentPasswords[cluster],
+            filtered: doc.filtered,
+            variables: variables(for: doc)
+        )
+    }
+
+    /// Captures the pre-dialog `Save As` snapshot so subsequent edits made while the `Save As` dialog is open
+    /// never corrupt the saved primary/companion files or silently lose their dirty flag (`desktop-export.ts` lines 206–234).
+    func beginPendingSaveAs(for doc: SheetDocument? = nil) -> Bool {
+        guard let target = doc ?? activeDocument else { return false }
+        target.finish()
+        pendingSaveAsSnapshot = captureSaveSnapshot(for: target)
+        return true
+    }
+
+    func cancelPendingSaveAs() {
+        pendingSaveAsSnapshot = nil
+    }
+
+    @discardableResult
+    func completePendingSaveAs(to targetURL: URL) -> Bool {
+        guard let snap = pendingSaveAsSnapshot else { return false }
+        pendingSaveAsSnapshot = nil
+        guard let doc = documents.first(where: { $0.id == snap.documentID }) else { return false }
+        return writeSnapshotToDestination(snap, for: doc, rawDestination: targetURL)
+    }
+
+    @discardableResult
+    private func writeSnapshotToDestination(_ snap: PendingSaveAsSnapshot, for doc: SheetDocument, rawDestination: URL) -> Bool {
+        var destination = rawDestination.standardizedFileURL
+        if destination.pathExtension.isEmpty {
+            destination = destination.appendingPathExtension("cts")
+        }
+        do {
+            let bytes = try serializeCTSBytes(sheet: snap.sheet, protection: snap.protection)
+            // Discard any recovery copy on the previous file path as well as the new destination
+            discardRecoveryCopy(for: doc)
+            try writeCTSFileAtomically(bytes, to: destination, createBackup: settings.backupOnSave)
+
+            doc.fileURL = destination
+            doc.name = destination.lastPathComponent
+            doc.diskDigest = Self.sha256Hex(bytes)
+            doc.markWritten(snap.version, recovery: false)
+            discardRecoveryCopy(for: doc)
+            if let pw = snap.password, !pw.isEmpty {
+                documentPasswords[linkedClusterID(for: doc.id)] = pw
+            }
+            syncLinkedViews(from: doc)
+            recordRecentFile(destination)
+
+            var companionError: String? = nil
+            if (snap.sheet.autoExport & 7) != 0 {
+                do {
+                    try writeAutoExportCompanions(
+                        sheet: snap.sheet,
+                        filtered: snap.filtered,
+                        variables: snap.variables,
+                        alongside: destination
+                    )
+                } catch {
+                    companionError = error.localizedDescription
+                }
+            }
+
+            if let companionError {
+                statusMessage = "\(localization.tr("Saved")) \(doc.name) · \(localization.tr("Export failed")) \(companionError)"
+            } else {
+                statusMessage = "\(localization.tr("Saved")) \(doc.name)"
+            }
+            bumpRevision(persistSession: true)
+            return true
+        } catch {
+            statusMessage = error.localizedDescription
+            bumpRevision()
+            return false
+        }
     }
 
     @discardableResult
@@ -1559,6 +2017,8 @@ final class WorkbenchState: ObservableObject {
         if !keepEditing {
             doc.finish()
         }
+        // Capture pre-dialog snapshot BEFORE running `NSSavePanel` (`workbench.ts:586` & `desktop-export.ts:206-234`)!
+        let snapshot = captureSaveSnapshot(for: doc)
         var targetURL: URL? = explicitURL ?? (saveAs ? nil : doc.fileURL)
         if targetURL == nil {
             guard !launchConfig.headless else { return false }
@@ -1573,45 +2033,8 @@ final class WorkbenchState: ObservableObject {
             targetURL = chosen
         }
 
-        guard var destination = targetURL?.standardizedFileURL else { return false }
-        if destination.pathExtension.isEmpty {
-            destination = destination.appendingPathExtension("cts")
-        }
-
-        do {
-            let version = doc.saveVersion
-            let bytes = try serializeCTSBytes(for: doc)
-            try writeCTSFileAtomically(bytes, to: destination, createBackup: settings.backupOnSave)
-            discardRecoveryCopy(for: doc)
-
-            doc.fileURL = destination
-            doc.name = destination.lastPathComponent
-            doc.diskDigest = Self.sha256Hex(bytes)
-            doc.markWritten(version, recovery: false)
-            syncLinkedViews(from: doc)
-            recordRecentFile(destination)
-
-            var companionError: String? = nil
-            if doc.doc.autoExport != 0 {
-                do {
-                    try writeAutoExportCompanions(for: doc, alongside: destination)
-                } catch {
-                    companionError = error.localizedDescription
-                }
-            }
-
-            if let companionError {
-                statusMessage = "\(localization.tr("Saved")) \(doc.name) · \(localization.tr("Export failed")): \(companionError)"
-            } else {
-                statusMessage = "\(localization.tr("Saved")) \(doc.name)"
-            }
-            bumpRevision(persistSession: true)
-            return true
-        } catch {
-            statusMessage = error.localizedDescription
-            bumpRevision()
-            return false
-        }
+        guard let destination = targetURL else { return false }
+        return writeSnapshotToDestination(snapshot, for: doc, rawDestination: destination)
     }
 
     private func writeCTSFileAtomically(_ bytes: Data, to destination: URL, createBackup: Bool) throws {
@@ -1639,39 +2062,65 @@ final class WorkbenchState: ObservableObject {
     }
 
     private func writeAutoExportCompanions(for doc: SheetDocument, alongside ctsURL: URL) throws {
-        let flags = doc.doc.autoExport
+        try writeAutoExportCompanions(
+            sheet: doc.sheetForSave(),
+            filtered: doc.filtered,
+            variables: variables(for: doc),
+            alongside: ctsURL
+        )
+    }
+
+    private func writeAutoExportCompanions(
+        sheet: Sheet,
+        filtered: Set<CellPath>?,
+        variables: [String: Cell],
+        alongside ctsURL: URL
+    ) throws {
+        let flags = sheet.autoExport
         guard (flags & 7) != 0 else { return }
-        let sheet = doc.sheetForSave()
-        let evaluated = TreeSheetsFormulas.evaluateAll(in: sheet, variables: variables(for: doc))
+        let evaluated = TreeSheetsFormulas.evaluateAll(in: sheet, variables: variables)
         let baseStem = ctsURL.deletingPathExtension()
+        var errors: [String] = []
 
         if (flags & 3) != 0 {
-            let mode: HTMLExportMode = ((flags & 3) == 1) ? .tableWithExternalImages : .table
-            let htmlOut = TreeSheetsHTML.exportHTML(
-                doc: sheet,
-                view: [],
-                mode: mode,
-                evaluated: evaluated,
-                settings: HTMLSettings(
-                    font: settings.viewOptions.font,
-                    fixedFont: settings.viewOptions.fixedFont,
-                    filename: ctsURL.lastPathComponent
+            do {
+                let mode: HTMLExportMode = ((flags & 3) == 1) ? .tableWithExternalImages : .table
+                let htmlOut = TreeSheetsHTML.exportHTML(
+                    doc: sheet,
+                    view: [],
+                    mode: mode,
+                    evaluated: evaluated,
+                    settings: HTMLSettings(
+                        font: settings.viewOptions.font,
+                        fixedFont: settings.viewOptions.fixedFont,
+                        filename: ctsURL.path
+                    )
                 )
-            )
-            let htmlURL = baseStem.appendingPathExtension("html")
-            try writeHTMLExport(htmlOut, to: htmlURL)
+                let htmlURL = baseStem.appendingPathExtension("html")
+                try writeHTMLExport(htmlOut, to: htmlURL)
+            } catch {
+                errors.append(error.localizedDescription)
+            }
         }
 
         if (flags & 4) != 0 {
-            let pdfData = try TreeSheetsVectorPDFRenderer.renderPDF(
-                sheet: sheet,
-                options: settings.viewOptions,
-                settings: nil,
-                filter: doc.filtered,
-                formulaResults: evaluated
-            )
-            let pdfURL = baseStem.appendingPathExtension("pdf")
-            try Self.writeDataAtomically(pdfData, to: pdfURL)
+            do {
+                let pdfData = try TreeSheetsVectorPDFRenderer.renderPDF(
+                    sheet: sheet,
+                    options: settings.viewOptions,
+                    settings: nil,
+                    filter: filtered,
+                    formulaResults: evaluated
+                )
+                let pdfURL = baseStem.appendingPathExtension("pdf")
+                try Self.writeDataAtomically(pdfData, to: pdfURL)
+            } catch {
+                errors.append(error.localizedDescription)
+            }
+        }
+
+        if !errors.isEmpty {
+            throw TreeSheetsError.corruptedFile(errors.joined(separator: " · "))
         }
     }
 
@@ -1716,7 +2165,9 @@ final class WorkbenchState: ObservableObject {
 
         if isLastInstanceOfDocument {
             discardRecoveryCopy(for: doc)
-            documentVariables.removeValue(forKey: linkedClusterID(for: doc.id))
+            let cluster = linkedClusterID(for: doc.id)
+            documentVariables.removeValue(forKey: cluster)
+            documentPasswords.removeValue(forKey: cluster)
         }
         linkedDocumentClusters.removeValue(forKey: doc.id)
 
@@ -1942,7 +2393,7 @@ final class WorkbenchState: ObservableObject {
                 settings: HTMLSettings(
                     font: settings.viewOptions.font,
                     fixedFont: settings.viewOptions.fixedFont,
-                    filename: doc.fileURL?.lastPathComponent ?? doc.name
+                    filename: doc.fileURL?.path ?? doc.name
                 )
             )
             try writeHTMLExport(out, to: dest)
@@ -1966,7 +2417,11 @@ final class WorkbenchState: ObservableObject {
                 outText = TreeSheetsExchange.csv(g, separator: sep, gridPath: viewPath, evaluated: evaluated) + "\n"
             } else {
                 let val = evaluated[viewPath] ?? viewCell.text
-                outText = "\"\(val.replacingOccurrences(of: "\"", with: "\"\""))\"\n"
+                if commandID == "EXPTSV" && !val.hasPrefix("\"") && !val.contains("\t") {
+                    outText = val
+                } else {
+                    outText = "\"\(val.replacingOccurrences(of: "\"", with: "\"\""))\""
+                }
             }
             try Self.writeDataAtomically(Data(outText.utf8), to: dest)
 
@@ -2095,9 +2550,11 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    // MARK: - System Clipboard (`NSPasteboard.general`) (`R006`, `R026`, `R027`, `R068`, `R070`)
+    // MARK: - System Clipboard (`SystemPasteboardControlling`) (`R006`, `R026`, `R027`, `R028`, `R068`, `R070`)
 
     func copyOrCutToSystemPasteboard(doc: SheetDocument, mode: CopyMode, isCut: Bool) throws {
+        let preCopyVersion = doc.saveVersion
+        let preCopySelection = doc.doc.selection
         let evaluated = doc.evaluatedFormulas(variables: variables(for: doc))
         var flatClosure: ((Cell, CellPath) -> Bool)? = nil
         if settings.flatCopy {
@@ -2113,33 +2570,52 @@ final class WorkbenchState: ObservableObject {
             }
         }
 
-        let clip = isCut
-            ? try doc.cutSelection(mode: mode, viewOptions: settings.viewOptions, variables: variables(for: doc), flatHidden: flatClosure)
-            : try doc.copySelection(mode: mode, viewOptions: settings.viewOptions, variables: variables(for: doc), flatHidden: flatClosure)
+        // Compute clipboard payload BEFORE mutating pasteboard or erasing cells (`R028`!).
+        let clip = try doc.copySelection(
+            mode: mode,
+            viewOptions: settings.viewOptions,
+            variables: variables(for: doc),
+            flatHidden: flatClosure
+        )
 
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(clip.text, forType: .string)
-        if !clip.htmlFragment.isEmpty {
-            pb.setString(clip.htmlFragment, forType: .html)
+        if mode == .continuousText {
+            try pasteboard.writePlainText(clip.text)
+            internalClipboard = nil
+        } else {
+            let ctsTile = try? TreeSheetsCTS.writeCTS(clip.sheet)
+            do {
+                try pasteboard.writeRich(
+                    text: clip.text,
+                    html: clip.htmlFragment.isEmpty ? nil : clip.htmlFragment,
+                    ctsData: ctsTile
+                )
+            } catch {
+                // R027: When rich clipboard writes are unavailable, fall back to writing plain text!
+                // R028: If plain-text write is ALSO rejected, this throws BEFORE overwriting `internalClipboard` or cutting cells!
+                try pasteboard.writePlainText(clip.text)
+            }
+            internalClipboard = (changeCount: pasteboard.changeCount, payload: clip)
         }
-        if let ctsTile = try? TreeSheetsCTS.writeCTS(clip.sheet) {
-            pb.setData(ctsTile, forType: Self.structuredPasteboardType)
+
+        if isCut && doc.saveVersion == preCopyVersion && doc.doc.selection == preCopySelection {
+            doc.eraseCells()
         }
-        internalClipboard = (changeCount: pb.changeCount, payload: clip)
     }
 
     func pasteFromSystemPasteboard(doc: SheetDocument, commandID: String) throws {
-        let pb = NSPasteboard.general
-
         if commandID == "PASTESTYLE" {
-            if let internalClip = internalClipboard, internalClip.changeCount == pb.changeCount {
+            if let internalClip = internalClipboard, internalClip.changeCount == pasteboard.changeCount {
                 try doc.pasteStyle(from: internalClip.payload.sheet)
                 return
             }
-            if let tileData = pb.data(forType: Self.structuredPasteboardType),
+            if let tileData = pasteboard.readCTSData(),
                let tileSheet = try? TreeSheetsCTS.readCTS(tileData) {
                 try doc.pasteStyle(from: tileSheet)
+                return
+            }
+            // R028: Retain and use the last successful internal structured copy source for `PASTESTYLE`!
+            if let internalClip = internalClipboard {
+                try doc.pasteStyle(from: internalClip.payload.sheet)
                 return
             }
             throw TreeSheetsError.invalidDimensions("No style to paste.")
@@ -2147,25 +2623,31 @@ final class WorkbenchState: ObservableObject {
 
         let forceTable = (commandID == "PASTETSV")
         let forcePlain = (commandID == "PASTETEXT")
+        let plainStr = pasteboard.readString()
 
         if !forceTable && !forcePlain {
-            if let internalClip = internalClipboard, internalClip.changeCount == pb.changeCount {
+            if let internalClip = internalClipboard, internalClip.changeCount == pasteboard.changeCount {
                 try doc.pasteSheet(internalClip.payload.sheet)
                 return
             }
-            if let tileData = pb.data(forType: Self.structuredPasteboardType),
+            if let tileData = pasteboard.readCTSData(),
                let tileSheet = try? TreeSheetsCTS.readCTS(tileData) {
                 try doc.pasteSheet(tileSheet)
                 return
             }
-            if let imageBytes = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
+            if let internalClip = internalClipboard, let plainStr, plainStr == internalClip.payload.text, pasteboard.readImageData() == nil {
+                try doc.pasteSheet(internalClip.payload.sheet)
+                return
+            }
+            // R068: Import PNG/TIFF bitmap from system clipboard when no plain text accompanies it (`io.ts:351`).
+            if (plainStr ?? "").isEmpty, let imageBytes = pasteboard.readImageData() {
                 let pic = try makePicture(fromImageData: imageBytes)
                 doc.putPicture(pic)
                 return
             }
         }
 
-        if let str = pb.string(forType: .string), !str.isEmpty {
+        if let str = plainStr, !str.isEmpty {
             try doc.paste(text: str, forceTable: forceTable)
         }
     }
@@ -2400,8 +2882,9 @@ final class WorkbenchState: ObservableObject {
         }
         if rawID.hasPrefix("lang:") {
             let pref = String(rawID.dropFirst(5))
+            // R056: Validate and load catalog BEFORE updating persisted preference so missing language packs leave working locale intact.
+            try localization.trySetLanguage(pref)
             settings.languagePreference = pref
-            localization.setLanguage(pref)
             savePreferences()
             return
         }
@@ -2621,8 +3104,24 @@ final class WorkbenchState: ObservableObject {
             _ = saveDocument(doc, saveAs: id == "SAVEAS")
             return
         case "SAVEALL":
-            for tab in documents where tab.dirty || tab.fileURL == nil {
-                _ = saveDocument(tab, saveAs: false)
+            // Order active tab first, followed by background tabs (`workbench.ts:1284`), saving even clean tabs
+            // so view zoom changes (`ts.zoom(-1)` -> `SAVEALL` in `desktop-export.ts:128-132`) persist `.cts` & companions!
+            let activeIdx = documents.firstIndex(where: { $0.id == doc.id }) ?? 0
+            let orderedTabs = Array(documents[activeIdx...]) + Array(documents[..<activeIdx])
+            var savedClusters = Set<String>()
+            var errors: [String] = []
+            for tab in orderedTabs {
+                let cluster = linkedClusterID(for: tab.id)
+                guard savedClusters.insert(cluster).inserted else { continue }
+                if tab.fileURL == nil && launchConfig.headless {
+                    continue
+                }
+                if !saveDocument(tab, saveAs: false) {
+                    errors.append("\(tab.name) · Save failed")
+                }
+            }
+            if !errors.isEmpty {
+                statusMessage = errors.joined(separator: "\n")
             }
             return
         case "CLOSE":
@@ -2699,16 +3198,14 @@ final class WorkbenchState: ObservableObject {
             return
         case "COPYBM":
             let png = try renderRetinaPNGData(for: doc, scale: 2.0)
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setData(png, forType: .png)
+            try pasteboard.writePNG(png)
             statusMessage = "PNG copied to clipboard."
             return
         case "PASTE", "PASTESTYLE", "PASTETSV", "PASTETEXT":
             try pasteFromSystemPasteboard(doc: doc, commandID: id)
             return
 
-        // Find & Replace & Formula Bar & Inspector Swatch Pickers
+        // Find & Replace & Formula Bar & Inspector Swatch Pickers (`R024`)
         case "FIND":
             findMode = .find
             findFocusToken &+= 1
@@ -2723,19 +3220,19 @@ final class WorkbenchState: ObservableObject {
             return
         case "OPENCELLCOLOR":
             inspectorOpen = true
-            requestedInspectorPicker = .cell
+            activeInspectorPicker = .cell
             return
         case "OPENTEXTCOLOR":
             inspectorOpen = true
-            requestedInspectorPicker = .text
+            activeInspectorPicker = .text
             return
         case "OPENBORDCOLOR":
             inspectorOpen = true
-            requestedInspectorPicker = .border
+            activeInspectorPicker = .border
             return
         case "OPENIMGDROPDOWN":
             inspectorOpen = true
-            requestedInspectorPicker = .symbol
+            activeInspectorPicker = .symbol
             return
         case "COLCELL":
             if let c = doc.one {
@@ -2779,11 +3276,10 @@ final class WorkbenchState: ObservableObject {
         // Links & Notes
         case "HYPERLINK":
             guard doc.one != nil else { throw TreeSheetsError.invalidDimensions("Single cell required.") }
-            let existing = doc.linkAtCaret(forceCellText: false, variables: variables(for: doc))
-            let hasExplicitLink = !(doc.one?.links.isEmpty ?? true)
+            let existing = doc.explicitLinkAtCaret()
             activeDialog = .editHyperlink(
-                initialTarget: hasExplicitLink ? existing.target : "",
-                initialInternal: hasExplicitLink ? existing.internalLink : false
+                initialTarget: existing?.target ?? "",
+                initialInternal: existing?.internalLink ?? false
             )
             return
         case "BROWSE", "BROWSEF":
@@ -2823,7 +3319,11 @@ final class WorkbenchState: ObservableObject {
         // Image commands
         case "IMAGE":
             guard !launchConfig.headless else { return }
+            if doc.one == nil, let sel = doc.doc.selection, sel.w > 0, sel.h > 0 {
+                throw TreeSheetsError.invalidDimensions("Single cell required.")
+            }
             let originatingPath = doc.onePath
+            let originatingSelection = doc.doc.selection
             let panel = NSOpenPanel()
             panel.allowsMultipleSelection = false
             panel.canChooseDirectories = false
@@ -2831,7 +3331,13 @@ final class WorkbenchState: ObservableObject {
             if panel.runModal() == .OK, let url = panel.url {
                 let bytes = try Data(contentsOf: url)
                 let pic = try makePicture(fromImageData: bytes)
-                doc.putPicture(pic, targetPath: originatingPath)
+                if let originatingPath {
+                    if doc.doc.cell(at: originatingPath) != nil {
+                        doc.putPicture(pic, targetPath: originatingPath)
+                    }
+                } else if doc.doc.selection == originatingSelection {
+                    doc.putPicture(pic)
+                }
             }
             return
         case "LASTIMAGE":
@@ -2879,9 +3385,7 @@ final class WorkbenchState: ObservableObject {
                 let rgba = try TreeSheetsImageResampler.decodeRGBA(first.bytes)
                 pngData = try TreeSheetsImageResampler.encode(rgba, format: .png)
             }
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setData(pngData, forType: .png)
+            try pasteboard.writePNG(pngData)
             statusMessage = "Bitmap copied to clipboard."
             return
         case "IMAGESVA":
@@ -2893,14 +3397,7 @@ final class WorkbenchState: ObservableObject {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = "image.\(first.format.fileExtension)"
             if panel.runModal() == .OK, let url = panel.url {
-                let dir = url.deletingLastPathComponent()
-                let stem = url.deletingPathExtension().lastPathComponent
-                for (i, pic) in pics.enumerated() {
-                    let suffix = (i == 0) ? "" : "\(i)"
-                    let outURL = dir.appendingPathComponent("\(stem)\(suffix).\(pic.format.fileExtension)")
-                    try Self.writeDataAtomically(pic.bytes, to: outURL)
-                }
-                statusMessage = "Image(s) saved to disk."
+                _ = try saveSelectedPicturesToDisk(in: doc, destinationURL: url)
             }
             return
 
@@ -3000,7 +3497,17 @@ final class WorkbenchState: ObservableObject {
         case "RESTRICTVIEW": settings.restrictSearchToView.toggle()
         case "MAKEBAKS": settings.backupOnSave.toggle()
         case "AUTOSAVE": settings.autoSaveRecovery.toggle()
-        case "FSWATCH": settings.autoReloadFiles.toggle()
+        case "FSWATCH":
+            settings.autoReloadFiles.toggle()
+            pendingConflictPaths.removeAll()
+            if settings.autoReloadFiles {
+                for doc in documents {
+                    if let url = doc.fileURL?.standardizedFileURL,
+                       let diskData = try? Data(contentsOf: url) {
+                        doc.diskDigest = Self.sha256Hex(diskData)
+                    }
+                }
+            }
         case "SAVEDISMISS": settings.saveOnDeactivate.toggle()
         case "MINCLOSE", "MINIMIZEONCLOSE": settings.minimizeOnClose.toggle()
         case "STARTMINIMIZED": settings.startMinimized.toggle()
@@ -3130,6 +3637,47 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
+    /// Asynchronous image insertion preserving the initiating cell (`R069`, `io.ts:191-201`) even if selection moves while choosing a file.
+    func insertPictureAsync(on doc: SheetDocument, chooseImageData: () async throws -> Data?) async throws {
+        if doc.one == nil, let sel = doc.doc.selection, sel.w > 0, sel.h > 0 {
+            throw TreeSheetsError.invalidDimensions("Single cell required.")
+        }
+        let originatingPath = doc.onePath
+        let originatingSelection = doc.doc.selection
+        guard let bytes = try await chooseImageData() else { return }
+        let pic = try makePicture(fromImageData: bytes)
+        if let originatingPath {
+            if doc.doc.cell(at: originatingPath) != nil {
+                doc.putPicture(pic, targetPath: originatingPath)
+            }
+        } else if doc.doc.selection == originatingSelection {
+            doc.putPicture(pic)
+        }
+        syncLinkedViews(from: doc)
+        bumpRevision()
+    }
+
+    /// Exports deduplicated original images from the current selection (`IMAGESVA`, `R081`), returning written file URLs.
+    @discardableResult
+    func saveSelectedPicturesToDisk(in doc: SheetDocument, destinationURL: URL) throws -> [URL] {
+        let pics = doc.deduplicatedSelectedPictures()
+        guard !pics.isEmpty else {
+            throw TreeSheetsError.invalidDimensions("There are no images in the selection.")
+        }
+        let dir = destinationURL.deletingLastPathComponent()
+        let stem = destinationURL.deletingPathExtension().lastPathComponent
+        var written: [URL] = []
+        for (i, pic) in pics.enumerated() {
+            let suffix = (i == 0) ? "" : "\(i)"
+            let outURL = dir.appendingPathComponent("\(stem)\(suffix).\(pic.format.fileExtension)")
+            try Self.writeDataAtomically(pic.bytes, to: outURL)
+            written.append(outURL)
+        }
+        statusMessage = "Image(s) saved to disk."
+        bumpRevision()
+        return written
+    }
+
     func resampleSelectedImages(in doc: SheetDocument, targetWidth: Int? = nil, percent: Double? = nil) throws {
         let targets = doc.multiSelectedCellPaths(recursive: true)
         var updates: [(path: CellPath, picture: TreeSheetsCore.Picture)] = []
@@ -3248,7 +3796,21 @@ final class WorkbenchState: ObservableObject {
         let tempURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         do {
             try data.write(to: tempURL, options: [.withoutOverwriting])
-            _ = try fm.replaceItemAt(url, withItemAt: tempURL)
+            if let fh = try? FileHandle(forWritingTo: tempURL) {
+                try? fh.synchronize()
+                try? fh.close()
+            }
+            let rc = tempURL.path.withCString { srcPtr in
+                url.path.withCString { dstPtr in
+                    Darwin.rename(srcPtr, dstPtr)
+                }
+            }
+            if rc != 0 {
+                let err = errno
+                try? fm.removeItem(at: tempURL)
+                let msg = String(cString: strerror(err))
+                throw TreeSheetsError.corruptedFile("Cannot write \(url.lastPathComponent): \(msg)")
+            }
         } catch {
             try? fm.removeItem(at: tempURL)
             throw error

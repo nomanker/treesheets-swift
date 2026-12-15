@@ -240,4 +240,71 @@ public enum TreeSheetsEncryption {
 
         return (data: Data(restored), protection: prot)
     }
+
+    /// Verifies and decrypts an encrypted `.cts` buffer directly using an active `CTSProtection` key when `(memory, passes, salt)` match.
+    public static func unprotect(encryptedData: Data, protection: CTSProtection) throws -> Data {
+        let hdr = try TreeSheetsCTS.header(encryptedData)
+        guard hdr.encrypted,
+              encryptedData.count >= 70,
+              protection.key.count == 32,
+              protection.salt.count == 16 else {
+            throw TreeSheetsError.invalidEncryptionHeader
+        }
+
+        let bytes = [UInt8](encryptedData)
+        let memory = readUInt32LE(bytes, offset: 6)
+        let passes = readUInt32LE(bytes, offset: 10)
+        let salt = Data(bytes[14..<30])
+        guard memory == protection.memory,
+              passes == protection.passes,
+              salt == protection.salt else {
+            throw TreeSheetsError.incorrectPasswordOrDamagedFile
+        }
+
+        let nonceBytes = Array(bytes[30..<54])
+        let tagBytes = Array(bytes[54..<70])
+        let aadBytes = Array(bytes[0..<54])
+        let payloadLen = bytes.count - 70
+        var plaintext = [UInt8](repeating: 0, count: payloadLen)
+        let keyBytes = [UInt8](protection.key)
+
+        let rc = keyBytes.withUnsafeBufferPointer { keyBuf in
+            nonceBytes.withUnsafeBufferPointer { nonceBuf in
+                aadBytes.withUnsafeBufferPointer { aadBuf in
+                    bytes.withUnsafeBufferPointer { inBuf in
+                        tagBytes.withUnsafeBufferPointer { tagBuf in
+                            plaintext.withUnsafeMutableBufferPointer { ptBuf in
+                                ts_xchacha20_poly1305_decrypt(
+                                    keyBuf.baseAddress,
+                                    nonceBuf.baseAddress,
+                                    aadBuf.baseAddress,
+                                    54,
+                                    payloadLen > 0 ? inBuf.baseAddress!.advanced(by: 70) : nil,
+                                    payloadLen,
+                                    tagBuf.baseAddress,
+                                    payloadLen > 0 ? ptBuf.baseAddress : nil
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        guard rc == 0 else {
+            throw TreeSheetsError.incorrectPasswordOrDamagedFile
+        }
+
+        var restored = [UInt8](repeating: 0, count: 6 + payloadLen)
+        for i in 0..<5 {
+            restored[i] = bytes[i]
+        }
+        restored[5] = 0
+        if payloadLen > 0 {
+            for i in 0..<payloadLen {
+                restored[6 + i] = plaintext[i]
+            }
+        }
+        return Data(restored)
+    }
 }
