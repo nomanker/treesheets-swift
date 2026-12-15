@@ -412,6 +412,9 @@ public enum TreeSheetsEditCommands {
 
         switch id {
         case "RESETWIDTH":
+            guard !s.isThin else {
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
+            }
             let defaultWidth = max(5, options.width)
             d.change {
                 d.doc.root.modifyCell(at: s.grid) { owner in
@@ -427,6 +430,9 @@ public enum TreeSheetsEditCommands {
             try d.apply(recursive: true) { $0.size = 0 }
 
         case "MINISIZE":
+            guard !s.isThin else {
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
+            }
             let shrink = options.shrink
             d.change {
                 func applyMinisize(_ cell: inout Cell, depthFromOwner: Int) {
@@ -474,10 +480,15 @@ public enum TreeSheetsEditCommands {
                     thin: options.thin
                 )
             } else {
+                // `upstream/src/document.h:3431-3434`: thin selections expand to a cell; multi-cell selections fail with `OneCell()`.
+                if !s.isThin && (s.w != 1 || s.h != 1) {
+                    throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+                }
                 d.begin(
                     id.hasSuffix("END") ? .end : .all,
                     insert: nil,
-                    first: id == "ENTERCELL_JUMPTOSTART"
+                    first: id == "ENTERCELL_JUMPTOSTART",
+                    defaultWidth: options.width
                 )
             }
 
@@ -485,11 +496,13 @@ public enum TreeSheetsEditCommands {
             try d.next(backwards: id == "PREV")
 
         case "SCOLS":
+            d.finish()
             s.y = 0
             s.h = g.rows
             d.doc.selection = s
 
         case "SROWS":
+            d.finish()
             s.x = 0
             s.w = g.cols
             d.doc.selection = s
@@ -790,33 +803,45 @@ public enum TreeSheetsEditCommands {
             }
 
         case "HIFY", "FLATTEN":
+            // `upstream/src/document.h:3806-3845`: accept single cell or whole-grid selection (`IsAll()`);
+            // reject other multi-cell / thin selections with `OneCell()`, and cells without subgrids with `NoGrid()`.
             let ownerPath: CellPath?
             if let onePath = d.onePath {
                 ownerPath = onePath
-            } else if s.w == g.cols && s.h == g.rows {
+            } else if !s.isThin && s.w == g.cols && s.h == g.rows {
                 ownerPath = s.grid
             } else {
                 ownerPath = nil
             }
-            guard let targetOwnerPath = ownerPath,
-                  var targetOwner = d.doc.cell(at: targetOwnerPath),
+            guard let targetOwnerPath = ownerPath else {
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+            }
+            guard var targetOwner = d.doc.cell(at: targetOwnerPath),
                   targetOwner.grid != nil else {
-                throw TreeSheetsError.invalidDimensions("Select a cell with a grid.")
+                throw TreeSheetsError.invalidDimensions("This operation requires a cell that contains a grid.")
             }
             try d.change {
+                var tracker = d.makeFilterPathTracker()
                 if id == "FLATTEN" {
-                    try TreeSheetsGrids.flatten(&targetOwner)
+                    try TreeSheetsGrids.flatten(&targetOwner, ownerPath: targetOwnerPath, tracker: &tracker)
                 } else {
-                    try TreeSheetsGrids.hierarchify(&targetOwner)
+                    try TreeSheetsGrids.hierarchify(&targetOwner, ownerPath: targetOwnerPath, tracker: &tracker)
                 }
                 d.doc.root.modifyCell(at: targetOwnerPath) { $0 = targetOwner }
+                d.applyFilterPathTracker(tracker)
                 d.choose(nil)
             }
 
         case "HSWAP":
             let defaultWidth = options.width
             try d.change {
-                let nextSel = try TreeSheetsHierarchy.hierarchySwap(in: &d.doc, defaultWidth: defaultWidth)
+                var tracker = d.makeFilterPathTracker()
+                let nextSel = try TreeSheetsHierarchy.hierarchySwap(
+                    in: &d.doc,
+                    defaultWidth: defaultWidth,
+                    tracker: &tracker
+                )
+                d.applyFilterPathTracker(tracker)
                 d.choose(nextSel)
             }
 
@@ -826,8 +851,48 @@ public enum TreeSheetsEditCommands {
             }
 
         case "RESETCOLOR":
-            try d.apply(recursive: true) { k in
-                TreeSheetsRichText.resetColor(&k)
+            // `upstream/src/document.h:3538-3547`: resets cell/run/border colors recursively AND resets tag colors
+            // to `{g_cellcolor_default (0xffffff), g_tagtextcolor_default (0xff0000)}` when a cell matches an existing tag.
+            guard !s.isThin else {
+                throw TreeSheetsError.invalidDimensions("No cells selected.")
+            }
+            d.change {
+                let existingTagNames = Set(d.doc.tags.map(\.name))
+                var tagsToReset = Set<String>()
+                func resetCellAndTag(_ cell: inout Cell) {
+                    if existingTagNames.contains(cell.text) {
+                        tagsToReset.insert(cell.text)
+                        cell.background = TreeSheetsConstants.defaultCellBackground
+                        if cell.grid != nil {
+                            cell.grid!.border = TreeSheetsConstants.defaultGridBorder
+                        }
+                    } else {
+                        TreeSheetsRichText.resetColor(&cell)
+                    }
+                    if cell.grid != nil {
+                        for idx in cell.grid!.cells.indices {
+                            resetCellAndTag(&cell.grid!.cells[idx])
+                        }
+                    }
+                }
+                d.doc.root.modifyCell(at: s.grid) { owner in
+                    guard owner.grid != nil else { return }
+                    let cols = owner.grid!.cols
+                    let maxY = min(owner.grid!.rows, s.y + s.h)
+                    let maxX = min(cols, s.x + s.w)
+                    for y in max(0, s.y)..<maxY {
+                        for x in max(0, s.x)..<maxX {
+                            resetCellAndTag(&owner.grid!.cells[y * cols + x])
+                        }
+                    }
+                }
+                for tagName in tagsToReset {
+                    d.doc.setTag(
+                        tagName,
+                        background: TreeSheetsConstants.defaultCellBackground,
+                        foreground: 0xff0000
+                    )
+                }
             }
 
         case "TAGADD", "TAGREMOVE":

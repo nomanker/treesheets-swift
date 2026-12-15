@@ -2071,6 +2071,9 @@ final class WorkbenchState: ObservableObject {
         let hdr = try TreeSheetsCTS.header(workingData)
         var derivedProtection: CTSProtection? = nil
         if hdr.encrypted {
+            // `upstream/src/system.h:350-353` & `encryption.h:78-97`: reject truncated/corrupted encrypted headers
+            // before prompting for a password.
+            try TreeSheetsEncryption.validateEncryptedHeader(workingData)
             if let password {
                 let decrypted = try TreeSheetsEncryption.unprotect(encryptedData: workingData, password: password)
                 workingData = decrypted.data
@@ -2123,14 +2126,38 @@ final class WorkbenchState: ObservableObject {
     func setDocumentPassword(_ password: String, for doc: SheetDocument) throws {
         let cluster = linkedClusterID(for: doc.id)
         if password.isEmpty {
+            // `upstream/src/document.h:2253-2255, 2521-2522`: empty password on unencrypted doc is a clean no-op.
+            if doc.protection == nil {
+                statusMessage = localization.tr("Password unchanged.")
+                return
+            }
             documentPasswords.removeValue(forKey: cluster)
             doc.setProtection(nil)
+            statusMessage = localization.tr("The document will be saved unencrypted.")
         } else {
             let prot = try TreeSheetsEncryption.deriveProtection(password: password)
             documentPasswords[cluster] = password
             doc.setProtection(prot)
+            // Plaintext-leak hygiene: purge any pre-existing unencrypted recovery copy on disk once password protection is enabled.
+            discardPlaintextRecoveryCopies(for: doc)
+            statusMessage = localization.tr("The document will be encrypted when saved.")
         }
         syncLinkedViews(from: doc)
+    }
+
+    private func discardPlaintextRecoveryCopies(for doc: SheetDocument) {
+        let fm = FileManager.default
+        let recURL = recoveryFileURL(for: doc)
+        if fm.fileExists(atPath: recURL.path) && !TreeSheetsEncryption.isEncryptedFile(at: recURL) {
+            try? fm.removeItem(at: recURL)
+        }
+        if let fileURL = doc.fileURL {
+            for tmpURL in [siblingRecoveryFileURL(for: fileURL), siblingRecoveryFileURL(for: Self.canonicalFileURL(fileURL))] {
+                if fm.fileExists(atPath: tmpURL.path) && !TreeSheetsEncryption.isEncryptedFile(at: tmpURL) {
+                    try? fm.removeItem(at: tmpURL)
+                }
+            }
+        }
     }
 
     func completeEncryptedOpen(
@@ -2386,19 +2413,22 @@ final class WorkbenchState: ObservableObject {
         let dir = destination.deletingLastPathComponent()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        if fm.fileExists(atPath: destination.path), destination.pathExtension.lowercased() == "cts" {
+        if destination.pathExtension.lowercased() == "cts" {
             let bakURL = destination.deletingPathExtension().appendingPathExtension("bak")
             let newIsEncrypted = (bytes.count >= 6 && bytes[4] >= 30 && bytes[5] == 1)
-            var oldIsEncrypted = false
-            if let prevHead = try? FileHandle(forReadingFrom: destination).read(upToCount: 6),
-               prevHead.count >= 6, prevHead[4] >= 30, prevHead[5] == 1 {
-                oldIsEncrypted = true
+            if fm.fileExists(atPath: destination.path) {
+                let oldIsEncrypted = TreeSheetsEncryption.isEncryptedFile(at: destination)
+                // `upstream/src/document.h:425-433`: on first save with a password, remove any backup rather than copying plaintext.
+                if newIsEncrypted && !oldIsEncrypted {
+                    try? fm.removeItem(at: bakURL)
+                } else if createBackup {
+                    try? fm.removeItem(at: bakURL)
+                    try? fm.copyItem(at: destination, to: bakURL)
+                }
             }
-            if newIsEncrypted && !oldIsEncrypted {
+            // Plaintext-leak hygiene: never leave a stale plaintext `.bak` next to an encrypted `.cts`.
+            if newIsEncrypted && fm.fileExists(atPath: bakURL.path) && !TreeSheetsEncryption.isEncryptedFile(at: bakURL) {
                 try? fm.removeItem(at: bakURL)
-            } else if createBackup {
-                try? fm.removeItem(at: bakURL)
-                try? fm.copyItem(at: destination, to: bakURL)
             }
         }
 
@@ -3988,10 +4018,12 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "COLCELL":
-            if let c = doc.one {
-                settings.customColor = c.background
-                savePreferences()
+            // `upstream/src/document.h:3845, 3929`: requires single selected cell (`OneCell()`).
+            guard let c = doc.one else {
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
             }
+            settings.customColor = c.background & 0xffffff
+            savePreferences()
             return
         case "CLEARSEARCH":
             settings.viewOptions.search = ""
@@ -4283,13 +4315,14 @@ final class WorkbenchState: ObservableObject {
             activeDialog = .backgroundColorPrompt(currentColor: doc.doc.root.background)
             return
         case "LASTCELLCOLOR":
-            applyColor(settings.cellColor, target: .cell, recursive: recursive)
+            // `upstream/src/document.h:3565-3574`: always non-recursive (selected cells only, not nested children).
+            applyColor(settings.cellColor, target: .cell, recursive: false)
             return
         case "LASTTEXTCOLOR":
-            applyColor(settings.textColor, target: .text, recursive: recursive)
+            applyColor(settings.textColor, target: .text, recursive: false)
             return
         case "LASTBORDCOLOR":
-            applyColor(settings.borderColor, target: .border, recursive: recursive)
+            applyColor(settings.borderColor, target: .border, recursive: false)
             return
         case "AUP", "ADOWN", "ALEFT", "ARIGHT":
             if let canvas = WorkbenchFocusHelper.activeMetalCanvas(in: mainWindow, activeDocumentID: doc.id) {

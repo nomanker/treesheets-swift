@@ -160,6 +160,95 @@ public struct CellPathTracker: Sendable {
             return updated
         }
     }
+
+    /// Replaces tracked paths strictly inside `ownerPath` according to a 1-to-many relative-path map,
+    /// preserving all tracked paths outside `ownerPath` (including `ownerPath` itself).
+    public mutating func remapSubtreePaths(in ownerPath: CellPath, mapping: [CellPath: [CellPath]]) {
+        func remapSet(_ set: Set<CellPath>) -> Set<CellPath> {
+            var next = Set<CellPath>()
+            next.reserveCapacity(set.count)
+            for p in set {
+                if p.count > ownerPath.count && Self.hasPrefix(p, ownerPath) {
+                    let rel = Array(p.dropFirst(ownerPath.count))
+                    if let destinations = mapping[rel] {
+                        for destRel in destinations {
+                            next.insert(ownerPath + destRel)
+                        }
+                    }
+                } else {
+                    next.insert(p)
+                }
+            }
+            return next
+        }
+
+        if let set = trackedSet {
+            trackedSet = remapSet(set)
+        }
+        if let set = secondaryTrackedSet {
+            secondaryTrackedSet = remapSet(set)
+        }
+        for (k, maybePath) in namedPaths {
+            if let p = maybePath, p.count > ownerPath.count, Self.hasPrefix(p, ownerPath) {
+                let rel = Array(p.dropFirst(ownerPath.count))
+                namedPaths[k] = mapping[rel]?.first.map { ownerPath + $0 }
+            }
+        }
+    }
+
+    /// Extracts and removes paths inside rectangle `[x..<x+w, y..<y+h]` of `gridPath` before `wrap` compacts the grid.
+    internal mutating func extractWrappedPaths(
+        in gridPath: CellPath,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        oldCols: Int
+    ) -> (primary: [(localIdx: Int, tail: CellPath)], secondary: [(localIdx: Int, tail: CellPath)]) {
+        func extract(from set: inout Set<CellPath>?) -> [(localIdx: Int, tail: CellPath)] {
+            guard var current = set else { return [] }
+            var extracted: [(localIdx: Int, tail: CellPath)] = []
+            var kept = Set<CellPath>()
+            kept.reserveCapacity(current.count)
+            for p in current {
+                if p.count > gridPath.count && Self.hasPrefix(p, gridPath) {
+                    let linear = p[gridPath.count]
+                    let px = linear % oldCols
+                    let py = linear / oldCols
+                    if px >= x && px < x + w && py >= y && py < y + h {
+                        let localIdx = (py - y) * w + (px - x)
+                        extracted.append((localIdx, Array(p.dropFirst(gridPath.count + 1))))
+                        continue
+                    }
+                }
+                kept.insert(p)
+            }
+            current = kept
+            set = current
+            return extracted
+        }
+        let primary = extract(from: &trackedSet)
+        let secondary = extract(from: &secondaryTrackedSet)
+        return (primary, secondary)
+    }
+
+    /// Re-inserts paths previously extracted by `extractWrappedPaths` under the new wrapper cell at `(x, y)`.
+    internal mutating func restoreWrappedPaths(
+        in gridPath: CellPath,
+        wrapperLinearIndex: Int,
+        extracted: (primary: [(localIdx: Int, tail: CellPath)], secondary: [(localIdx: Int, tail: CellPath)])
+    ) {
+        if trackedSet != nil {
+            for item in extracted.primary {
+                trackedSet?.insert(gridPath + [wrapperLinearIndex, item.localIdx] + item.tail)
+            }
+        }
+        if secondaryTrackedSet != nil {
+            for item in extracted.secondary {
+                secondaryTrackedSet?.insert(gridPath + [wrapperLinearIndex, item.localIdx] + item.tail)
+            }
+        }
+    }
 }
 
 public enum TreeSheetsGrids {
@@ -218,6 +307,7 @@ public enum TreeSheetsGrids {
     public static func expand(
         in doc: inout Sheet,
         first: Bool = false,
+        defaultWidth: Int = 80,
         tracker: inout CellPathTracker
     ) throws -> Cell {
         guard var s = doc.selection else {
@@ -228,7 +318,17 @@ public enum TreeSheetsGrids {
         }
         if s.w == 0 {
             let oldCols = g.cols
-            try insert(in: &g, axis: .column, index: s.x)
+            // `upstream/src/grid.h:733` & `cell.h:773-775`: inserted column inherits owner cell's column width.
+            let ownerColWidth: Int
+            if let lastIdx = s.grid.last,
+               let parentGrid = doc.root.cell(at: Array(s.grid.dropLast()))?.grid,
+               parentGrid.cols > 0 {
+                let col = lastIdx % parentGrid.cols
+                ownerColWidth = (col >= 0 && col < parentGrid.widths.count) ? parentGrid.widths[col] : defaultWidth
+            } else {
+                ownerColWidth = defaultWidth
+            }
+            try insert(in: &g, axis: .column, index: s.x, colWidth: ownerColWidth)
             tracker.didInsert(in: s.grid, axis: .column, index: s.x, count: 1, oldCols: oldCols)
             s.w = 1
             if first { s.y = 0 }
@@ -247,9 +347,9 @@ public enum TreeSheetsGrids {
     }
 
     @discardableResult
-    public static func expand(in doc: inout Sheet, first: Bool = false) throws -> Cell {
+    public static func expand(in doc: inout Sheet, first: Bool = false, defaultWidth: Int = 80) throws -> Cell {
         var tracker = CellPathTracker()
-        return try expand(in: &doc, first: first, tracker: &tracker)
+        return try expand(in: &doc, first: first, defaultWidth: defaultWidth, tracker: &tracker)
     }
 
     public static func clear(_ c: inout Cell) {
@@ -297,7 +397,8 @@ public enum TreeSheetsGrids {
         guard var g = doc.root.cell(at: s.grid)?.grid else {
             throw TreeSheetsError.missingSelection
         }
-        let rows = (s.h == 0)
+        guard s.w != 0 || s.h != 0 else { return }
+        let rows = (s.w != 0 && s.h == 0)
         let start = (rows ? s.y : s.x) - (before ? 1 : 0)
         let limit = rows ? g.rows : g.cols
         guard start >= 0 && start < limit else { return }
@@ -930,12 +1031,23 @@ public enum TreeSheetsGrids {
     }
 
     public static func wrap(in doc: inout Sheet, tracker: inout CellPathTracker) throws {
-        guard let s = doc.selection, s.w > 0, s.h > 0 else {
+        guard let s = doc.selection else {
             throw TreeSheetsError.missingSelection
+        }
+        guard !s.isThin else {
+            throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
         }
         guard var g = doc.root.cell(at: s.grid)?.grid else {
             throw TreeSheetsError.missingSelection
         }
+        let extractedWrapped = tracker.extractWrappedPaths(
+            in: s.grid,
+            x: s.x,
+            y: s.y,
+            w: s.w,
+            h: s.h,
+            oldCols: g.cols
+        )
         var parent = Cell(inheritingStyleFrom: g.cells[s.y * g.cols + s.x])
         parent.grid = try block(in: doc)
 
@@ -956,10 +1068,17 @@ public enum TreeSheetsGrids {
             doc.selection = GridSelection(grid: s.grid, x: s.x, y: s.y + 1, w: 1, h: s.h - 1)
             _ = try removeCells(in: &doc, tracker: &tracker)
         }
+        var finalCols = g.cols
         doc.root.modifyCell(at: s.grid) { owner in
             guard let cols = owner.grid?.cols else { return }
+            finalCols = cols
             owner.grid?.cells[s.y * cols + s.x] = parent
         }
+        tracker.restoreWrappedPaths(
+            in: s.grid,
+            wrapperLinearIndex: s.y * finalCols + s.x,
+            extracted: extractedWrapped
+        )
         doc.selection = GridSelection(grid: s.grid, x: s.x, y: s.y, w: 1, h: 1)
     }
 
@@ -1121,25 +1240,29 @@ public enum TreeSheetsGrids {
         sortGrid(&g, selection: s, descending: descending, gridPath: gridPath, evaluated: evaluated, filtered: &noFilter)
     }
 
-    /// Flattens a nested hierarchy into a 2D table, preserving custom column widths (`R071`)
-    /// and independent rich-text runs (`R004`).
-    public static func flatten(_ owner: inout Cell) throws {
+    /// Flattens a nested hierarchy into a 2D table, preserving custom column widths (`R071`),
+    /// independent rich-text runs (`R004`), and tracked filter paths (`upstream/src/grid.h:1496-1512`).
+    public static func flatten(
+        _ owner: inout Cell,
+        ownerPath: CellPath,
+        tracker: inout CellPathTracker
+    ) throws {
         guard let source = owner.grid else {
-            throw TreeSheetsError.invalidDimensions("Select a cell with a grid.")
+            throw TreeSheetsError.invalidDimensions("This operation requires a cell that contains a grid.")
         }
-        var rows: [[Cell]] = []
+        var rows: [[(cell: Cell, oldRelPath: CellPath)]] = []
         var widths: [Int] = []
 
-        func visit(_ c: Cell, path: [Cell], width: Int) {
+        func visit(_ c: Cell, relPath: CellPath, path: [(cell: Cell, oldRelPath: CellPath)], width: Int) {
             let colIdx = path.count
             if colIdx >= widths.count {
                 widths.append(contentsOf: Array(repeating: 0, count: colIdx - widths.count + 1))
             }
             widths[colIdx] = max(widths[colIdx], width)
-            let next = path + [c]
+            let next = path + [(c, relPath)]
             if let sub = c.grid {
                 for (i, child) in sub.cells.enumerated() {
-                    visit(child, path: next, width: sub.widths[i % sub.cols])
+                    visit(child, relPath: relPath + [i], path: next, width: sub.widths[i % sub.cols])
                 }
             } else {
                 rows.append(next)
@@ -1147,7 +1270,7 @@ public enum TreeSheetsGrids {
         }
 
         for (i, c) in source.cells.enumerated() {
-            visit(c, path: [], width: source.widths[i % source.cols])
+            visit(c, relPath: [i], path: [], width: source.widths[i % source.cols])
         }
 
         let maxCols = rows.reduce(1) { max($0, $1.count) }
@@ -1157,19 +1280,34 @@ public enum TreeSheetsGrids {
         }
         g.widths = Array(widths.prefix(maxCols)).map { max(5, $0) }
 
+        var oldToNew: [CellPath: [CellPath]] = [:]
         for (y, row) in rows.enumerated() {
-            for (x, var c) in row.enumerated() {
+            for (x, entry) in row.enumerated() {
+                var c = entry.cell
                 c.grid = nil
-                g.cells[y * g.cols + x] = c
+                let linear = y * g.cols + x
+                g.cells[linear] = c
+                oldToNew[entry.oldRelPath, default: []].append([linear])
             }
         }
         owner.grid = g
+        tracker.remapSubtreePaths(in: ownerPath, mapping: oldToNew)
     }
 
-    /// Converts a flat multi-column table into nested 1-column hierarchies (`R090`).
-    public static func hierarchify(_ owner: inout Cell) throws {
+    public static func flatten(_ owner: inout Cell) throws {
+        var tracker = CellPathTracker()
+        try flatten(&owner, ownerPath: [], tracker: &tracker)
+    }
+
+    /// Converts a flat multi-column table into nested 1-column hierarchies (`R090`, `upstream/src/grid.h:1449-1490`)
+    /// while remapping tracked filter paths (`filtered` / `filteredRaw`).
+    public static func hierarchify(
+        _ owner: inout Cell,
+        ownerPath: CellPath,
+        tracker: inout CellPathTracker
+    ) throws {
         guard let g = owner.grid else {
-            throw TreeSheetsError.invalidDimensions("Select a cell with a grid.")
+            throw TreeSheetsError.invalidDimensions("This operation requires a cell that contains a grid.")
         }
         if g.cols < 2 {
             throw TreeSheetsError.invalidDimensions("Select a table with at least two columns.")
@@ -1178,15 +1316,21 @@ public enum TreeSheetsGrids {
             throw TreeSheetsError.invalidDimensions("Selected grid is not a table: cells must not already have sub-grids.")
         }
 
-        let rows: [[Cell]] = (0..<g.rows).map { y in
-            Array(g.cells[(y * g.cols)..<((y + 1) * g.cols)])
+        struct IndexedRow {
+            let origY: Int
+            let cells: [Cell]
         }
 
-        func group(_ subsetRows: [[Cell]], col x: Int) throws -> Grid {
+        let rows: [IndexedRow] = (0..<g.rows).map { y in
+            IndexedRow(origY: y, cells: Array(g.cells[(y * g.cols)..<((y + 1) * g.cols)]))
+        }
+        var oldToNew: [CellPath: [CellPath]] = [:]
+
+        func group(_ subsetRows: [IndexedRow], col x: Int, prefix: CellPath) throws -> Grid {
             var orderedKeys: [String] = []
-            var groups: [String: [[Cell]]] = [:]
+            var groups: [String: [IndexedRow]] = [:]
             for row in subsetRows {
-                let key = row[x].text
+                let key = row.cells[x].text
                 if groups[key] == nil {
                     orderedKeys.append(key)
                     groups[key] = [row]
@@ -1197,23 +1341,33 @@ public enum TreeSheetsGrids {
 
             var outCells: [Cell] = []
             outCells.reserveCapacity(orderedKeys.count)
-            for key in orderedKeys {
+            for (groupIdx, key) in orderedKeys.enumerated() {
                 let parts = groups[key]!
-                var c = parts[0][x]
+                let headPath = prefix + [groupIdx]
+                for row in parts {
+                    oldToNew[[row.origY * g.cols + x], default: []].append(headPath)
+                }
+                var c = parts[0].cells[x]
                 if x + 1 < g.cols {
                     if x + 2 == g.cols {
+                        var leafCells: [Cell] = []
+                        leafCells.reserveCapacity(parts.count)
+                        for (leafIdx, row) in parts.enumerated() {
+                            leafCells.append(row.cells[x + 1])
+                            oldToNew[[row.origY * g.cols + (x + 1)], default: []].append(headPath + [leafIdx])
+                        }
                         var leafGrid = try Grid(
                             cols: 1,
                             rows: parts.count,
                             border: g.border,
                             spacing: g.spacing,
                             folded: g.folded,
-                            cells: parts.map { $0[x + 1] }
+                            cells: leafCells
                         )
                         leafGrid.widths = [g.widths[x + 1]]
                         c.grid = leafGrid
                     } else {
-                        c.grid = try group(parts, col: x + 1)
+                        c.grid = try group(parts, col: x + 1, prefix: headPath)
                     }
                 }
                 outCells.append(c)
@@ -1230,6 +1384,12 @@ public enum TreeSheetsGrids {
             return result
         }
 
-        owner.grid = try group(rows, col: 0)
+        owner.grid = try group(rows, col: 0, prefix: [])
+        tracker.remapSubtreePaths(in: ownerPath, mapping: oldToNew)
+    }
+
+    public static func hierarchify(_ owner: inout Cell) throws {
+        var tracker = CellPathTracker()
+        try hierarchify(&owner, ownerPath: [], tracker: &tracker)
     }
 }

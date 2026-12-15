@@ -234,6 +234,8 @@ public final class SheetDocument {
     }
 
     public func setProtection(_ value: CTSProtection?) {
+        // `upstream/src/document.h:2253-2255`: clearing encryption on an already-unencrypted doc is a clean no-op.
+        if value == nil && protection == nil { return }
         finish()
         protection = value
         changedAtMs = Self.nowMillis()
@@ -581,13 +583,18 @@ public final class SheetDocument {
 
     // MARK: - Inline Cell Editing (R001, R003, R031, R048)
 
-    public func begin(_ mode: BeginEditMode = .all, insert: String? = nil, first: Bool = false) {
+    public func begin(
+        _ mode: BeginEditMode = .all,
+        insert: String? = nil,
+        first: Bool = false,
+        defaultWidth: Int = 80
+    ) {
         extraSelections = []
         guard let initialSel = doc.selection, editing == nil else { return }
         if initialSel.w == 0 || initialSel.h == 0 {
             change {
                 var tracker = makeFilterPathTracker()
-                _ = try? TreeSheetsGrids.expand(in: &doc, first: first, tracker: &tracker)
+                _ = try? TreeSheetsGrids.expand(in: &doc, first: first, defaultWidth: defaultWidth, tracker: &tracker)
                 applyFilterPathTracker(tracker)
             }
         }
@@ -1017,6 +1024,7 @@ public final class SheetDocument {
     }
 
     public func setColor(target: ColorTarget, color: UInt32, recursive: Bool = false) {
+        let rgb = color & 0xffffff
         let range = (target == .text) ? TreeSheetsEditCommands.textRange(in: self) : nil
         let now = Self.nowMillis()
         formatCells(recursive: recursive && range == nil) { sheet, targets in
@@ -1024,31 +1032,31 @@ public final class SheetDocument {
                 if let range {
                     sheet.root.modifyCell(at: entry.path) { c in
                         TreeSheetsRichText.formatRange(&c, start: range.0, end: range.1) { run in
-                            run.color = color
+                            run.color = rgb
                         }
                         c.edited = now
                     }
                 } else if target == .border {
                     sheet.root.modifyCell(at: entry.parentGridPath) { owner in
-                        owner.grid?.border = color & 0xffffff
+                        owner.grid?.border = rgb
                     }
                     sheet.root.modifyCell(at: entry.path) { $0.edited = now }
                 } else if let cellText = sheet.cell(at: entry.path)?.text,
                           let existingTag = sheet.tagColors(for: cellText) {
                     if target == .cell {
-                        sheet.setTag(cellText, background: color, foreground: existingTag.foreground)
+                        sheet.setTag(cellText, background: rgb, foreground: existingTag.foreground)
                     } else {
-                        sheet.setTag(cellText, background: existingTag.background, foreground: color)
+                        sheet.setTag(cellText, background: existingTag.background, foreground: rgb)
                     }
                     sheet.root.modifyCell(at: entry.path) { $0.edited = now }
                 } else if target == .cell {
                     sheet.root.modifyCell(at: entry.path) { c in
-                        c.background = color
+                        c.background = rgb
                         c.edited = now
                     }
                 } else {
                     sheet.root.modifyCell(at: entry.path) { c in
-                        c.color = color
+                        c.color = rgb
                         for idx in c.runs.indices {
                             c.runs[idx].color = nil
                         }
@@ -1283,9 +1291,14 @@ public final class SheetDocument {
     public func eraseCells(before: Bool = false) {
         guard let s = doc.selection, let g = grid else { return }
         if s.w == 0 || s.h == 0 {
+            guard s.w != 0 || s.h != 0 else { return }
             let pos = (s.w != 0) ? s.y : s.x
             let maxLimit = (s.w != 0) ? g.rows : g.cols
             if before ? (pos == 0) : (pos == maxLimit) {
+                return
+            }
+            // `upstream/src/grid.h:698-700`: deleting the only row/col of the root grid is a no-op; avoid dirtying/undo.
+            if maxLimit == 1 && s.grid.isEmpty {
                 return
             }
             change {

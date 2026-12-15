@@ -174,12 +174,36 @@ public enum TreeSheetsEncryption {
         return Data(result)
     }
 
-    /// Verifies and decrypts a password-protected `.cts` buffer, returning the plaintext `.cts` data and derived `CTSProtection`.
-    public static func unprotect(encryptedData: Data, password: String) throws -> (data: Data, protection: CTSProtection) {
+    /// Validates the 70-byte encrypted `.cts` header (`TSFF`, version >= 30, method == 1, Argon2id bounds, salt, nonce, MAC)
+    /// matching `Encryption::Read` (`upstream/src/encryption.h:78-97`) before prompting for a password (`system.h:351-353`).
+    public static func validateEncryptedHeader(_ encryptedData: Data) throws {
         let hdr = try TreeSheetsCTS.header(encryptedData)
         guard hdr.encrypted, encryptedData.count >= 70 else {
             throw TreeSheetsError.invalidEncryptionHeader
         }
+        let bytes = [UInt8](encryptedData.prefix(14))
+        let memory = readUInt32LE(bytes, offset: 6)
+        let passes = readUInt32LE(bytes, offset: 10)
+        guard memory >= 8,
+              memory <= (1 << 21),
+              passes >= 1,
+              passes <= 64 else {
+            throw TreeSheetsError.invalidEncryptionHeader
+        }
+    }
+
+    /// Returns whether the file on disk begins with an encrypted `.cts` v30+ header (`upstream/src/encryption.h:47-52`).
+    public static func isEncryptedFile(at url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 6), head.count >= 6 else { return false }
+        return head[0] == 84 && head[1] == 83 && head[2] == 70 && head[3] == 70 // "TSFF"
+            && head[4] >= 30 && head[5] == 1
+    }
+
+    /// Verifies and decrypts a password-protected `.cts` buffer, returning the plaintext `.cts` data and derived `CTSProtection`.
+    public static func unprotect(encryptedData: Data, password: String) throws -> (data: Data, protection: CTSProtection) {
+        try validateEncryptedHeader(encryptedData)
 
         let bytes = [UInt8](encryptedData)
         let memory = readUInt32LE(bytes, offset: 6)

@@ -312,12 +312,15 @@ public enum TreeSheetsRichText {
         setStyle(&cell, bit: flag.rawValue, on: on, range: range)
     }
 
-    /// Resets cell and run text style bits while preserving independent run foreground colors (`R050`).
+    /// Resets cell and run text style bits and text/vertical alignment (`upstream/src/document.h:3533-3537`)
+    /// while preserving independent run foreground colors (`R050`).
     public static func resetStyle(_ cell: inout Cell) {
         cell.style = 0
         for i in cell.runs.indices {
             cell.runs[i].style = 0
         }
+        cell.align = 0
+        cell.valign = 0
         normalizeRuns(&cell)
     }
 
