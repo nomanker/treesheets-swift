@@ -1,6 +1,5 @@
 import AppKit
 import CoreGraphics
-import CoreImage
 import Foundation
 import Metal
 import QuartzCore
@@ -79,11 +78,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     public var configuration: CanvasHostConfiguration {
         get { controller.configuration }
         set {
-            let oldInverted = controller.configuration.inverted
             controller.syncDocumentAndConfiguration(document: controller.document, configuration: newValue)
-            if oldInverted != newValue.inverted {
-                applyInvertFilter()
-            }
             updateDisplayLinkState()
             requestRender()
         }
@@ -134,7 +129,6 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         self.layerContentsRedrawPolicy = .duringViewResize
         registerForDraggedTypes([.fileURL, .png, .tiff, .string])
         syncBackingLayerMetrics()
-        applyInvertFilter()
 
         focusObserver = NotificationCenter.default.addObserver(
             forName: Self.focusActiveCanvasNotification,
@@ -186,14 +180,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
         guard needsUpdate else { return }
 
-        let oldInverted = prevConfig.inverted
         controller.syncDocumentAndConfiguration(document: nextDocument, configuration: nextConfiguration)
         lastAppliedRevisionToken = nextConfiguration.revisionToken
         lastAppliedDocumentRevision = nextDocument.revision
 
-        if oldInverted != nextConfiguration.inverted {
-            applyInvertFilter()
-        }
         updateDisplayLinkState()
         requestRender()
     }
@@ -243,15 +233,6 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             if mLayer.drawableSize != nextDrawableSize {
                 mLayer.drawableSize = nextDrawableSize
             }
-        }
-    }
-
-    private func applyInvertFilter() {
-        if configuration.inverted, let filter = CIFilter(name: "CIColorInvert") {
-            layerUsesCoreImageFilters = true
-            layer?.filters = [filter]
-        } else {
-            layer?.filters = nil
         }
     }
 

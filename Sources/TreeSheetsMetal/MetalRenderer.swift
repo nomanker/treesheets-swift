@@ -115,6 +115,7 @@ public struct CanvasRenderScene: Sendable {
     public var picturePreview: PictureResizePreview?
     public var dragIndicator: DragDropIndicator?
     public var canvasBackground: UInt32
+    public var inverted: Bool
 
     public init(
         sheet: Sheet,
@@ -128,7 +129,8 @@ public struct CanvasRenderScene: Sendable {
         inlineEdit: InlineEditRenderState? = nil,
         picturePreview: PictureResizePreview? = nil,
         dragIndicator: DragDropIndicator? = nil,
-        canvasBackground: UInt32? = nil
+        canvasBackground: UInt32? = nil,
+        inverted: Bool = false
     ) {
         self.sheet = sheet
         self.layoutRoot = layoutRoot
@@ -142,6 +144,32 @@ public struct CanvasRenderScene: Sendable {
         self.picturePreview = picturePreview
         self.dragIndicator = dragIndicator
         self.canvasBackground = canvasBackground ?? sheet.root.background
+        self.inverted = inverted
+    }
+}
+
+public struct RenderFrameStats: Sendable {
+    public var cpuPrepareMs: Double
+    public var gpuExecutionMs: Double
+    public var sdfInstanceCount: Int
+    public var glyphQuadCount: Int
+    public var imageQuadCount: Int
+    public var drawBatchCount: Int
+
+    public init(
+        cpuPrepareMs: Double = 0.0,
+        gpuExecutionMs: Double = 0.0,
+        sdfInstanceCount: Int = 0,
+        glyphQuadCount: Int = 0,
+        imageQuadCount: Int = 0,
+        drawBatchCount: Int = 0
+    ) {
+        self.cpuPrepareMs = cpuPrepareMs
+        self.gpuExecutionMs = gpuExecutionMs
+        self.sdfInstanceCount = sdfInstanceCount
+        self.glyphQuadCount = glyphQuadCount
+        self.imageQuadCount = imageQuadCount
+        self.drawBatchCount = drawBatchCount
     }
 }
 
@@ -310,7 +338,10 @@ public final class TreeSheetsMetalRenderer {
     private let frameSemaphore = DispatchSemaphore(value: ringBufferCount)
     private var ringSlots: [FrameBufferSlot] = []
     private var ringCursor: Int = 0
+    private var cachedOffscreenTexture: MTLTexture? = nil
     private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    public private(set) var lastRenderStats: RenderFrameStats = RenderFrameStats()
 
     public init(device: MTLDevice? = MTLCreateSystemDefaultDevice(), pixelFormat: MTLPixelFormat = .bgra8Unorm) throws {
         guard let dev = device else {
@@ -337,11 +368,21 @@ public final class TreeSheetsMetalRenderer {
         ringCursor = (ringCursor + 1) % Self.ringBufferCount
         let slot = ringSlots[slotIndex]
 
+        let tPrepareStart = CACurrentMediaTime()
         guard let prepared = try? buildPreparedFrame(for: scene),
               let cmdBuf = commandQueue.makeCommandBuffer() else {
             frameSemaphore.signal()
             return
         }
+        let cpuPrepareMs = (CACurrentMediaTime() - tPrepareStart) * 1000.0
+        lastRenderStats = RenderFrameStats(
+            cpuPrepareMs: cpuPrepareMs,
+            gpuExecutionMs: lastRenderStats.gpuExecutionMs,
+            sdfInstanceCount: prepared.sdfInstances.count,
+            glyphQuadCount: prepared.glyphInstances.count,
+            imageQuadCount: prepared.imageInstances.count,
+            drawBatchCount: prepared.batches.count
+        )
         cmdBuf.label = "TreeSheets.InteractiveFrame"
         let sem = frameSemaphore
         cmdBuf.addCompletedHandler { _ in
@@ -361,10 +402,12 @@ public final class TreeSheetsMetalRenderer {
 
     // MARK: - Offscreen CGImage & PNG Export / GPU Pixel Testing
 
-    public func renderOffscreen(scene: CanvasRenderScene) throws -> CGImage {
-        let pixelW = max(1, Int(ceil(scene.viewportSize.width * scene.contentsScale)))
-        let pixelH = max(1, Int(ceil(scene.viewportSize.height * scene.contentsScale)))
-
+    private func acquireOffscreenTexture(pixelW: Int, pixelH: Int) throws -> MTLTexture {
+        if let existing = cachedOffscreenTexture,
+           existing.width == pixelW,
+           existing.height == pixelH {
+            return existing
+        }
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm,
             width: pixelW,
@@ -376,9 +419,19 @@ public final class TreeSheetsMetalRenderer {
         guard let offscreenTex = device.makeTexture(descriptor: desc) else {
             throw TreeSheetsMetalError.textureCreationFailed
         }
-        offscreenTex.label = "TreeSheets.OffscreenTarget"
+        offscreenTex.label = "TreeSheets.OffscreenTarget.\(pixelW)x\(pixelH)"
+        cachedOffscreenTexture = offscreenTex
+        return offscreenTex
+    }
 
+    public func renderOffscreen(scene: CanvasRenderScene) throws -> CGImage {
+        let pixelW = max(1, Int(ceil(scene.viewportSize.width * scene.contentsScale)))
+        let pixelH = max(1, Int(ceil(scene.viewportSize.height * scene.contentsScale)))
+        let offscreenTex = try acquireOffscreenTexture(pixelW: pixelW, pixelH: pixelH)
+
+        let tPrepareStart = CACurrentMediaTime()
         let prepared = try buildPreparedFrame(for: scene)
+        let cpuPrepareMs = (CACurrentMediaTime() - tPrepareStart) * 1000.0
 
         frameSemaphore.wait()
         let slotIndex = ringCursor
@@ -391,6 +444,7 @@ public final class TreeSheetsMetalRenderer {
         }
         cmdBuf.label = "TreeSheets.OffscreenFrame"
 
+        let tSubmit = CACurrentMediaTime()
         encodeRenderPass(
             scene: scene,
             prepared: prepared,
@@ -400,22 +454,41 @@ public final class TreeSheetsMetalRenderer {
         )
         cmdBuf.commit()
         cmdBuf.waitUntilCompleted()
+        let hwGpuMs = (cmdBuf.gpuEndTime > cmdBuf.gpuStartTime && cmdBuf.gpuStartTime > 0)
+            ? (cmdBuf.gpuEndTime - cmdBuf.gpuStartTime) * 1000.0
+            : (CACurrentMediaTime() - tSubmit) * 1000.0
+
+        lastRenderStats = RenderFrameStats(
+            cpuPrepareMs: cpuPrepareMs,
+            gpuExecutionMs: hwGpuMs,
+            sdfInstanceCount: prepared.sdfInstances.count,
+            glyphQuadCount: prepared.glyphInstances.count,
+            imageQuadCount: prepared.imageInstances.count,
+            drawBatchCount: prepared.batches.count
+        )
 
         let stride = pixelW * 4
-        var rawBytes = Array<UInt8>(repeating: 0, count: stride * pixelH)
-        rawBytes.withUnsafeMutableBytes { buf in
-            if let base = buf.baseAddress {
-                offscreenTex.getBytes(
-                    base,
-                    bytesPerRow: stride,
-                    from: MTLRegionMake2D(0, 0, pixelW, pixelH),
-                    mipmapLevel: 0
-                )
-            }
+        let totalBytes = stride * pixelH
+        guard let rawPtr = malloc(totalBytes) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
         }
+        offscreenTex.getBytes(
+            rawPtr,
+            bytesPerRow: stride,
+            from: MTLRegionMake2D(0, 0, pixelW, pixelH),
+            mipmapLevel: 0
+        )
 
-        let data = Data(rawBytes)
-        guard let provider = CGDataProvider(data: data as CFData) else {
+        guard let cfData = CFDataCreateWithBytesNoCopy(
+            kCFAllocatorDefault,
+            rawPtr.assumingMemoryBound(to: UInt8.self),
+            totalBytes,
+            kCFAllocatorMalloc
+        ) else {
+            free(rawPtr)
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        guard let provider = CGDataProvider(data: cfData) else {
             throw TreeSheetsMetalError.imageEncodingFailed
         }
         let bitmapInfo = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
@@ -459,13 +532,19 @@ public final class TreeSheetsMetalRenderer {
         targetTexture: MTLTexture,
         commandBuffer: MTLCommandBuffer
     ) {
+        let scale = Double(scene.contentsScale)
+        let isUnitZoom = abs(scene.camera.zoom - 1.0) < 1e-4
+        let effectivePanX = isUnitZoom ? (scene.camera.panX * scale).rounded() / scale : scene.camera.panX
+        let effectivePanY = isUnitZoom ? (scene.camera.panY * scale).rounded() / scale : scene.camera.panY
+
         var uniforms = MetalUniforms(
             viewportWidth: Float(max(1.0, scene.viewportSize.width)),
             viewportHeight: Float(max(1.0, scene.viewportSize.height)),
-            panX: Float(scene.camera.panX),
-            panY: Float(scene.camera.panY),
+            panX: Float(effectivePanX),
+            panY: Float(effectivePanY),
             zoom: Float(scene.camera.zoom),
-            contentsScale: Float(scene.contentsScale)
+            contentsScale: Float(scene.contentsScale),
+            inverted: scene.inverted
         )
         memcpy(slot.uniformBuffer.contents(), &uniforms, MemoryLayout<MetalUniforms>.stride)
 
@@ -473,15 +552,18 @@ public final class TreeSheetsMetalRenderer {
         let glyphBuf = slot.uploadGlyphs(prepared.glyphInstances, device: device)
         let imageBuf = slot.uploadImages(prepared.imageInstances, device: device)
 
-        let (bgR, bgG, bgB) = TreeSheetsColor.normalizedComponents(scene.canvasBackground)
+        let (rawBgR, rawBgG, rawBgB) = TreeSheetsColor.normalizedComponents(scene.canvasBackground)
+        let bgR = scene.inverted ? (1.0 - Double(rawBgR)) : Double(rawBgR)
+        let bgG = scene.inverted ? (1.0 - Double(rawBgG)) : Double(rawBgG)
+        let bgB = scene.inverted ? (1.0 - Double(rawBgB)) : Double(rawBgB)
         let passDesc = MTLRenderPassDescriptor()
         passDesc.colorAttachments[0].texture = targetTexture
         passDesc.colorAttachments[0].loadAction = .clear
         passDesc.colorAttachments[0].storeAction = .store
         passDesc.colorAttachments[0].clearColor = MTLClearColor(
-            red: Double(bgR),
-            green: Double(bgG),
-            blue: Double(bgB),
+            red: bgR,
+            green: bgG,
+            blue: bgB,
             alpha: 1.0
         )
 
@@ -549,13 +631,51 @@ public final class TreeSheetsMetalRenderer {
         let instance: ImageQuadInstance
     }
 
+    /// O(log N) binary search matching `Grid::OverlappingRange` in upstream `grid.h:232-245`.
+    @inline(__always)
+    private static func overlappingIndexRange(
+        count: Int,
+        lo: Double,
+        hi: Double,
+        minAt: (Int) -> Double,
+        maxAt: (Int) -> Double
+    ) -> Range<Int> {
+        guard count > 0, lo <= hi else { return 0..<0 }
+        var first = 0
+        var n = count
+        while first < n {
+            let mid = (first + n) >> 1
+            if maxAt(mid) < lo {
+                first = mid + 1
+            } else {
+                n = mid
+            }
+        }
+        var f = first
+        var last = count
+        while f < last {
+            let mid = (f + last) >> 1
+            if minAt(mid) <= hi {
+                f = mid + 1
+            } else {
+                last = mid
+            }
+        }
+        return first..<last
+    }
+
     private func buildPreparedFrame(for scene: CanvasRenderScene) throws -> PreparedFrame {
         try glyphAtlas.beginFrame()
 
         let cullRect = scene.camera
             .visibleDocumentRect(viewportSize: scene.viewportSize)
             .insetBy(dx: -24.0, dy: -24.0)
+        let cullMinX = Double(cullRect.minX)
+        let cullMaxX = Double(cullRect.maxX)
+        let cullMinY = Double(cullRect.minY)
+        let cullMaxY = Double(cullRect.maxY)
         let effectivePixelScale = scene.camera.zoom * Double(scene.contentsScale)
+        let snapBaseline = abs(scene.camera.zoom - 1.0) < 1e-4
 
         var frame = PreparedFrame()
         var deferredPhotos: [DeferredPhoto] = []
@@ -580,6 +700,7 @@ public final class TreeSheetsMetalRenderer {
         for (idx, crumb) in crumbs.enumerated() {
             let cx = 6.0 + Double(idx) * 12.0
             let cy = 14.0 + Double(idx) * 14.0
+            guard cy + 6.0 >= cullMinY && cy - 18.0 <= cullMaxY else { continue }
             try glyphAtlas.layoutPlainTextQuads(
                 text: crumb,
                 originX: cx,
@@ -588,13 +709,17 @@ public final class TreeSheetsMetalRenderer {
                 color: 0x888888,
                 options: scene.options,
                 effectivePixelScale: effectivePixelScale,
+                snapBaselineToPixelGrid: snapBaseline,
                 intoQuads: &glyphQuads
             )
         }
 
-        // Recursive frustum-culled tree walk
+        // Recursive frustum-culled tree walk (with O(log cols + log rows) subgrid windowing)
         func visit(box: LayoutBox, parentGap: Double, isRoot: Bool) throws {
-            guard box.frame.insetBy(dx: -6.0, dy: -6.0).intersects(cullRect) else {
+            guard box.x + box.w + 6.0 >= cullMinX,
+                  box.x - 6.0 <= cullMaxX,
+                  box.y + box.h + 6.0 >= cullMinY,
+                  box.y - 6.0 <= cullMaxY else {
                 return
             }
 
@@ -699,43 +824,53 @@ public final class TreeSheetsMetalRenderer {
                 }
             }
 
-            // 4. Text lines (or tiny micro-bars)
-            for (lineIdx, line) in box.lines.enumerated() {
-                let ty = box.vshift + Double(lineIdx) * box.lineH
-                if box.tiny {
-                    if line.width > 0 {
-                        let barColor: UInt32 = box.found ? 0x0000ff : 0x808080
-                        let y = box.y + ty + 0.5
-                        frame.addSDF(
-                            SDFRectInstance(
-                                rect: SIMD4<Float>(
-                                    Float(box.x),
-                                    Float(y),
-                                    Float(box.x + line.width),
-                                    Float(y)
-                                ),
-                                strokeColor: rgba(barColor, alpha: 1.0),
-                                strokeWidth: 1.0,
-                                shapeKind: .lineSegment
+            // 4. Text lines (or tiny micro-bars), culled per-line so tall multi-line cells skip off-screen CTLine runs
+            if !box.lines.isEmpty, box.x <= cullMaxX + 4.0 {
+                for (lineIdx, line) in box.lines.enumerated() {
+                    let ty = box.vshift + Double(lineIdx) * box.lineH
+                    let lineTop = box.y + ty
+                    if lineTop + box.lineH + 6.0 < cullMinY || lineTop - 4.0 > cullMaxY {
+                        continue
+                    }
+                    if box.tiny {
+                        if line.width > 0 && box.x + line.width >= cullMinX {
+                            let barColor: UInt32 = box.found ? 0x0000ff : 0x808080
+                            let y = lineTop + 0.5
+                            frame.addSDF(
+                                SDFRectInstance(
+                                    rect: SIMD4<Float>(
+                                        Float(box.x),
+                                        Float(y),
+                                        Float(box.x + line.width),
+                                        Float(y)
+                                    ),
+                                    strokeColor: rgba(barColor, alpha: 1.0),
+                                    strokeWidth: 1.0,
+                                    shapeKind: .lineSegment
+                                )
                             )
+                        }
+                    } else {
+                        let textX = box.x + TreeSheetsLayout.textOffset(in: box, line: line)
+                        if textX > cullMaxX + 8.0 || textX + line.width + 16.0 < cullMinX {
+                            continue
+                        }
+                        let baselineY = lineTop + 2.0 + box.ascent
+                        try glyphAtlas.layoutLineQuads(
+                            line: line,
+                            originX: textX,
+                            baselineY: baselineY,
+                            fontSize: box.fontSize,
+                            ascent: box.ascent,
+                            options: scene.options,
+                            found: box.found,
+                            filtered: box.filtered,
+                            effectivePixelScale: effectivePixelScale,
+                            snapBaselineToPixelGrid: snapBaseline,
+                            intoQuads: &glyphQuads,
+                            intoDecorations: &decorations
                         )
                     }
-                } else {
-                    let textX = box.x + TreeSheetsLayout.textOffset(in: box, line: line)
-                    let baselineY = box.y + ty + 2.0 + box.ascent
-                    try glyphAtlas.layoutLineQuads(
-                        line: line,
-                        originX: textX,
-                        baselineY: baselineY,
-                        fontSize: box.fontSize,
-                        ascent: box.ascent,
-                        options: scene.options,
-                        found: box.found,
-                        filtered: box.filtered,
-                        effectivePixelScale: effectivePixelScale,
-                        intoQuads: &glyphQuads,
-                        intoDecorations: &decorations
-                    )
                 }
             }
 
@@ -751,10 +886,41 @@ public final class TreeSheetsMetalRenderer {
                 deferredNotes.append(box)
             }
 
-            // 6. Recurse into children, then draw grid lines & rounded grid border
+            // 6. Recurse into visible children (using O(log cols + log rows) binary windowing on large grids),
+            // then draw grid lines & rounded grid border
             if !box.children.isEmpty {
-                for child in box.children {
-                    try visit(box: child, parentGap: box.gap, isRoot: false)
+                if let g = c.grid,
+                   g.cols >= 1,
+                   g.rows >= 1,
+                   box.children.count == g.cols * g.rows,
+                   box.children.count >= 24 {
+                    let cols = g.cols
+                    let colRange = Self.overlappingIndexRange(
+                        count: cols,
+                        lo: cullMinX - 6.0,
+                        hi: cullMaxX + 6.0,
+                        minAt: { box.children[$0].x },
+                        maxAt: { let cb = box.children[$0]; return cb.x + cb.w }
+                    )
+                    let rowRange = Self.overlappingIndexRange(
+                        count: g.rows,
+                        lo: cullMinY - 6.0,
+                        hi: cullMaxY + 6.0,
+                        minAt: { box.children[$0 * cols].y },
+                        maxAt: { let rb = box.children[$0 * cols]; return rb.y + rb.h }
+                    )
+                    if !colRange.isEmpty && !rowRange.isEmpty {
+                        for row in rowRange {
+                            let rowBase = row * cols
+                            for col in colRange {
+                                try visit(box: box.children[rowBase + col], parentGap: box.gap, isRoot: false)
+                            }
+                        }
+                    }
+                } else {
+                    for child in box.children {
+                        try visit(box: child, parentGap: box.gap, isRoot: false)
+                    }
                 }
                 emitGridLines(for: box, options: scene.options, cullRect: cullRect, into: &frame)
             }
@@ -1037,14 +1203,38 @@ public final class TreeSheetsMetalRenderer {
             let y1 = first.y - m - Double(s)
             let y2 = bottom + m + Double(s)
             if y2 >= Double(cullRect.minY) && y1 <= Double(cullRect.maxY) {
-                for col in s...(g.cols - s) {
-                    let at = (col == g.cols ? right : b.children[col].x - 1.0) + 0.5
+                let clampedY1 = max(y1, Double(cullRect.minY) - 8.0)
+                let clampedY2 = min(y2, Double(cullRect.maxY) + 8.0)
+                let lineCount = (g.cols - s) - s + 1
+                let lineXAt: (Int) -> Double = { idx in
+                    let col = s + idx
+                    return (col == g.cols ? right : b.children[col].x - 1.0) + 0.5
+                }
+                let idxRange: Range<Int> = (lineCount >= 24)
+                    ? Self.overlappingIndexRange(
+                        count: lineCount,
+                        lo: Double(cullRect.minX) - 2.0,
+                        hi: Double(cullRect.maxX) + 2.0,
+                        minAt: lineXAt,
+                        maxAt: lineXAt
+                    )
+                    : (0..<lineCount)
+                for idx in idxRange {
+                    let at = lineXAt(idx)
                     guard at >= Double(cullRect.minX) - 2.0 && at <= Double(cullRect.maxX) + 2.0 else {
                         continue
                     }
+                    let segY1: Double
+                    if dashOn > 0.0 && clampedY1 > y1 {
+                        let period = Double(dashOn + dashOff)
+                        let steps = floor((clampedY1 - y1) / period)
+                        segY1 = y1 + steps * period
+                    } else {
+                        segY1 = clampedY1
+                    }
                     frame.addSDF(
                         SDFRectInstance(
-                            rect: SIMD4<Float>(Float(at), Float(y1), Float(at), Float(y2)),
+                            rect: SIMD4<Float>(Float(at), Float(segY1), Float(at), Float(clampedY2)),
                             strokeColor: innerColor,
                             strokeWidth: 1.0,
                             dashOn: dashOn,
@@ -1060,14 +1250,38 @@ public final class TreeSheetsMetalRenderer {
             let x1 = first.x - m - Double(s)
             let x2 = right + m + Double(s)
             if x2 >= Double(cullRect.minX) && x1 <= Double(cullRect.maxX) {
-                for row in s...(g.rows - s) {
-                    let at = (row == g.rows ? bottom : b.children[row * g.cols].y - 1.0) + 0.5
+                let clampedX1 = max(x1, Double(cullRect.minX) - 8.0)
+                let clampedX2 = min(x2, Double(cullRect.maxX) + 8.0)
+                let lineCount = (g.rows - s) - s + 1
+                let lineYAt: (Int) -> Double = { idx in
+                    let row = s + idx
+                    return (row == g.rows ? bottom : b.children[row * g.cols].y - 1.0) + 0.5
+                }
+                let idxRange: Range<Int> = (lineCount >= 24)
+                    ? Self.overlappingIndexRange(
+                        count: lineCount,
+                        lo: Double(cullRect.minY) - 2.0,
+                        hi: Double(cullRect.maxY) + 2.0,
+                        minAt: lineYAt,
+                        maxAt: lineYAt
+                    )
+                    : (0..<lineCount)
+                for idx in idxRange {
+                    let at = lineYAt(idx)
                     guard at >= Double(cullRect.minY) - 2.0 && at <= Double(cullRect.maxY) + 2.0 else {
                         continue
                     }
+                    let segX1: Double
+                    if dashOn > 0.0 && clampedX1 > x1 {
+                        let period = Double(dashOn + dashOff)
+                        let steps = floor((clampedX1 - x1) / period)
+                        segX1 = x1 + steps * period
+                    } else {
+                        segX1 = clampedX1
+                    }
                     frame.addSDF(
                         SDFRectInstance(
-                            rect: SIMD4<Float>(Float(x1), Float(at), Float(x2), Float(at)),
+                            rect: SIMD4<Float>(Float(segX1), Float(at), Float(clampedX2), Float(at)),
                             strokeColor: innerColor,
                             strokeWidth: 1.0,
                             dashOn: dashOn,

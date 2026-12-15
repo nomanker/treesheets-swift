@@ -58,6 +58,16 @@ private final class CoreTextLayoutCache: @unchecked Sendable {
         let italic: Bool
     }
 
+    struct FontEntry {
+        let font: CTFont
+        let attributes: CFDictionary
+    }
+
+    struct PieceExtentKey: Hashable {
+        let fontKey: FontKey
+        let text: String
+    }
+
     struct MetricKey: Hashable {
         let family: String
         let bold: Bool
@@ -95,19 +105,24 @@ private final class CoreTextLayoutCache: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var fonts: [FontKey: CTFont] = [:]
+    private var fonts: [FontKey: FontEntry] = [:]
+    private var pieceExtents: [PieceExtentKey: Double] = [:]
     private var refMetrics: [MetricKey: NormalizedFontMetrics] = [:]
     private var fallbackRatios: [FallbackLineKey: Double] = [:]
     private var softWraps: [SoftWrapKey: [WrappedSpan]] = [:]
 
-    func font(family: String, size: Double, bold: Bool, italic: Bool) -> CTFont {
+    @inline(__always)
+    static func makeFontKey(family: String, size: Double, bold: Bool, italic: Bool) -> FontKey {
         let clampedSize = max(1.0, size)
-        let key = FontKey(
+        return FontKey(
             family: family,
             size64: Int((clampedSize * 64.0).rounded()),
             bold: bold,
             italic: italic
         )
+    }
+
+    func fontEntry(for key: FontKey) -> FontEntry {
         lock.lock()
         if let cached = fonts[key] {
             lock.unlock()
@@ -115,15 +130,63 @@ private final class CoreTextLayoutCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        let resolved = Self.makeFont(family: family, size: CGFloat(key.size64) / 64.0, bold: bold, italic: italic)
+        let resolved = Self.makeFont(family: key.family, size: CGFloat(key.size64) / 64.0, bold: key.bold, italic: key.italic)
+        let attrs = Self.makeFontOnlyDictionary(font: resolved)
+        let entry = FontEntry(font: resolved, attributes: attrs)
 
         lock.lock()
         if fonts.count >= 2048 {
             fonts.removeAll(keepingCapacity: true)
         }
-        fonts[key] = resolved
+        fonts[key] = entry
         lock.unlock()
-        return resolved
+        return entry
+    }
+
+    func font(family: String, size: Double, bold: Bool, italic: Bool) -> CTFont {
+        fontEntry(for: Self.makeFontKey(family: family, size: size, bold: bold, italic: italic)).font
+    }
+
+    func measureExtent(text: String, fontKey: FontKey) -> Double {
+        guard !text.isEmpty else { return 0.0 }
+        let extentKey = PieceExtentKey(fontKey: fontKey, text: text)
+        lock.lock()
+        if let cached = pieceExtents[extentKey] {
+            lock.unlock()
+            return cached
+        }
+        let cachedFontEntry = fonts[fontKey]
+        lock.unlock()
+
+        let entry = cachedFontEntry ?? fontEntry(for: fontKey)
+        let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, entry.attributes)!
+        let ctLine = CTLineCreateWithAttributedString(attrStr)
+        let width = Double(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+
+        if text.utf8.count <= 192 {
+            lock.lock()
+            if pieceExtents.count >= 32768 {
+                pieceExtents.removeAll(keepingCapacity: true)
+            }
+            pieceExtents[extentKey] = width
+            lock.unlock()
+        }
+        return width
+    }
+
+    private static func makeFontOnlyDictionary(font: CTFont) -> CFDictionary {
+        var keyPtr: UnsafeRawPointer? = UnsafeRawPointer(Unmanaged.passUnretained(kCTFontAttributeName).toOpaque())
+        var valPtr: UnsafeRawPointer? = UnsafeRawPointer(Unmanaged.passUnretained(font).toOpaque())
+        var keyCallbacks = kCFTypeDictionaryKeyCallBacks
+        var valCallbacks = kCFTypeDictionaryValueCallBacks
+        return CFDictionaryCreate(
+            kCFAllocatorDefault,
+            &keyPtr,
+            &valPtr,
+            1,
+            &keyCallbacks,
+            &valCallbacks
+        )!
     }
 
     func normalizedMetrics(family: String, bold: Bool, italic: Bool) -> NormalizedFontMetrics {
@@ -252,6 +315,63 @@ public enum TreeSheetsLayout {
         let viewPath: CellPath = (sheet.cell(at: sheet.view) != nil) ? sheet.view : []
         let rootCell = sheet.cell(at: viewPath) ?? sheet.root
         let bias = Int(sheet.viewSizeBias())
+        let hasFilter = (filter != nil)
+        let hasFormulaResults = !formulaResults.isEmpty
+        let hasSearch = !options.search.isEmpty
+        let hasTags = !sheet.tags.isEmpty
+        var tagLookup: [String: (background: UInt32, foreground: UInt32)] = [:]
+        if hasTags {
+            tagLookup.reserveCapacity(sheet.tags.count)
+            for entry in sheet.tags where tagLookup[entry.name] == nil {
+                tagLookup[entry.name] = (entry.background, entry.foreground)
+            }
+        }
+
+        struct LocalMetricKey: Hashable {
+            let sizeBits: UInt64
+            let styleMask: UInt32
+        }
+        struct LocalPieceExtentKey: Hashable {
+            let size64AndStyle: Int
+            let text: String
+        }
+        var localMetrics: [LocalMetricKey: (ascent: Double, height: Double)] = [:]
+        localMetrics.reserveCapacity(16)
+        var localExtents: [LocalPieceExtentKey: Double] = [:]
+
+        @inline(__always)
+        func fastFontMetrics(size: Double, style: UInt32) -> (ascent: Double, height: Double) {
+            let key = LocalMetricKey(sizeBits: size.bitPattern, styleMask: style & 7)
+            if let hit = localMetrics[key] {
+                return hit
+            }
+            let computed = fontMetrics(options: options, size: size, style: style)
+            localMetrics[key] = computed
+            return computed
+        }
+
+        @inline(__always)
+        func fastPieceExtent(text: String, fontSize: Double, style: UInt32) -> Double {
+            guard !text.isEmpty else { return 0.0 }
+            let size64 = Int((max(1.0, fontSize) * 64.0).rounded())
+            let localKey = LocalPieceExtentKey(size64AndStyle: (size64 << 3) | Int(style & 7), text: text)
+            if let hit = localExtents[localKey] {
+                return hit
+            }
+            let flags = TextStyleFlags(rawValue: style)
+            let family = flags.contains(.fixed) ? options.fixedFont : options.font
+            let fontKey = CoreTextLayoutCache.FontKey(
+                family: family,
+                size64: size64,
+                bold: flags.contains(.bold),
+                italic: flags.contains(.italic)
+            )
+            let w = cache.measureExtent(text: text, fontKey: fontKey)
+            if localExtents.count < 16384 && text.utf8.count <= 192 {
+                localExtents[localKey] = w
+            }
+            return w
+        }
 
         func measure(
             cell c: Cell,
@@ -265,10 +385,10 @@ public enum TreeSheetsLayout {
             let rawPt = options.baseSize - (options.shrink ? Double(depth) : 0.0) - Double(c.size) + Double(bias)
             let pt = max(options.baseSize - 8.0, min(options.baseSize + 32.0, rawPt))
             let fontSize = pt // macOS factor == 1.0
-            let filtered = (filter != nil) && !(filter!.contains(path))
+            let filtered = hasFilter && !(filter!.contains(path))
             var tiny = forceTiny || (pt == options.baseSize - 8.0) || (filtered && c.grid == nil)
 
-            let text = formulaResults[path] ?? c.text
+            let text = hasFormulaResults ? (formulaResults[path] ?? c.text) : c.text
             // R078: Evaluated formula result does NOT inherit partial runs/links meant for `=...` source formula.
             var title = c
             if text != c.text {
@@ -276,24 +396,28 @@ public enum TreeSheetsLayout {
                 title.links = []
             }
 
-            let found = TreeSheetsSearch.matches(
-                text: text,
-                term: options.search,
-                caseSensitive: options.caseSensitive
-            )
-            let tag = sheet.tagColors(for: text)
-            let semanticColors: [UInt32] = [
-                c.background,
-                0x8080ff,
-                0xff8080,
-                0x80ff80,
-                0xffa0a0,
-                0x80ff80,
-                c.background
-            ]
-            let typeBg = Int(c.type) < semanticColors.count ? semanticColors[Int(c.type)] : c.background
-            var bg = tag?.background ?? typeBg
-            if !options.search.isEmpty && options.darken && !found {
+            let found = hasSearch
+                ? TreeSheetsSearch.matches(
+                    text: text,
+                    term: options.search,
+                    caseSensitive: options.caseSensitive
+                )
+                : false
+            let tag = (hasTags && !text.isEmpty) ? tagLookup[text] : nil
+            var bg: UInt32
+            if let tagBg = tag?.background {
+                bg = tagBg
+            } else {
+                switch c.type {
+                case 1: bg = 0x8080ff
+                case 2: bg = 0xff8080
+                case 3: bg = 0x80ff80
+                case 4: bg = 0xffa0a0
+                case 5: bg = 0x80ff80
+                default: bg = c.background
+                }
+            }
+            if hasSearch && options.darken && !found {
                 bg = TreeSheetsColor.dimmed(bg, factor: 0.8)
             }
             let hasHeader = !text.isEmpty || c.image >= 0
@@ -301,11 +425,11 @@ public enum TreeSheetsLayout {
                 bg = TreeSheetsColor.dimmed(bg, factor: 0.85)
             }
 
-            let fm = fontMetrics(options: options, size: fontSize, style: c.style)
+            let fm = fastFontMetrics(size: fontSize, style: c.style)
             var ascent = fm.ascent
             var descent = fm.height - fm.ascent
             for r in title.runs {
-                let m = fontMetrics(options: options, size: fontSize, style: r.style)
+                let m = fastFontMetrics(size: fontSize, style: r.style)
                 ascent = max(ascent, m.ascent)
                 descent = max(descent, m.height - m.ascent)
             }
@@ -325,23 +449,28 @@ public enum TreeSheetsLayout {
             }
 
             let baseTextColor = tag?.foreground ?? c.color
+            let isPlainText = title.runs.isEmpty && title.links.isEmpty
             var lines: [LayoutLine] = []
             lines.reserveCapacity(wrapped.count)
             for span in wrapped {
-                let pieces = linePieces(cell: title, text: span.text, start: span.start, defaultColor: baseTextColor)
+                let pieces: [LayoutPiece]
                 var measuredWidth = 0.0
-                if !tiny {
-                    for p in pieces {
-                        let extent = measurePieceExtent(
-                            text: p.text,
-                            fontSize: fontSize,
-                            style: p.style,
-                            options: options
-                        )
-                        measuredWidth += options.pdf ? extent.rounded() : ceil(extent)
+                if isPlainText {
+                    pieces = [LayoutPiece(text: span.text, style: title.style, color: baseTextColor)]
+                    if !tiny {
+                        let extent = fastPieceExtent(text: span.text, fontSize: fontSize, style: title.style)
+                        measuredWidth = options.pdf ? extent.rounded() : ceil(extent)
+                    }
+                } else {
+                    pieces = linePieces(cell: title, text: span.text, start: span.start, defaultColor: baseTextColor)
+                    if !tiny {
+                        for p in pieces {
+                            let extent = fastPieceExtent(text: p.text, fontSize: fontSize, style: p.style)
+                            measuredWidth += options.pdf ? extent.rounded() : ceil(extent)
+                        }
                     }
                 }
-                if options.pdf || tiny || !title.runs.isEmpty || !title.links.isEmpty {
+                if options.pdf || tiny || !isPlainText {
                     lastLineHeight = lineH
                 } else {
                     lastLineHeight = plainLineHeight(
@@ -688,6 +817,10 @@ public enum TreeSheetsLayout {
 
     /// RTL paragraph direction detector (`R074`: `/^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u`).
     public static func isRTL(_ text: String) -> Bool {
+        // Every Hebrew/Arabic scalar is >= U+0590 (UTF-8 lead byte >= 0xD6).
+        guard !text.isEmpty, text.utf8.contains(where: { $0 >= 0xD6 }) else {
+            return false
+        }
         for scalar in text.unicodeScalars {
             let v = scalar.value
             let isHebrewOrArabic =
@@ -737,6 +870,55 @@ public enum TreeSheetsLayout {
     /// Returns the deepest laid-out cell box whose document-space `frame` contains `point`.
     public static func hitTestCell(in root: LayoutBox, at point: CGPoint) -> LayoutBox? {
         guard root.frame.contains(point) else { return nil }
+        if let g = root.cell.grid,
+           g.cols >= 1,
+           g.rows >= 1,
+           root.children.count == g.cols * g.rows,
+           root.children.count >= 16 {
+            let px = Double(point.x)
+            let py = Double(point.y)
+            // Binary-search column with x <= px < x + w
+            var loCol = 0
+            var hiCol = g.cols - 1
+            var matchedCol: Int? = nil
+            while loCol <= hiCol {
+                let mid = (loCol + hiCol) >> 1
+                let cBox = root.children[mid]
+                if px < cBox.x {
+                    hiCol = mid - 1
+                } else if px >= cBox.x + cBox.w {
+                    loCol = mid + 1
+                } else {
+                    matchedCol = mid
+                    break
+                }
+            }
+            if let col = matchedCol {
+                var loRow = 0
+                var hiRow = g.rows - 1
+                var matchedRow: Int? = nil
+                while loRow <= hiRow {
+                    let mid = (loRow + hiRow) >> 1
+                    let rBox = root.children[mid * g.cols + col]
+                    if py < rBox.y {
+                        hiRow = mid - 1
+                    } else if py >= rBox.y + rBox.h {
+                        loRow = mid + 1
+                    } else {
+                        matchedRow = mid
+                        break
+                    }
+                }
+                if let row = matchedRow {
+                    let child = root.children[row * g.cols + col]
+                    if let hit = hitTestCell(in: child, at: point) {
+                        return hit
+                    }
+                    return child
+                }
+            }
+            return root
+        }
         for child in root.children where child.frame.contains(point) {
             if let hit = hitTestCell(in: child, at: point) {
                 return hit
@@ -1116,6 +1298,23 @@ public enum TreeSheetsLayout {
         )
     }
 
+    public static func ctFontAndAttributes(
+        options: ViewOptions,
+        fontSize: Double,
+        style: UInt32
+    ) -> (font: CTFont, attributes: CFDictionary) {
+        let flags = TextStyleFlags(rawValue: style)
+        let family = flags.contains(.fixed) ? options.fixedFont : options.font
+        let key = CoreTextLayoutCache.makeFontKey(
+            family: family,
+            size: fontSize,
+            bold: flags.contains(.bold),
+            italic: flags.contains(.italic)
+        )
+        let entry = cache.fontEntry(for: key)
+        return (entry.font, entry.attributes)
+    }
+
     public static func measurePieceExtent(
         text: String,
         fontSize: Double,
@@ -1123,11 +1322,15 @@ public enum TreeSheetsLayout {
         options: ViewOptions
     ) -> Double {
         guard !text.isEmpty else { return 0.0 }
-        let font = ctFont(options: options, fontSize: fontSize, style: style)
-        let attrs: [CFString: Any] = [kCTFontAttributeName: font]
-        let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
-        let ctLine = CTLineCreateWithAttributedString(attrStr)
-        return Double(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+        let flags = TextStyleFlags(rawValue: style)
+        let family = flags.contains(.fixed) ? options.fixedFont : options.font
+        let key = CoreTextLayoutCache.makeFontKey(
+            family: family,
+            size: fontSize,
+            bold: flags.contains(.bold),
+            italic: flags.contains(.italic)
+        )
+        return cache.measureExtent(text: text, fontKey: key)
     }
 
     public static func makePieceCTLine(
@@ -1178,7 +1381,8 @@ public enum TreeSheetsLayout {
         text: String,
         base: Double
     ) -> Double {
-        guard text.unicodeScalars.contains(where: { $0.value > 0x02ff }) else {
+        // Unicode scalar > U+02FF <=> at least one UTF-8 byte >= 0xCC (U+0300 == 0xCC 0x80).
+        guard text.utf8.contains(where: { $0 >= 0xCC }) else {
             return base
         }
         let flags = TextStyleFlags(rawValue: style)
@@ -1403,19 +1607,50 @@ public enum TreeSheetsLayout {
 
     /// Character-count column wrapper matching `wrapLines(text, limit)` in `text-navigation.ts`.
     private static func wrapLines(text: String, limit: Int) -> [CoreTextLayoutCache.WrappedSpan] {
-        let effectiveLimit = max(1, limit)
-        let scalars = Array(text.unicodeScalars)
-        if scalars.isEmpty {
+        if text.isEmpty {
             return [CoreTextLayoutCache.WrappedSpan(text: "", start: 0)]
         }
+        let effectiveLimit = max(1, limit)
 
-        let hasExplicitNewline = scalars.contains(where: { $0.value == 0x0A || $0.value == 0x0D })
-        if !hasExplicitNewline {
-            if scalars.count <= effectiveLimit / 2
-                || (scalars.count <= effectiveLimit && scalars.allSatisfy({ $0.value <= 0x10ff })) {
+        // Zero-allocation fast path 1: pure single-line printable ASCII within column limit.
+        let utf8View = text.utf8
+        let utf8Count = utf8View.count
+        if utf8Count <= effectiveLimit {
+            var pureSingleLineASCII = true
+            for b in utf8View {
+                if b < 0x20 || b >= 0x80 {
+                    pureSingleLineASCII = false
+                    break
+                }
+            }
+            if pureSingleLineASCII {
                 return [CoreTextLayoutCache.WrappedSpan(text: text, start: 0)]
             }
         }
+
+        // Zero-allocation fast path 2: scan scalars once without heap-allocating `[Unicode.Scalar]`.
+        var scalarCount = 0
+        var hasExplicitNewline = false
+        var allBelow1100 = true
+        for s in text.unicodeScalars {
+            scalarCount += 1
+            let v = s.value
+            if v == 0x0A || v == 0x0D {
+                hasExplicitNewline = true
+            } else if v > 0x10ff {
+                allBelow1100 = false
+            }
+        }
+        if scalarCount == 0 {
+            return [CoreTextLayoutCache.WrappedSpan(text: "", start: 0)]
+        }
+        if !hasExplicitNewline {
+            if scalarCount <= effectiveLimit / 2 || (scalarCount <= effectiveLimit && allBelow1100) {
+                return [CoreTextLayoutCache.WrappedSpan(text: text, start: 0)]
+            }
+        }
+
+        let scalars = Array(text.unicodeScalars)
 
         var isGraphemeBoundary = Array(repeating: false, count: scalars.count + 1)
         isGraphemeBoundary[0] = true

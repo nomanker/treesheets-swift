@@ -7,7 +7,7 @@ import simd
 public struct MetalUniforms: Sendable {
     /// `(viewportWidthPoints, viewportHeightPoints, cameraPanXPoints, cameraPanYPoints)`
     public var viewportAndPan: SIMD4<Float>
-    /// `(cameraZoom, contentsScale, 0, 0)`
+    /// `(cameraZoom, contentsScale, invertCanvasFlag, 0)`
     public var zoomAndScale: SIMD4<Float>
 
     public init(
@@ -16,10 +16,11 @@ public struct MetalUniforms: Sendable {
         panX: Float,
         panY: Float,
         zoom: Float,
-        contentsScale: Float
+        contentsScale: Float,
+        inverted: Bool = false
     ) {
         self.viewportAndPan = SIMD4<Float>(viewportWidth, viewportHeight, panX, panY)
-        self.zoomAndScale = SIMD4<Float>(zoom, contentsScale, 0.0, 0.0)
+        self.zoomAndScale = SIMD4<Float>(zoom, contentsScale, inverted ? 1.0 : 0.0, 0.0)
     }
 }
 
@@ -200,7 +201,7 @@ public enum TreeSheetsMetalShaders {
 
     struct MetalUniforms {
         float4 viewportAndPan; // (viewportW, viewportH, panX, panY)
-        float4 zoomAndScale;   // (cameraZoom, contentsScale, 0, 0)
+        float4 zoomAndScale;   // (cameraZoom, contentsScale, invertCanvasFlag, 0)
     };
 
     struct SDFRectInstance {
@@ -245,6 +246,10 @@ public enum TreeSheetsMetalShaders {
             1.0 - (screenPos.y / viewport.y) * 2.0
         );
         return float4(ndc, 0.0, 1.0);
+    }
+
+    static inline float3 maybeInvertRGB(float3 rgb, float invertFlag) {
+        return (invertFlag > 0.5) ? (float3(1.0) - rgb) : rgb;
     }
 
     static inline float sdRoundedBox(float2 p, float2 b, float r) {
@@ -301,12 +306,13 @@ public enum TreeSheetsMetalShaders {
             docPos = mix(minP, maxP, c);
         }
 
+        float inv = uniforms.zoomAndScale.z;
         SDFVaryings out;
         out.position = docToClip(docPos, uniforms);
         out.docPos = docPos;
         out.rect = inst.rect;
-        out.fillColor = inst.fillColor;
-        out.strokeColor = inst.strokeColor;
+        out.fillColor = float4(maybeInvertRGB(inst.fillColor.rgb, inv), inst.fillColor.a);
+        out.strokeColor = float4(maybeInvertRGB(inst.strokeColor.rgb, inv), inst.strokeColor.a);
         out.shadowColor = inst.shadowColor;
         out.radii = inst.radii;
         out.dashAndShape = inst.dashAndShape;
@@ -328,7 +334,10 @@ public enum TreeSheetsMetalShaders {
             float2 rel = in.docPos - a;
             float proj = dot(rel, dir);
             float perpDist = abs(dot(rel, float2(-dir.y, dir.x)));
-            float halfThick = 0.5 * max(px, in.radii.y);
+            float requestedW = max(1e-4, in.radii.y);
+            float effectiveW = max(px, requestedW);
+            float halfThick = 0.5 * effectiveW;
+            float hairlineFade = (requestedW < px) ? clamp(requestedW / px, 0.30, 1.0) : 1.0;
 
             float d;
             if (in.dashAndShape.w > 0.5) {
@@ -349,7 +358,7 @@ public enum TreeSheetsMetalShaders {
 
             float cov = (1.0 - smoothstep(-0.5 * px, 0.5 * px, d)) * dashMask;
             float4 baseCol = (in.strokeColor.a > 0.0) ? in.strokeColor : in.fillColor;
-            float alpha = baseCol.a * cov;
+            float alpha = baseCol.a * cov * hairlineFade;
             return float4(baseCol.rgb * alpha, alpha);
         }
 
@@ -437,11 +446,12 @@ public enum TreeSheetsMetalShaders {
         GlyphInstance inst = instances[iid];
         float2 c = quadCorner(vid);
         float2 docPos = inst.rect.xy + c * inst.rect.zw;
+        float inv = uniforms.zoomAndScale.z;
 
         GlyphVaryings out;
         out.position = docToClip(docPos, uniforms);
         out.uv = mix(inst.uvRect.xy, inst.uvRect.zw, c);
-        out.color = inst.color;
+        out.color = float4(maybeInvertRGB(inst.color.rgb, inv), inst.color.a);
         return out;
     }
 
@@ -450,7 +460,12 @@ public enum TreeSheetsMetalShaders {
         texture2d<float> glyphAtlas [[texture(0)]]
     ) {
         constexpr sampler glyphSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
-        float coverage = glyphAtlas.sample(glyphSampler, in.uv).r;
+        float rawCov = clamp(glyphAtlas.sample(glyphSampler, in.uv).r, 0.0, 1.0);
+        // Gamma-balanced stem contrast: preserves razor-sharp dark-on-light stems while boosting
+        // light-on-dark mid-tone coverage so thin CJK strokes on dark/inverted backgrounds never wash out.
+        float lum = clamp(dot(in.color.rgb, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+        float gamma = mix(0.96, 0.70, lum);
+        float coverage = (rawCov <= 0.0 || rawCov >= 1.0) ? rawCov : pow(rawCov, gamma);
         float alpha = in.color.a * coverage;
         return float4(in.color.rgb * alpha, alpha);
     }
@@ -459,6 +474,7 @@ public enum TreeSheetsMetalShaders {
         GlyphVaryings in [[stage_in]],
         texture2d<float> emojiAtlas [[texture(0)]]
     ) {
+        // Color Emoji stay in natural full-color premultiplied sRGB even on inverted/dark canvases.
         constexpr sampler glyphSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
         float4 premulTexel = emojiAtlas.sample(glyphSampler, in.uv);
         return premulTexel * in.color.a;

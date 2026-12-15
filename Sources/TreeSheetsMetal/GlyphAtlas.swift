@@ -21,7 +21,8 @@ public final class TreeSheetsGlyphAtlas {
     public static let pageSize: Int = 2048
     private static let padding: Int = 2
     private static let maxRasterFontSize: Double = 256.0
-    private static let maxTotalPagesBeforeReset: Int = 24
+    private static let maxTotalPagesBeforeReset: Int = 36
+    private static let maxCachedShapedLines: Int = 16384
     private static let pieceIndexAttributeKey: CFString = "TreeSheetsPieceIndex" as CFString
 
     private final class ShelfPage {
@@ -87,10 +88,40 @@ public final class TreeSheetsGlyphAtlas {
         let bitmapHeight: Int
     }
 
+    private struct ShapedPieceKey: Hashable {
+        let text: String
+        let styleMask: UInt32
+    }
+
+    private struct ShapedLineKey: Hashable {
+        let font: String
+        let fixedFont: String
+        let size64: Int
+        let pieces: [ShapedPieceKey]
+    }
+
+    private struct ShapedRun {
+        let font: CTFont
+        let postScriptName: String
+        let matrix: CGAffineTransform
+        let slantMillirad: Int
+        let isColorFont: Bool
+        let pieceIndex: Int
+        let glyphs: [CGGlyph]
+        let positions: [CGPoint]
+        let typographicWidth: Double
+    }
+
     private let device: MTLDevice
     private var monoPages: [ShelfPage] = []
     private var colorPages: [ShelfPage] = []
     private var entries: [GlyphKey: GlyphEntry] = [:]
+    private var shapedLines: [ShapedLineKey: [ShapedRun]] = [:]
+
+    public var monoPageCount: Int { monoPages.count }
+    public var colorPageCount: Int { colorPages.count }
+    public var cachedGlyphCount: Int { entries.count }
+    public var cachedShapedLineCount: Int { shapedLines.count }
 
     private let grayColorSpace = CGColorSpaceCreateDeviceGray()
     private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -134,30 +165,41 @@ public final class TreeSheetsGlyphAtlas {
         found: Bool,
         filtered: Bool,
         effectivePixelScale: Double,
+        snapBaselineToPixelGrid: Bool = false,
         intoQuads quads: inout [PositionedGlyphQuad],
         intoDecorations decorations: inout [TextDecorationSegment]
     ) throws {
         guard !line.pieces.isEmpty, fontSize > 0 else { return }
 
-        let mutableAttr = CFAttributedStringCreateMutable(kCFAllocatorDefault, 0)!
-        for (pieceIdx, piece) in line.pieces.enumerated() where !piece.text.isEmpty {
-            let font = TreeSheetsLayout.ctFont(options: options, fontSize: fontSize, style: piece.style)
-            let num = pieceIdx as NSNumber
-            let attrs: [CFString: Any] = [
-                kCTFontAttributeName: font,
-                Self.pieceIndexAttributeKey: num
-            ]
-            let seg = CFAttributedStringCreate(kCFAllocatorDefault, piece.text as CFString, attrs as CFDictionary)!
-            let currentLen = CFAttributedStringGetLength(mutableAttr)
-            CFAttributedStringReplaceAttributedString(mutableAttr, CFRange(location: currentLen, length: 0), seg)
+        let size64 = Int((max(1.0, fontSize) * 64.0).rounded())
+        var shapedPieceKeys: [ShapedPieceKey] = []
+        shapedPieceKeys.reserveCapacity(line.pieces.count)
+        var hasNonEmptyPiece = false
+        for piece in line.pieces where !piece.text.isEmpty {
+            hasNonEmptyPiece = true
+            shapedPieceKeys.append(ShapedPieceKey(text: piece.text, styleMask: piece.style & 31))
         }
+        guard hasNonEmptyPiece else { return }
 
-        let totalLen = CFAttributedStringGetLength(mutableAttr)
-        guard totalLen > 0 else { return }
+        let lineKey = ShapedLineKey(
+            font: options.font,
+            fixedFont: options.fixedFont,
+            size64: size64,
+            pieces: shapedPieceKeys
+        )
 
-        let ctLine = CTLineCreateWithAttributedString(mutableAttr)
-        let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
-        guard !runs.isEmpty else { return }
+        let shapedRuns: [ShapedRun]
+        if let cachedRuns = shapedLines[lineKey] {
+            shapedRuns = cachedRuns
+        } else {
+            let computedRuns = shapeLineRuns(line: line, fontSize: fontSize, options: options)
+            if shapedLines.count >= Self.maxCachedShapedLines {
+                shapedLines.removeAll(keepingCapacity: true)
+            }
+            shapedLines[lineKey] = computedRuns
+            shapedRuns = computedRuns
+        }
+        guard !shapedRuns.isEmpty else { return }
 
         let clampedScale = max(0.25, effectivePixelScale)
         let rawRasterFontSize = min(Self.maxRasterFontSize, max(4.0, fontSize * clampedScale))
@@ -165,20 +207,17 @@ public final class TreeSheetsGlyphAtlas {
         let rasterFontSize = Double(quantizedQuarter) / 4.0
         let scaleRatio = rasterFontSize / fontSize
 
-        for run in runs {
-            let glyphCount = CTRunGetGlyphCount(run)
+        let alignedBaselineY = snapBaselineToPixelGrid
+            ? (baselineY * clampedScale).rounded() / clampedScale
+            : baselineY
+
+        for run in shapedRuns {
+            let glyphCount = run.glyphs.count
             guard glyphCount > 0 else { continue }
 
-            let attrs = CTRunGetAttributes(run) as NSDictionary
-            let runFont: CTFont
-            if let f = attrs[kCTFontAttributeName as String] {
-                runFont = f as! CTFont
-            } else {
-                runFont = TreeSheetsLayout.ctFont(options: options, fontSize: fontSize, style: 0)
-            }
-
-            let pieceIdx = (attrs[Self.pieceIndexAttributeKey as String] as? NSNumber)?.intValue ?? 0
-            let piece = (pieceIdx >= 0 && pieceIdx < line.pieces.count) ? line.pieces[pieceIdx] : line.pieces[0]
+            let piece = (run.pieceIndex >= 0 && run.pieceIndex < line.pieces.count)
+                ? line.pieces[run.pieceIndex]
+                : line.pieces[0]
 
             let resolvedColor: UInt32
             if found {
@@ -194,27 +233,17 @@ public final class TreeSheetsGlyphAtlas {
             let monoTint = SIMD4<Float>(cr, cg, cb, 1.0)
             let emojiTint = SIMD4<Float>(1.0, 1.0, 1.0, opacity)
 
-            var glyphs = Array<CGGlyph>(repeating: 0, count: glyphCount)
-            var positions = Array<CGPoint>(repeating: .zero, count: glyphCount)
-            CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
-            CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
-
-            let traits = CTFontGetSymbolicTraits(runFont)
-            let isColorFont = traits.contains(.traitColorGlyphs)
-            let psName = CTFontCopyPostScriptName(runFont) as String
-            var matrix = CTFontGetMatrix(runFont)
-            let slantMillirad = Int((Double(matrix.c) * 1000.0).rounded())
-
+            var matrix = run.matrix
             var scaledFontCache: CTFont? = nil
 
             for i in 0..<glyphCount {
-                let g = glyphs[i]
+                let g = run.glyphs[i]
                 let key = GlyphKey(
-                    postScriptName: psName,
-                    slantMillirad: slantMillirad,
+                    postScriptName: run.postScriptName,
+                    slantMillirad: run.slantMillirad,
                     glyph: g,
                     quantizedSizeQuarterPx: quantizedQuarter,
-                    isColor: isColorFont
+                    isColor: run.isColorFont
                 )
 
                 let entry: GlyphEntry
@@ -225,19 +254,20 @@ public final class TreeSheetsGlyphAtlas {
                     if let sf = scaledFontCache {
                         rasterFont = sf
                     } else {
-                        let created = CTFontCreateCopyWithAttributes(runFont, CGFloat(rasterFontSize), &matrix, nil)
+                        let created = CTFontCreateCopyWithAttributes(run.font, CGFloat(rasterFontSize), &matrix, nil)
                         scaledFontCache = created
                         rasterFont = created
                     }
-                    let rasterized = try rasterizeGlyph(glyph: g, font: rasterFont, isColor: isColorFont)
+                    let rasterized = try rasterizeGlyph(glyph: g, font: rasterFont, isColor: run.isColorFont)
                     entries[key] = rasterized
                     entry = rasterized
                 }
 
                 if entry.isEmpty { continue }
 
-                let glyphOriginDocX = originX + Double(positions[i].x)
-                let glyphBaselineDocY = baselineY - Double(positions[i].y)
+                let pos = run.positions[i]
+                let glyphOriginDocX = originX + Double(pos.x)
+                let glyphBaselineDocY = alignedBaselineY - Double(pos.y)
 
                 let quadX = glyphOriginDocX + Double(entry.minX) / scaleRatio
                 let quadY = glyphBaselineDocY - Double(entry.maxY) / scaleRatio
@@ -260,14 +290,14 @@ public final class TreeSheetsGlyphAtlas {
 
             let styleFlags = TextStyleFlags(rawValue: piece.style)
             if styleFlags.contains(.underline) || styleFlags.contains(.strikethrough) {
-                let runWidth = Double(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil))
+                let runWidth = run.typographicWidth
                 if runWidth > 0.25 {
-                    let segX = originX + Double(positions[0].x)
+                    let segX = originX + Double(run.positions[0].x)
                     let thickness = max(1.0, fontSize * 0.08)
                     if styleFlags.contains(.underline) {
                         decorations.append(
                             TextDecorationSegment(
-                                rect: CGRect(x: segX, y: baselineY + max(1.0, fontSize * 0.11), width: runWidth, height: thickness),
+                                rect: CGRect(x: segX, y: alignedBaselineY + max(1.0, fontSize * 0.11), width: runWidth, height: thickness),
                                 color: resolvedColor
                             )
                         )
@@ -275,7 +305,7 @@ public final class TreeSheetsGlyphAtlas {
                     if styleFlags.contains(.strikethrough) {
                         decorations.append(
                             TextDecorationSegment(
-                                rect: CGRect(x: segX, y: baselineY - ascent * 0.34, width: runWidth, height: thickness),
+                                rect: CGRect(x: segX, y: alignedBaselineY - ascent * 0.34, width: runWidth, height: thickness),
                                 color: resolvedColor
                             )
                         )
@@ -283,6 +313,103 @@ public final class TreeSheetsGlyphAtlas {
                 }
             }
         }
+    }
+
+    private func shapeLineRuns(
+        line: LayoutLine,
+        fontSize: Double,
+        options: ViewOptions
+    ) -> [ShapedRun] {
+        let ctLine: CTLine
+        let singlePieceIndex: Int?
+
+        if line.pieces.count == 1 {
+            let piece = line.pieces[0]
+            guard !piece.text.isEmpty else { return [] }
+            let (_, fontAttrs) = TreeSheetsLayout.ctFontAndAttributes(
+                options: options,
+                fontSize: fontSize,
+                style: piece.style
+            )
+            let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, piece.text as CFString, fontAttrs)!
+            ctLine = CTLineCreateWithAttributedString(attrStr)
+            singlePieceIndex = 0
+        } else {
+            let mutableAttr = CFAttributedStringCreateMutable(kCFAllocatorDefault, 0)!
+            for (pieceIdx, piece) in line.pieces.enumerated() where !piece.text.isEmpty {
+                let font = TreeSheetsLayout.ctFont(options: options, fontSize: fontSize, style: piece.style)
+                let attrs: [CFString: Any] = [
+                    kCTFontAttributeName: font,
+                    Self.pieceIndexAttributeKey: pieceIdx as NSNumber
+                ]
+                let seg = CFAttributedStringCreate(kCFAllocatorDefault, piece.text as CFString, attrs as CFDictionary)!
+                let currentLen = CFAttributedStringGetLength(mutableAttr)
+                CFAttributedStringReplaceAttributedString(mutableAttr, CFRange(location: currentLen, length: 0), seg)
+            }
+            guard CFAttributedStringGetLength(mutableAttr) > 0 else { return [] }
+            ctLine = CTLineCreateWithAttributedString(mutableAttr)
+            singlePieceIndex = nil
+        }
+
+        let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
+        guard !runs.isEmpty else { return [] }
+
+        var shaped: [ShapedRun] = []
+        shaped.reserveCapacity(runs.count)
+        for run in runs {
+            let glyphCount = CTRunGetGlyphCount(run)
+            guard glyphCount > 0 else { continue }
+
+            let attrs = CTRunGetAttributes(run) as NSDictionary
+            let runFont: CTFont
+            if let f = attrs[kCTFontAttributeName as String] {
+                runFont = f as! CTFont
+            } else {
+                runFont = TreeSheetsLayout.ctFont(options: options, fontSize: fontSize, style: 0)
+            }
+
+            let pieceIdx: Int
+            if let fixedIdx = singlePieceIndex {
+                pieceIdx = fixedIdx
+            } else {
+                pieceIdx = (attrs[Self.pieceIndexAttributeKey as String] as? NSNumber)?.intValue ?? 0
+            }
+
+            var glyphs = Array<CGGlyph>(repeating: 0, count: glyphCount)
+            var positions = Array<CGPoint>(repeating: .zero, count: glyphCount)
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &glyphs)
+            CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
+
+            let traits = CTFontGetSymbolicTraits(runFont)
+            let isColorFont = traits.contains(.traitColorGlyphs)
+            let psName = CTFontCopyPostScriptName(runFont) as String
+            let matrix = CTFontGetMatrix(runFont)
+            let slantMillirad = Int((Double(matrix.c) * 1000.0).rounded())
+
+            let piece = (pieceIdx >= 0 && pieceIdx < line.pieces.count) ? line.pieces[pieceIdx] : line.pieces[0]
+            let styleFlags = TextStyleFlags(rawValue: piece.style)
+            let typographicWidth: Double
+            if styleFlags.contains(.underline) || styleFlags.contains(.strikethrough) {
+                typographicWidth = Double(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil))
+            } else {
+                typographicWidth = 0.0
+            }
+
+            shaped.append(
+                ShapedRun(
+                    font: runFont,
+                    postScriptName: psName,
+                    matrix: matrix,
+                    slantMillirad: slantMillirad,
+                    isColorFont: isColorFont,
+                    pieceIndex: pieceIdx,
+                    glyphs: glyphs,
+                    positions: positions,
+                    typographicWidth: typographicWidth
+                )
+            )
+        }
+        return shaped
     }
 
     /// Shapes a simple standalone text label (such as zoomed-in breadcrumbs).
@@ -294,6 +421,7 @@ public final class TreeSheetsGlyphAtlas {
         color: UInt32,
         options: ViewOptions,
         effectivePixelScale: Double,
+        snapBaselineToPixelGrid: Bool = false,
         intoQuads quads: inout [PositionedGlyphQuad]
     ) throws {
         guard !text.isEmpty else { return }
@@ -310,6 +438,7 @@ public final class TreeSheetsGlyphAtlas {
             found: false,
             filtered: false,
             effectivePixelScale: effectivePixelScale,
+            snapBaselineToPixelGrid: snapBaselineToPixelGrid,
             intoQuads: &quads,
             intoDecorations: &unusedDecorations
         )
@@ -389,7 +518,7 @@ public final class TreeSheetsGlyphAtlas {
                 CTFontDrawGlyphs(font, &g, &drawPoint, 1, ctx)
                 return true
             }
-            guard rendered, pixels.contains(where: { $0 != 0 }) else {
+            guard rendered, Self.hasAnyNonZeroByte(pixels) else {
                 return GlyphEntry(
                     isEmpty: true,
                     isColor: true,
@@ -453,7 +582,7 @@ public final class TreeSheetsGlyphAtlas {
                 CTFontDrawGlyphs(font, &g, &drawPoint, 1, ctx)
                 return true
             }
-            guard rendered, pixels.contains(where: { $0 != 0 }) else {
+            guard rendered, Self.hasAnyNonZeroByte(pixels) else {
                 return GlyphEntry(
                     isEmpty: true,
                     isColor: false,
@@ -493,10 +622,30 @@ public final class TreeSheetsGlyphAtlas {
         }
     }
 
+    private static func hasAnyNonZeroByte(_ bytes: [UInt8]) -> Bool {
+        bytes.withUnsafeBytes { raw in
+            let count = raw.count
+            guard let base = raw.baseAddress else { return false }
+            let wordCount = count / 8
+            if wordCount > 0 {
+                let words = base.assumingMemoryBound(to: UInt64.self)
+                for i in 0..<wordCount where words[i] != 0 {
+                    return true
+                }
+            }
+            let tailStart = wordCount * 8
+            for i in tailStart..<count where raw[i] != 0 {
+                return true
+            }
+            return false
+        }
+    }
+
     private func allocateMonoSlot(width: Int, height: Int) throws -> (pageIndex: Int, slot: (x: Int, y: Int)) {
-        if let lastIdx = monoPages.indices.last,
-           let slot = monoPages[lastIdx].allocate(width: width, height: height) {
-            return (lastIdx, slot)
+        for pageIdx in monoPages.indices.reversed() {
+            if let slot = monoPages[pageIdx].allocate(width: width, height: height) {
+                return (pageIdx, slot)
+            }
         }
         let nextIdx = monoPages.count
         let newPage = try ShelfPage(
@@ -512,9 +661,10 @@ public final class TreeSheetsGlyphAtlas {
     }
 
     private func allocateColorSlot(width: Int, height: Int) throws -> (pageIndex: Int, slot: (x: Int, y: Int)) {
-        if let lastIdx = colorPages.indices.last,
-           let slot = colorPages[lastIdx].allocate(width: width, height: height) {
-            return (lastIdx, slot)
+        for pageIdx in colorPages.indices.reversed() {
+            if let slot = colorPages[pageIdx].allocate(width: width, height: height) {
+                return (pageIdx, slot)
+            }
         }
         let nextIdx = colorPages.count
         let newPage = try ShelfPage(

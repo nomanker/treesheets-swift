@@ -304,14 +304,12 @@ public final class CanvasInteractionController {
             || (nextConfiguration.viewOptions.scaled != lastObservedScaled)
 
         if viewChanged {
-            currentViewportKey = nextKey
-            if docChanged {
-                restoreViewportState(for: nextKey)
-            } else {
-                overscrollX = 0.0
-                overscrollY = 0.0
-                recomputeTargetCamera(clampScroll: true)
+            if !docChanged {
+                persistViewportState(for: currentViewportKey)
             }
+            stopCameraAnimationImmediately()
+            currentViewportKey = nextKey
+            restoreViewportState(for: nextKey)
         } else if optionsChanged {
             overscrollX = 0.0
             overscrollY = 0.0
@@ -510,7 +508,8 @@ public final class CanvasInteractionController {
             inlineEdit: inlineEditRenderState(caretVisible: caretVisible),
             picturePreview: picturePreview,
             dragIndicator: dragIndicator ?? externalDragIndicator,
-            canvasBackground: displaySheet.root.background
+            canvasBackground: displaySheet.root.background,
+            inverted: configuration.inverted
         )
     }
 

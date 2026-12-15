@@ -120,18 +120,28 @@ public enum TreeSheetsVectorPDFRenderer {
 
         ctx.beginPDFPage(nil)
 
-        // Register named destinations for cells with nodeId / non-empty text so internal links resolve inside PDF viewers.
+        // Register named destinations for cells by path, nodeId, and displayed text (including R065 evaluated formulas)
+        // so internal links resolve cleanly inside PDF viewers.
         var registeredDestinations = Set<String>()
+        func pathDestinationName(_ path: CellPath) -> String {
+            "ts-cell-" + path.map(String.init).joined(separator: "-")
+        }
         func registerDestinations(in box: LayoutBox) {
             let anchorPt = docPointToPDFPagePoint(CGPoint(x: box.x, y: box.y))
+            if !box.path.isEmpty {
+                let pathDest = pathDestinationName(box.path)
+                if registeredDestinations.insert(pathDest).inserted {
+                    ctx.addDestination(pathDest as CFString, at: anchorPt)
+                }
+            }
             if let nodeId = box.cell.nodeId, !nodeId.isEmpty {
                 for key in [nodeId, "#\(nodeId)"] where registeredDestinations.insert(key).inserted {
                     ctx.addDestination(key as CFString, at: anchorPt)
                 }
             }
-            if !box.cell.text.isEmpty && box.cell.text.count <= 128 {
-                let key = "#\(box.cell.text)"
-                if registeredDestinations.insert(key).inserted {
+            let displayLabel = formulaResults[box.path] ?? box.cell.text
+            for candidate in [displayLabel, box.cell.text] where !candidate.isEmpty && candidate.count <= 128 {
+                for key in [candidate, "#\(candidate)"] where registeredDestinations.insert(key).inserted {
                     ctx.addDestination(key as CFString, at: anchorPt)
                 }
             }
@@ -171,6 +181,7 @@ public enum TreeSheetsVectorPDFRenderer {
         var decodedImages: [Int: CGImage] = [:]
 
         struct PendingLinkAnnotation {
+            let fromPath: CellPath
             let docRect: CGRect
             let target: String
             let internalLink: Bool
@@ -315,6 +326,7 @@ public enum TreeSheetsVectorPDFRenderer {
                                 )
                                 linkAnnotations.append(
                                     PendingLinkAnnotation(
+                                        fromPath: box.path,
                                         docRect: linkDocRect,
                                         target: linkTarget,
                                         internalLink: piece.internalLink
@@ -391,12 +403,33 @@ public enum TreeSheetsVectorPDFRenderer {
         for link in linkAnnotations {
             let pdfRect = docRectToPDFPageRect(link.docRect)
             if link.internalLink {
-                let normalized = registeredDestinations.contains(link.target)
-                    ? link.target
-                    : (registeredDestinations.contains("#\(link.target)") ? "#\(link.target)" : link.target)
-                ctx.setDestination(normalized as CFString, for: pdfRect)
-            } else if let url = URL(string: link.target) {
-                ctx.setURL(url as CFURL, for: pdfRect)
+                var resolvedDest: String? = nil
+                if let matched = TreeSheetsHTML.linkedCell(
+                    in: sheet.root,
+                    from: link.fromPath,
+                    label: link.target,
+                    evaluated: formulaResults
+                ) {
+                    let candidatePathDest = pathDestinationName(matched.path)
+                    if registeredDestinations.contains(candidatePathDest) {
+                        resolvedDest = candidatePathDest
+                    }
+                }
+                if resolvedDest == nil {
+                    if registeredDestinations.contains(link.target) {
+                        resolvedDest = link.target
+                    } else if registeredDestinations.contains("#\(link.target)") {
+                        resolvedDest = "#\(link.target)"
+                    }
+                }
+                if let resolvedDest {
+                    ctx.setDestination(resolvedDest as CFString, for: pdfRect)
+                }
+            } else {
+                let sanitized = TreeSheetsHTML.linkURL(link.target)
+                if !sanitized.isEmpty, let url = URL(string: sanitized) {
+                    ctx.setURL(url as CFURL, for: pdfRect)
+                }
             }
         }
 
