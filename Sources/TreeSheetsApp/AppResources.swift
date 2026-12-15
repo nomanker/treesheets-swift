@@ -228,11 +228,51 @@ enum AppResources {
         subdirectory("docs")
     }
 
-    static func docFileURL(named filename: String) -> URL? {
-        guard let dir = docsRootURL() else { return nil }
+    static func docFileURL(named filename: String, docsDirectoryOverride: URL? = nil) -> URL? {
+        guard let dir = docsDirectoryOverride ?? docsRootURL() else { return nil }
         let base = (filename as NSString).lastPathComponent
         let url = dir.appendingPathComponent(base)
         return FileManager.default.isReadableFile(atPath: url.path) ? url : nil
+    }
+
+    /// Mirrors `case A_TUTORIALWEBPAGE` in `upstream/src/document.h:2660-2684`:
+    /// searches `docs/tutorial-<lang>.html` → `docs/tutorial-<lang2>.html` → `docs/tutorial.html`,
+    /// bypassing localized suffixes when `languagePreference` is explicitly `"en"`.
+    static func tutorialWebpageURL(
+        languagePreference: String,
+        resolvedCatalog: String,
+        docsDirectoryOverride: URL? = nil
+    ) -> URL? {
+        guard let dir = docsDirectoryOverride ?? docsRootURL() else { return nil }
+        let prefLower = languagePreference
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "_")
+            .lowercased()
+        let rawCatalog = resolvedCatalog
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "_")
+        let isExplicitEnglish = (prefLower == "en" || prefLower.hasPrefix("en_"))
+        let lang: String
+        if isExplicitEnglish || rawCatalog.lowercased() == "en" {
+            lang = ""
+        } else {
+            lang = rawCatalog
+        }
+        let lang2 = String(lang.prefix(2))
+        var suffixes: [String] = []
+        for candidate in ["-\(lang)", "-\(lang2)", ""] {
+            if candidate.count == 1 { continue }
+            if !suffixes.contains(candidate) {
+                suffixes.append(candidate)
+            }
+        }
+        for suffix in suffixes {
+            let url = dir.appendingPathComponent("tutorial\(suffix).html")
+            if FileManager.default.isReadableFile(atPath: url.path) {
+                return url
+            }
+        }
+        return nil
     }
 
     // MARK: - Lobster Native Runtime Binary

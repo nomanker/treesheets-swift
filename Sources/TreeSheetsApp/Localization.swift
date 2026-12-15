@@ -851,6 +851,12 @@ final class AppLocalization: ObservableObject {
         "Formula & Program Reference": "公式与程序操作参考",
         "Tutorial Webpage": "打开网页版教程",
         "Lobster Script Reference": "Lobster 脚本 API 参考",
+        "Tutorial web page could not be found.": "找不到教程网页。",
+        "Script reference could not be found.": "找不到脚本参考文档。",
+        "Can paste or drop only exactly one file.": "一次只能粘贴或拖放一个文件。",
+        "It seems that you are about to paste or drop a TreeSheets file. What would you like to do?": "您似乎正要粘贴或拖放一个 TreeSheets 文件。您希望如何处理？",
+        "Open TreeSheets file": "打开 TreeSheets 文件",
+        "Paste file path": "粘贴文件路径",
 
         // Toolbar, Breadcrumbs, FindBar, Inspector, StatusBar
         "Overview": "总览",
@@ -1325,6 +1331,12 @@ final class AppLocalization: ObservableObject {
         "Formula & Program Reference": "公式與程式操作參考",
         "Tutorial Webpage": "打開網頁版教學",
         "Lobster Script Reference": "Lobster 腳本 API 參考",
+        "Tutorial web page could not be found.": "找不到教學網頁。",
+        "Script reference could not be found.": "找不到腳本參考文件。",
+        "Can paste or drop only exactly one file.": "一次只能貼上或拖放一個檔案。",
+        "It seems that you are about to paste or drop a TreeSheets file. What would you like to do?": "您似乎正要貼上或拖放一個 TreeSheets 檔案。您希望如何處理？",
+        "Open TreeSheets file": "開啟 TreeSheets 檔案",
+        "Paste file path": "貼上檔案路徑",
 
         "Overview": "總覽",
         "View path": "目前階層路徑",

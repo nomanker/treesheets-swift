@@ -1642,6 +1642,59 @@ final class AgentSocketServer {
             state["queuedRecoveryChoices"] = workbench.queuedRecoveryChoices
             return state
 
+        case "queueFileDropCTSChoice":
+            if (args["clear"] as? Bool) == true {
+                workbench.clearQueuedFileDropCTSChoices()
+            }
+            func enqueueChoice(_ raw: String) {
+                switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "open", "openfile", "0":
+                    workbench.queueFileDropCTSChoice(.openFile)
+                case "paste", "pastepath", "1":
+                    workbench.queueFileDropCTSChoice(.pastePath)
+                case "cancel", "2":
+                    workbench.queueFileDropCTSChoice(.cancel)
+                default:
+                    break
+                }
+            }
+            if let choice = args["choice"] as? String {
+                enqueueChoice(choice)
+            }
+            if let choices = args["choices"] as? [String] {
+                for c in choices {
+                    enqueueChoice(c)
+                }
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["queuedFileDropCTSChoices"] = workbench.queuedFileDropCTSChoices.map(\.rawValue)
+            return state
+
+        case "dropFiles":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let rawPaths = (args["paths"] as? [String]) ?? []
+            let urls = rawPaths.map { URL(fileURLWithPath: $0).standardizedFileURL }
+            inspectedPath = nil
+            workbench.handleDroppedFiles(urls, on: doc)
+
+        case "setDocsDirectoryOverride":
+            if let dirPath = args["path"] as? String, !dirPath.isEmpty {
+                workbench.docsDirectoryOverride = URL(fileURLWithPath: dirPath, isDirectory: true).standardizedFileURL
+            } else {
+                workbench.docsDirectoryOverride = nil
+            }
+            inspectedPath = nil
+
+        case "dumpBuiltins":
+            let outURL = (args["path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            let dumped = try LobsterScriptEngine.dumpBuiltinDoc(to: outURL)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["dumpedBuiltinCount"] = LobsterScriptEngine.treesheetsBuiltinDocs.count
+            state["dumpedBuiltinPath"] = dumped.url.path
+            return state
+
         case "runBundledScript":
             guard let scriptName = (args["name"] as? String), !scriptName.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing bundled script name.")
@@ -2736,6 +2789,10 @@ final class AgentSocketServer {
                 let extScale = (args["externalImageScale"] as? NSNumber)?.doubleValue ?? 1.0
                 if args["clearExternal"] as? Bool == true {
                     sim.setExternalContent()
+                } else if let extFilePaths = args["externalFilePaths"] as? [String] {
+                    let extText = args["externalText"] as? String
+                    let urls = extFilePaths.map { URL(fileURLWithPath: $0).standardizedFileURL }
+                    sim.setExternalContent(string: extText, fileURLs: urls)
                 } else if let extPNGPath = args["externalPNGPath"] as? String,
                           let pngBytes = try? Data(contentsOf: URL(fileURLWithPath: extPNGPath)) {
                     let extText = args["externalText"] as? String
@@ -2913,6 +2970,7 @@ final class AgentSocketServer {
         var targetNote = ""
         var targetImageIndex = -1
         var targetStyle = 0
+        var targetType = 0
         var targetBackground = 0xffffff
         var targetColor = 0x000000
         var targetSize = 0
@@ -2925,6 +2983,7 @@ final class AgentSocketServer {
             targetNote = c.note
             targetImageIndex = c.image
             targetStyle = Int(c.style)
+            targetType = Int(c.type)
             targetBackground = Int(c.background)
             targetColor = Int(c.color)
             targetSize = Int(c.size)
@@ -3065,12 +3124,17 @@ final class AgentSocketServer {
             "cellImage": targetImageIndex,
             "cellImageName": targetImageName,
             "cellStyle": targetStyle,
+            "cellType": targetType,
             "cellBackground": targetBackground,
             "cellColor": targetColor,
             "cellRunColor": targetRunColor,
             "cellSize": targetSize,
             "gridBorder": activeGridBorder,
+            "gridColWidths": doc.grid?.widths ?? [],
             "cellLinks": targetLinks,
+            "portable": workbench.isPortableMode,
+            "userDataDirectory": workbench.launchConfig.userDataDirectory.path,
+            "lastOpenedHelpURL": workbench.lastOpenedHelpURL?.path ?? NSNull(),
             "checkedBOLD": workbench.isCommandChecked("BOLD"),
             "pasteboardText": simPasteboard?.storedString ?? pasteboardPlainText,
             "pasteboardHTML": simPasteboard?.storedHTML ?? NSNull(),

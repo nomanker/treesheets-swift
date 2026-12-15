@@ -888,9 +888,12 @@ public enum TreeSheetsGrids {
                             owner.grid!.cells[idx].text = text
                             owner.grid!.cells[idx].runs = []
                             owner.grid!.cells[idx].links = []
-                            let t = owner.grid!.cells[idx].type
-                            if t == 0 || t == 6 {
-                                owner.grid!.cells[idx].type = (text.utf16.count > 1 && text.hasPrefix("=")) ? 6 : 0
+                            // Match `EndFormulaEdit(c, false)` in `upstream/src/document.h:4170-4174, 4226`:
+                            // any cell receiving `"=..."` becomes `CT_FORMULA` (6); non-formula text reverts `CT_FORMULA` to `CT_DATA` (0).
+                            if text.utf16.count > 1 && text.hasPrefix("=") {
+                                owner.grid!.cells[idx].type = 6
+                            } else if owner.grid!.cells[idx].type == 6 {
+                                owner.grid!.cells[idx].type = 0
                             }
                             owner.grid!.cells[idx].edited = nowMillis()
                         }

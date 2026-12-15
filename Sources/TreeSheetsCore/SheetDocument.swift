@@ -469,6 +469,7 @@ public final class SheetDocument {
                     }
                 }
             }
+            zoomOutIfNoGrid()
             if extendUndo && canUndo {
                 future = []
                 markChanged()
@@ -747,6 +748,7 @@ public final class SheetDocument {
         doc.root.modifyCell(at: path) { $0 = cell }
         let nextUTF16 = TreeSheetsTextNavigation.utf16Offset(in: charsBefore, fromScalar: range.start)
         editing?.caret = Caret(start: nextUTF16, end: nextUTF16, backward: false)
+        zoomOutIfNoGrid()
     }
 
     /// Commits or cancels inline cell editing (`R001`: Escape without changes preserves previous accepted text).
@@ -1085,28 +1087,33 @@ public final class SheetDocument {
 
     // MARK: - View Zoom & Grid Traversal
 
-    public func maintainView() {
-        guard !doc.view.isEmpty else { return }
-        var c = doc.root
-        var n = 0
+    /// Mirrors `Document::ZoomOutIfNoGrid()` (`upstream/src/document.h:4183-4185`):
+    /// whenever `doc.view` is non-empty and its path is invalid or its target cell no longer owns a grid,
+    /// zooms out to the deepest valid ancestor that still owns a grid so the zoomed canvas is never broken.
+    @discardableResult
+    public func zoomOutIfNoGrid() -> Bool {
+        guard !doc.view.isEmpty else { return false }
+        let previous = doc.view
+        var cur = doc.root
+        var validDepth = 0
         for index in doc.view {
-            guard let g = c.grid, index >= 0, index < g.cells.count else { break }
+            guard let g = cur.grid, index >= 0, index < g.cells.count else { break }
             let next = g.cells[index]
             guard next.grid != nil else { break }
-            c = next
-            n += 1
+            cur = next
+            validDepth += 1
         }
-        if n != doc.view.count {
-            doc.view = Array(doc.view.prefix(n))
+        guard validDepth < doc.view.count else { return false }
+        let stepsOut = validDepth - doc.view.count
+        _ = zoom(stepsOut)
+        if doc.view.count > validDepth {
+            doc.view = Array(doc.view.prefix(validDepth))
         }
-        if let s = doc.selection,
-           !doc.view.isEmpty,
-           c.grid == nil,
-           !(one != nil && doc.view == (try? doc.selectedPath())) {
-            while !doc.view.isEmpty && !doc.within(s.grid, ancestor: doc.view) {
-                doc.view.removeLast()
-            }
-        }
+        return doc.view != previous
+    }
+
+    public func maintainView() {
+        _ = zoomOutIfNoGrid()
     }
 
     public func reveal(_ path: CellPath) {
@@ -1198,6 +1205,7 @@ public final class SheetDocument {
             return false
         }
         var target = previous
+        var foldedExitPath: CellPath? = nil
         if dir > 0 {
             guard let s = doc.selection else { return false }
             if one?.grid != nil, let selPath = try? doc.selectedPath() {
@@ -1205,13 +1213,25 @@ public final class SheetDocument {
             } else {
                 target = s.grid
             }
-        } else if depth < previous.count && !previous.isEmpty && doc.cell(at: previous)?.grid?.folded == true {
-            choose(doc.selectionFor(path: previous))
+        } else if depth < previous.count && !previous.isEmpty {
+            // `upstream/src/document.h:1235-1238`: when zooming out past a folded view root,
+            // move selection onto that folded cell so selection is never stranded inside a hidden subgrid.
+            for level in stride(from: previous.count, through: depth + 1, by: -1) {
+                let candidate = Array(previous.prefix(level))
+                if doc.cell(at: candidate)?.grid?.folded == true {
+                    foldedExitPath = candidate
+                }
+            }
         }
-        doc.view = Array(target.prefix(depth))
-        if doc.view.count == previous.count {
+        let nextView = Array(target.prefix(depth))
+        if nextView.count == previous.count {
             return false
         }
+        if let foldedExitPath {
+            choose(doc.selectionFor(path: foldedExitPath))
+        }
+        doc.view = nextView
+        anchor = nil
         if let currentOne = one,
            let g = currentOne.grid,
            let selPath = try? doc.selectedPath(),
@@ -1479,6 +1499,13 @@ public final class SheetDocument {
         }
         change {
             var tracker = makeFilterPathTracker()
+            if var s = doc.selection, !s.isThin, (s.w > 1 || s.h > 1) {
+                // `upstream/src/document.h:3347`: when pasting an image onto a multi-cell selection,
+                // collapse selection to the top-left cell.
+                s.w = 1
+                s.h = 1
+                doc.selection = s
+            }
             _ = try? TreeSheetsGrids.expand(in: &doc, tracker: &tracker)
             applyFilterPathTracker(tracker)
             guard let path = onePath ?? (try? doc.selectedPath()) else { return }
@@ -1486,6 +1513,41 @@ public final class SheetDocument {
             lastInsertedPicture = doc.images[idx]
             doc.root.modifyCell(at: path) { $0.image = idx }
         }
+    }
+
+    /// Atomically expands any thin selection (or collapses a multi-cell selection to top-left) and
+    /// writes a single file path string into the target cell in one undoable transaction, matching
+    /// `PasteOrDrop(wxFileDataObject)` fallback (`upstream/src/document.h:4247, 4267-4271`).
+    @discardableResult
+    public func pasteSingleFilePath(_ filePath: String) -> Bool {
+        guard doc.selection != nil else { return false }
+        let cleaned = cleanTreeSheetsText(filePath)
+        var applied = false
+        change {
+            var tracker = makeFilterPathTracker()
+            if var s = doc.selection, !s.isThin, (s.w > 1 || s.h > 1) {
+                s.w = 1
+                s.h = 1
+                doc.selection = s
+            }
+            _ = try? TreeSheetsGrids.expand(in: &doc, tracker: &tracker)
+            applyFilterPathTracker(tracker)
+            guard let path = onePath ?? (try? doc.selectedPath()) else { return }
+            let now = Self.nowMillis()
+            doc.root.modifyCell(at: path) { cell in
+                cell.text = cleaned
+                cell.runs = []
+                cell.links = []
+                if cleaned.utf16.count > 1 && cleaned.hasPrefix("=") {
+                    cell.type = 6
+                } else if cell.type == 6 {
+                    cell.type = 0
+                }
+                cell.edited = now
+            }
+            applied = true
+        }
+        return applied
     }
 
     public func recordLastPicture(_ picture: Picture) {

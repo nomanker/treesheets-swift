@@ -11,6 +11,9 @@ import UniformTypeIdentifiers
 
 struct LaunchConfiguration: Sendable {
     var userDataDirectory: URL
+    var portable: Bool = false
+    var dumpBuiltins: Bool = false
+    var dumpBuiltinsOutputPath: URL? = nil
     var isolated: Bool = false
     /// `-m` / `--minimized` applies ONLY to the current launch without overwriting `settings.startMinimized` (`desktop/main.ts` line 250).
     var minimized: Bool = false
@@ -19,7 +22,32 @@ struct LaunchConfiguration: Sendable {
     var agentEndpointFile: URL? = nil
     var initialFiles: [URL] = []
 
-    static func parse(arguments: [String] = Array(CommandLine.arguments.dropFirst())) -> LaunchConfiguration {
+    /// Computes the portable data directory relative to the executable or `.app` bundle (`upstream/src/tsapp.h:52, 99, 108`, `system.h:116-118`).
+    static func defaultPortableDirectory(executableURL: URL?) -> URL {
+        let fm = FileManager.default
+        let resolvedExec = (executableURL ?? Bundle.main.executableURL ?? CommandLine.arguments.first.map { URL(fileURLWithPath: $0) })?
+            .standardizedFileURL
+        guard let execURL = resolvedExec else {
+            return URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
+                .appendingPathComponent("TreeSheetsPortable", isDirectory: true)
+        }
+        let execDir = execURL.deletingLastPathComponent()
+        let contentsDir = execDir.deletingLastPathComponent()
+        let bundleDir = contentsDir.deletingLastPathComponent()
+        if execDir.lastPathComponent == "MacOS",
+           contentsDir.lastPathComponent == "Contents",
+           bundleDir.pathExtension.lowercased() == "app" {
+            // Keep portable data alongside the signed `.app` bundle rather than inside it.
+            return bundleDir.deletingLastPathComponent()
+                .appendingPathComponent("TreeSheetsPortable", isDirectory: true)
+        }
+        return execDir.appendingPathComponent("TreeSheetsPortable", isDirectory: true)
+    }
+
+    static func parse(
+        arguments: [String] = Array(CommandLine.arguments.dropFirst()),
+        executableURL: URL? = Bundle.main.executableURL ?? CommandLine.arguments.first.map { URL(fileURLWithPath: $0) }
+    ) -> LaunchConfiguration {
         let defaultAppSupport = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?
@@ -27,10 +55,23 @@ struct LaunchConfiguration: Sendable {
             ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("TreeSheetsSwift", isDirectory: true)
 
         var config = LaunchConfiguration(userDataDirectory: defaultAppSupport)
+        var explicitUserDataDir = false
         var i = 0
         while i < arguments.count {
             let arg = arguments[i]
-            if arg == "-i" || arg == "--isolated" {
+            if arg == "-p" || arg == "--portable" {
+                config.portable = true
+            } else if arg == "-d" || arg == "--dump-builtins" {
+                config.dumpBuiltins = true
+                config.isolated = true
+            } else if arg.hasPrefix("--dump-builtins=") {
+                config.dumpBuiltins = true
+                config.isolated = true
+                let raw = String(arg.dropFirst("--dump-builtins=".count))
+                if !raw.isEmpty {
+                    config.dumpBuiltinsOutputPath = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL
+                }
+            } else if arg == "-i" || arg == "--isolated" {
                 config.isolated = true
             } else if arg == "-m" || arg == "--minimized" {
                 config.minimized = true
@@ -42,12 +83,14 @@ struct LaunchConfiguration: Sendable {
                 let raw = String(arg.dropFirst("--user-data-dir=".count))
                 if !raw.isEmpty {
                     config.userDataDirectory = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+                    explicitUserDataDir = true
                 }
             } else if arg == "--user-data-dir", i + 1 < arguments.count {
                 i += 1
                 let raw = arguments[i]
                 if !raw.isEmpty {
                     config.userDataDirectory = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+                    explicitUserDataDir = true
                 }
             } else if arg.hasPrefix("--agent-endpoint=") {
                 let raw = String(arg.dropFirst("--agent-endpoint=".count))
@@ -73,6 +116,9 @@ struct LaunchConfiguration: Sendable {
                 }
             }
             i += 1
+        }
+        if config.portable && !explicitUserDataDir {
+            config.userDataDirectory = defaultPortableDirectory(executableURL: executableURL)
         }
         return config
     }
@@ -481,12 +527,15 @@ protocol SystemPasteboardControlling: AnyObject {
     func readImageData() -> Data?
     func readImageWithScale() -> (data: Data, scale: Double)?
     func readSVGData() -> Data?
+    func readFileURLs() -> [URL]
 }
 
 extension SystemPasteboardControlling {
     func readImageWithScale() -> (data: Data, scale: Double)? {
         readImageData().map { ($0, 1.0) }
     }
+
+    func readFileURLs() -> [URL] { [] }
 }
 
 @MainActor
@@ -562,6 +611,13 @@ final class LiveNSPasteboardAdapter: SystemPasteboardControlling {
     func readSVGData() -> Data? {
         pasteboard.data(forType: WorkbenchState.svgPasteboardType)
     }
+
+    func readFileURLs() -> [URL] {
+        (pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL]) ?? []
+    }
 }
 
 /// Isolated in-process pasteboard supporting rich, plain-text-only (`R027`), rejected-write (`R028`), PNG (`R068`), and SVG (`COPYSVG`) simulation.
@@ -581,6 +637,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
     private(set) var storedImageData: Data? = nil
     private(set) var storedImageScale: Double = 1.0
     private(set) var storedSVGData: Data? = nil
+    private(set) var storedFileURLs: [URL] = []
 
     func writeRich(text: String, html: String?, ctsData: Data?) throws {
         switch behavior {
@@ -595,6 +652,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
             storedCTSData = ctsData
             storedImageData = nil
             storedSVGData = nil
+            storedFileURLs = []
         }
     }
 
@@ -608,6 +666,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
         storedCTSData = nil
         storedImageData = nil
         storedSVGData = nil
+        storedFileURLs = []
     }
 
     func writePNG(_ pngData: Data) throws {
@@ -620,6 +679,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
         storedCTSData = nil
         storedImageData = pngData
         storedSVGData = nil
+        storedFileURLs = []
     }
 
     func writeSVG(_ svgString: String) throws {
@@ -632,9 +692,18 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
         storedCTSData = nil
         storedImageData = nil
         storedSVGData = (behavior == .plainTextOnly) ? nil : Data(svgString.utf8)
+        storedFileURLs = []
     }
 
-    func setExternalContent(string: String? = nil, html: String? = nil, ctsData: Data? = nil, imageData: Data? = nil, imageScale: Double = 1.0, svgData: Data? = nil) {
+    func setExternalContent(
+        string: String? = nil,
+        html: String? = nil,
+        ctsData: Data? = nil,
+        imageData: Data? = nil,
+        imageScale: Double = 1.0,
+        svgData: Data? = nil,
+        fileURLs: [URL] = []
+    ) {
         changeCount += 1
         storedString = string
         storedHTML = html
@@ -642,6 +711,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
         storedImageData = imageData
         storedImageScale = imageScale
         storedSVGData = svgData
+        storedFileURLs = fileURLs
     }
 
     func readString() -> String? { storedString }
@@ -651,6 +721,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
         storedImageData.map { ($0, storedImageScale) }
     }
     func readSVGData() -> Data? { storedSVGData }
+    func readFileURLs() -> [URL] { storedFileURLs }
 }
 
 /// Isolated hover-status observable so live pointer hover updates (`upstream/src/tscanvas.h:102-104`,
@@ -732,8 +803,25 @@ final class WorkbenchState: ObservableObject {
     @Published var encryptedDialogErrorMessage: String = ""
     @Published var gridSizePromptDraft: GridSizePromptState = GridSizePromptState()
     @Published var agentServerRunning: Bool = false
+    /// 3-choice prompt action for single-file `"TSFF"` paste/drop (`upstream/src/document.h:4253-4265`).
+    enum FileDropCTSChoice: String, Sendable {
+        case openFile
+        case pastePath
+        case cancel
+    }
+
     /// Scripted `Autosave load` dialog choices (`"yes"`, `"no"`, `"cancel"`) dequeued in `openDocument` for deterministic E2E testing.
     var queuedRecoveryChoices: [String] = []
+    /// Scripted 3-choice `"TSFF"` file paste/drop choices dequeued in `handleDroppedFiles` for deterministic headless testing.
+    var queuedFileDropCTSChoices: [FileDropCTSChoice] = []
+    /// Optional docs directory override for deterministic `TUTORIALWEBPAGE` / `SCRIPTREFERENCE` testing.
+    var docsDirectoryOverride: URL? = nil
+    /// Last help document URL resolved by `TUTORIALWEBPAGE` or `SCRIPTREFERENCE`.
+    private(set) var lastOpenedHelpURL: URL? = nil
+
+    var isPortableMode: Bool {
+        launchConfig.portable
+    }
 
     // Tab drag-and-drop & window lifecycle state
     @Published var draggingTabID: String? = nil
@@ -797,6 +885,22 @@ final class WorkbenchState: ObservableObject {
 
     func clearQueuedRecoveryChoices() {
         queuedRecoveryChoices.removeAll()
+    }
+
+    func queueFileDropCTSChoice(_ choice: FileDropCTSChoice) {
+        queuedFileDropCTSChoices.append(choice)
+    }
+
+    func clearQueuedFileDropCTSChoices() {
+        queuedFileDropCTSChoices.removeAll()
+    }
+
+    /// Returns `true` if the file at `url` begins with the 4-byte TreeSheets binary magic `"TSFF"` (`upstream/src/document.h:4251-4253`).
+    nonisolated static func hasTSFFMagic(at url: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        guard let head = try? fh.read(upToCount: 4), head.count == 4 else { return false }
+        return head.elementsEqual([0x54, 0x53, 0x46, 0x46])
     }
 
     init(
@@ -2051,7 +2155,8 @@ final class WorkbenchState: ObservableObject {
         let ext = fileURL.pathExtension.lowercased()
         let rawData = try Data(contentsOf: fileURL)
 
-        if ["xml", "opml", "csv", "tsv", "txt"].contains(ext) {
+        let isTSFFMagic = rawData.count >= 4 && rawData.prefix(4).elementsEqual([0x54, 0x53, 0x46, 0x46])
+        if !isTSFFMagic && ["xml", "opml", "csv", "tsv", "txt"].contains(ext) {
             return try importExchangeData(rawData, fileExtension: ext, sourceName: fileURL.lastPathComponent)
         }
 
@@ -3150,6 +3255,15 @@ final class WorkbenchState: ObservableObject {
                 try doc.pasteSheet(internalClip.payload.sheet)
                 return
             }
+            // `upstream/src/document.h:3358-3360`: File URLs on clipboard route through single-file `PasteOrDrop`
+            // (including Finder file copy which also places the bare filename in `.string`).
+            let fileURLs = pasteboard.readFileURLs()
+            let plainIsEmptyOrBareFileName = (plainStr ?? "").isEmpty
+                || (fileURLs.count == 1 && plainStr == fileURLs[0].lastPathComponent)
+            if !fileURLs.isEmpty && plainIsEmptyOrBareFileName {
+                handleDroppedFiles(fileURLs, on: doc)
+                return
+            }
             // R068 & `upstream/src/macos.mm:4-41`: Import PNG/JPEG/TIFF bitmap with Retina scaleFactor when no plain text accompanies it.
             if (plainStr ?? "").isEmpty, let clipboardImage = pasteboard.readImageWithScale() {
                 let pic = try makePicture(fromImageData: clipboardImage.data, scale: clipboardImage.scale)
@@ -3269,23 +3383,76 @@ final class WorkbenchState: ObservableObject {
         return (shownW, shownH, pxW, pxH, scale)
     }
 
+    private func resolveFileDropCTSChoice(for url: URL) -> FileDropCTSChoice {
+        if !queuedFileDropCTSChoices.isEmpty {
+            return queuedFileDropCTSChoices.removeFirst()
+        }
+        if launchConfig.headless {
+            return .openFile
+        }
+        let alert = NSAlert()
+        alert.messageText = url.path
+        alert.informativeText = localization.tr(
+            "It seems that you are about to paste or drop a TreeSheets file. What would you like to do?"
+        )
+        alert.addButton(withTitle: localization.tr("Open TreeSheets file"))
+        alert.addButton(withTitle: localization.tr("Paste file path"))
+        alert.addButton(withTitle: localization.tr("Cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .openFile
+        case .alertSecondButtonReturn:
+            return .pastePath
+        default:
+            return .cancel
+        }
+    }
+
+    /// Mirrors `Document::PasteOrDrop(const wxFileDataObject &)` (`upstream/src/document.h:4241-4272`):
+    /// - Rejects multi-file paste/drop with `"Can paste or drop only exactly one file."`
+    /// - Detects `"TSFF"` binary magic regardless of extension and runs the 3-choice prompt
+    ///   (Open TreeSheets file / Paste file path / Cancel).
+    /// - For non-TSFF single files, attempts image decode into the target cell (`ThinExpand`),
+    ///   falling back to pasting the file path string in one atomic undo step.
     func handleDroppedFiles(_ urls: [URL], on doc: SheetDocument) {
         activateDocument(doc)
-        let originatingPath = doc.onePath
-        for url in urls {
-            let ext = url.pathExtension.lowercased()
-            if ext == "cts" {
-                _ = try? openDocument(at: url)
-            } else if ["xml", "opml", "csv", "tsv", "txt"].contains(ext) {
-                _ = try? importExchangeFile(at: url)
-            } else if ["png", "jpg", "jpeg", "tiff", "tif", "gif", "bmp", "heic", "webp"].contains(ext),
-                      let bytes = try? Data(contentsOf: url),
-                      let pic = try? makePicture(fromImageData: bytes) {
-                doc.putPicture(pic, targetPath: originatingPath)
-                lastPicture = doc.lastInsertedPicture ?? pic
-                syncLinkedViews(from: doc)
-                bumpRevision()
+        guard urls.count == 1 else {
+            statusMessage = localization.tr("Can paste or drop only exactly one file.")
+            return
+        }
+        let url = urls[0]
+        if Self.hasTSFFMagic(at: url) {
+            switch resolveFileDropCTSChoice(for: url) {
+            case .openFile:
+                do {
+                    _ = try openDocument(at: url)
+                } catch {
+                    statusMessage = error.localizedDescription
+                }
+                return
+            case .cancel:
+                return
+            case .pastePath:
+                if doc.pasteSingleFilePath(url.path) {
+                    syncLinkedViews(from: doc)
+                    bumpRevision()
+                }
+                return
             }
+        }
+
+        if let bytes = try? Data(contentsOf: url),
+           let pic = try? makePicture(fromImageData: bytes) {
+            doc.putPicture(pic)
+            lastPicture = doc.lastInsertedPicture ?? pic
+            syncLinkedViews(from: doc)
+            bumpRevision()
+            return
+        }
+
+        if doc.pasteSingleFilePath(url.path) {
+            syncLinkedViews(from: doc)
+            bumpRevision()
         }
     }
 
@@ -3932,10 +4099,33 @@ final class WorkbenchState: ObservableObject {
         case "HELP_EXAMPLES":
             activeDialog = .openExamplePicker
             return
-        case "TUTORIALWEBPAGE", "SCRIPTREFERENCE":
-            let docName = (id == "SCRIPTREFERENCE") ? "script_reference.html" : "tutorial.html"
-            if let url = AppResources.docFileURL(named: docName) {
-                NSWorkspace.shared.open(url)
+        case "TUTORIALWEBPAGE":
+            if let url = AppResources.tutorialWebpageURL(
+                languagePreference: settings.languagePreference,
+                resolvedCatalog: localization.resolvedCatalog,
+                docsDirectoryOverride: docsDirectoryOverride
+            ) {
+                lastOpenedHelpURL = url
+                if !launchConfig.headless {
+                    NSWorkspace.shared.open(url)
+                }
+            } else {
+                lastOpenedHelpURL = nil
+                statusMessage = localization.tr("Tutorial web page could not be found.")
+            }
+            return
+        case "SCRIPTREFERENCE":
+            if let url = AppResources.docFileURL(
+                named: "script_reference.html",
+                docsDirectoryOverride: docsDirectoryOverride
+            ) {
+                lastOpenedHelpURL = url
+                if !launchConfig.headless {
+                    NSWorkspace.shared.open(url)
+                }
+            } else {
+                lastOpenedHelpURL = nil
+                statusMessage = localization.tr("Script reference could not be found.")
             }
             return
         case "CHECKUPDATES":

@@ -32,6 +32,20 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         }
 
         let config = LaunchConfiguration.parse()
+        if config.dumpBuiltins {
+            // `upstream/src/tsapp.h:56-59, 116-118`: dump Lobster builtin reference HTML and exit 0 cleanly without launching GUI.
+            NSApp.setActivationPolicy(.accessory)
+            do {
+                let dumped = try LobsterScriptEngine.dumpBuiltinDoc(to: config.dumpBuiltinsOutputPath)
+                let notice = "Wrote Lobster builtin reference (\(LobsterScriptEngine.treesheetsBuiltinDocs.count) ts.* builtins) to \(dumped.url.path)\n"
+                FileHandle.standardOutput.write(Data(notice.utf8))
+                Darwin.exit(0)
+            } catch {
+                let msg = "error: -d/--dump-builtins failed: \(error.localizedDescription)\n"
+                FileHandle.standardError.write(Data(msg.utf8))
+                Darwin.exit(1)
+            }
+        }
         let hadSavedPreferences = FileManager.default.isReadableFile(
             atPath: config.userDataDirectory.appendingPathComponent("preferences.json").path
         )
