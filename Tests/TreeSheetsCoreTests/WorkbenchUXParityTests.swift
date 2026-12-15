@@ -1270,4 +1270,90 @@ final class WorkbenchUXParityTests: XCTestCase {
         XCTAssertEqual(optLeftEdit["start"] as? Int, 6, "⌥+← during inline edit must jump caret to start of 'World' (offset 6) instead of being hijacked to ALEFT scroll")
         XCTAssertEqual(optLeftEdit["end"] as? Int, 6)
     }
+
+    // MARK: - 6. Wave 13: Print Preview Escape Isolation, Dialog Focus Restore, `NEW` Rows/Cols Auto-Sync, Inspector Image/Swatches/Formula Parity
+
+    func testWave13PrintPreviewEscapeDialogFocusRestoreAndFormatInspectorMicroUXParity() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("treesheets-wave13-ux-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let profileDir = tempDir.appendingPathComponent("profile", isDirectory: true)
+        let docURL = tempDir.appendingPathComponent("wave13-ux.cts").standardizedFileURL
+
+        // Create a sheet with a 120x80 embedded PNG in cell [0] + a child cell [0, 0] to test recursive formatting & live image metrics!
+        var rgba = [UInt8](repeating: 255, count: 120 * 80 * 4)
+        for p in 0..<(120 * 80) {
+            rgba[p * 4] = 48
+            rgba[p * 4 + 1] = 128
+            rgba[p * 4 + 2] = 212
+            rgba[p * 4 + 3] = 255
+        }
+        let pngData = try TreeSheetsImageResampler.encode(
+            try RGBAPixelBuffer(width: 120, height: 80, data: rgba),
+            format: .png
+        )
+        var sheet = Sheet.makeEmpty(cols: 2, rows: 2, defaultWidth: 80)
+        let imgIdx = TreeSheetsPictures.pictureIndex(in: &sheet, picture: Picture(format: .png, scale: 1.0, bytes: pngData))
+        var childGrid = try Grid(cols: 1, rows: 1, defaultWidth: 80)
+        childGrid.cells[0].text = "ChildCell"
+        sheet.root.modifyCell(at: [0]) {
+            $0.text = "PhotoParent"
+            $0.image = imgIdx
+            $0.grid = childGrid
+        }
+        sheet.root.modifyCell(at: [1]) { $0.text = "Sibling" }
+        try TreeSheetsCTS.writeCTS(sheet).write(to: docURL)
+
+        let session = try launchSession(userDataDir: profileDir, isolated: true, files: [docURL])
+        defer { session.terminateAndWait() }
+
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        let auditReply = try session.command("testMicroUXAudit")
+        let report = try XCTUnwrap(auditReply["microUXReport"] as? [String: Any])
+
+        // 1. Print Preview modal: Escape closes Print Preview, restores MetalCanvasView focus, and stray typing behind Print Preview is blocked!
+        XCTAssertEqual(report["printPreviewOpened"] as? Bool, true)
+        XCTAssertEqual(report["strayKeyBlockedDuringPrintPreview"] as? Bool, true, "Keystrokes must not reach underlying MetalCanvasView while Print Preview is open")
+        XCTAssertEqual(report["textUnchangedDuringPrintPreview"] as? Bool, true)
+        XCTAssertEqual(report["printPreviewEscapeConsumed"] as? Bool, true)
+        XCTAssertEqual(report["printPreviewClosedOnEscape"] as? Bool, true)
+        XCTAssertEqual(report["canvasFocusedAfterPrintPreviewEscape"] as? Bool, true, "Escape on Print Preview must restore firstResponder to MetalCanvasView")
+
+        // 2. Dialogs (`NEW` rows/cols auto-sync, `RESIZEVIEW`, `IMGDIM`, `HYPERLINK`, `EDITNOTE`) open & restore canvas focus
+        XCTAssertEqual(report["newDialogAutoSyncedCols"] as? String, "15", "Editing rows in NEW dialog must auto-sync columns")
+        XCTAssertEqual(report["newDialogIndependentColsKept"] as? String, "7", "Editing columns independently must break row->col auto-sync")
+        XCTAssertEqual(report["newDialogIndependentRows"] as? String, "12")
+        XCTAssertEqual(report["canvasFocusedAfterNewCancel"] as? Bool, true)
+
+        XCTAssertEqual(report["dialogOpened_RESIZEVIEW"] as? String, "resizeImageInView")
+        XCTAssertEqual(report["canvasFocusedAfter_RESIZEVIEW"] as? Bool, true)
+        XCTAssertEqual(report["dialogOpened_IMGDIM"] as? String, "scaleOrResampleImage:resampleWidth")
+        XCTAssertEqual(report["canvasFocusedAfter_IMGDIM"] as? Bool, true)
+        XCTAssertEqual(report["dialogOpened_HYPERLINK"] as? String, "editHyperlink")
+        XCTAssertEqual(report["canvasFocusedAfter_HYPERLINK"] as? Bool, true)
+        XCTAssertEqual(report["dialogOpened_EDITNOTE"] as? String, "editNote")
+        XCTAssertEqual(report["canvasFocusedAfter_EDITNOTE"] as? Bool, true)
+
+        // 3. Format Inspector Image live metrics (`Resize in this view…` -> `Reset` -> `Remove`)
+        XCTAssertEqual(report["photoShownBefore"] as? Int, 120)
+        XCTAssertEqual(report["photoOriginalWidth"] as? Int, 120)
+        XCTAssertEqual(report["photoShownAfterResize"] as? Int, 80)
+        XCTAssertEqual(report["photoShownAfterReset"] as? Int, 120)
+        XCTAssertEqual(report["photoRemovedMetricsNil"] as? Bool, true)
+
+        // 4. Formula bar Escape reverts even with picker open; custom color & symbol icon recursive apply + outside click dismisses picker
+        XCTAssertEqual(report["formulaRevertedEvenWithPickerOpen"] as? Bool, true)
+        XCTAssertEqual(report["pickerClosedWhenFormulaFocused"] as? Bool, true)
+        XCTAssertEqual(report["canvasFocusedAfterFormulaEscapeWithPicker"] as? Bool, true)
+        XCTAssertEqual(report["customColorAppliedToCell"] as? Bool, true)
+        XCTAssertEqual(report["lastIconUpdated"] as? Bool, true)
+        XCTAssertEqual(report["lastPicturePopulated"] as? Bool, true)
+        XCTAssertEqual(report["pickerClosedOnCanvasActivate"] as? Bool, true)
+
+        // Verify recursive custom color & symbol icon actually reached child cell `[0, 0]`!
+        let childState = try session.command("getState", args: ["path": "0.0"])
+        XCTAssertEqual(childState["cellBackground"] as? Int, 0x2233cc, "Recursive custom color must apply to child subgrid cells")
+        XCTAssertNotNil(childState["cellImageName"] as? String, "Recursive symbol icon must apply to child subgrid cells")
+    }
 }

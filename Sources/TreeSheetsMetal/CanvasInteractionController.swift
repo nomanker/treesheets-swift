@@ -2176,35 +2176,9 @@ public final class CanvasInteractionController {
             picturePreview = nil
             guard session.moved,
                   session.currentNextScale != session.displayScale,
-                  let cell = document.doc.cell(at: session.cellPath),
-                  cell.image >= 0, cell.image < document.doc.images.count else {
+                  commitPhotoResizeInView(at: session.cellPath, nextScale: session.currentNextScale) else {
                 return .none
             }
-            // Preserve leading sheet camera position across layout reflow (`Canvas.tsx` `setSheetPosition` parity)
-            let savedCamera = presentedCamera
-            let pathDepth = session.cellPath.count
-            let viewDepth = document.doc.view.count
-            let targetScale = session.currentNextScale
-            document.change {
-                let currentPic = document.doc.images[cell.image]
-                let resized = TreeSheetsPictures.resizePictureInView(
-                    currentPic,
-                    pathDepth: pathDepth,
-                    viewDepth: viewDepth,
-                    next: targetScale
-                )
-                let newIdx = TreeSheetsPictures.pictureIndex(in: &document.doc, picture: resized)
-                document.doc.root.modifyCell(at: session.cellPath) { $0.image = newIdx }
-            }
-            let newLayout = currentLayout()
-            let metrics = cameraMetrics(for: newLayout)
-            let desiredScrollX = metrics.baseOriginX - savedCamera.panX
-            let desiredScrollY = metrics.baseOriginY - savedCamera.panY
-            scrollX = min(metrics.maxScrollX, max(0.0, desiredScrollX))
-            scrollY = min(metrics.maxScrollY, max(0.0, desiredScrollY))
-            overscrollX = scrollX - desiredScrollX
-            overscrollY = scrollY - desiredScrollY
-            recomputeTargetCamera(clampScroll: true)
             return .committedPhotoResize
 
         case .columnDivider(let session):
@@ -2493,6 +2467,75 @@ public final class CanvasInteractionController {
             return .openedInternalLink
         }
         return .openedExternalLink(link.target)
+    }
+
+    // MARK: - Picture Resize Commit & Keyboard Nudge (`PictureResizer.tsx:46-47, 131-139` parity)
+
+    @discardableResult
+    private func commitPhotoResizeInView(at cellPath: CellPath, nextScale: Double) -> Bool {
+        guard let cell = document.doc.cell(at: cellPath),
+              cell.image >= 0, cell.image < document.doc.images.count else {
+            return false
+        }
+        // Preserve leading sheet camera position across layout reflow (`Canvas.tsx` `setSheetPosition` parity)
+        let savedCamera = presentedCamera
+        let pathDepth = cellPath.count
+        let viewDepth = document.doc.view.count
+        document.change {
+            let currentPic = document.doc.images[cell.image]
+            let resized = TreeSheetsPictures.resizePictureInView(
+                currentPic,
+                pathDepth: pathDepth,
+                viewDepth: viewDepth,
+                next: nextScale
+            )
+            let newIdx = TreeSheetsPictures.pictureIndex(in: &document.doc, picture: resized)
+            document.doc.root.modifyCell(at: cellPath) { $0.image = newIdx }
+        }
+        let newLayout = currentLayout()
+        let metrics = cameraMetrics(for: newLayout)
+        let desiredScrollX = metrics.baseOriginX - savedCamera.panX
+        let desiredScrollY = metrics.baseOriginY - savedCamera.panY
+        scrollX = min(metrics.maxScrollX, max(0.0, desiredScrollX))
+        scrollY = min(metrics.maxScrollY, max(0.0, desiredScrollY))
+        overscrollX = scrollX - desiredScrollX
+        overscrollY = scrollY - desiredScrollY
+        recomputeTargetCamera(clampScroll: true)
+        return true
+    }
+
+    /// Keyboard / assistive picture resize step matching `PictureResizer.tsx` lines 131–139:
+    /// `sign = -1` shrinks and `sign = +1` grows by 1px (or 10px when `largeStep == true`) in the current view.
+    @discardableResult
+    public func nudgeSelectedPicture(sign: Int, largeStep: Bool = false) -> Bool {
+        guard sign != 0,
+              !isDraggingSelectionOrPhoto,
+              document.editing == nil,
+              document.extraSelections.isEmpty,
+              let sel = document.doc.selection,
+              sel.w == 1 && sel.h == 1,
+              let cellPath = document.onePath,
+              let cell = document.one,
+              cell.image >= 0,
+              cell.image < document.doc.images.count,
+              cell.grid?.folded != true else {
+            return false
+        }
+        let pic = document.doc.images[cell.image]
+        let (sourceWidth, sourceHeight) = TreeSheetsPictures.pixels(pic)
+        guard sourceWidth > 0 && sourceHeight > 0 else { return false }
+
+        let pathDepth = cellPath.count
+        let viewDepth = document.doc.view.count
+        let displayScale = TreeSheetsPictures.pictureViewScale(pic, pathDepth: pathDepth, viewDepth: viewDepth)
+        let maxScale = TreeSheetsPictures.maximumPictureScale(pic, pathDepth: pathDepth, viewDepth: viewDepth)
+        let stepPixels = largeStep ? 10.0 : 1.0
+        let factor = 1.0 + Double(sign > 0 ? 1 : -1) * stepPixels * displayScale / Double(sourceWidth)
+        let nextScale: Double = (factor <= 0.0)
+            ? maxScale
+            : min(maxScale, max(1.0 / 16.0, displayScale / factor))
+        guard nextScale != displayScale else { return false }
+        return commitPhotoResizeInView(at: cellPath, nextScale: nextScale)
     }
 
     // MARK: - EditCommandOptions Helper (with Soft-Wrapped Visual Lines R032/R033)

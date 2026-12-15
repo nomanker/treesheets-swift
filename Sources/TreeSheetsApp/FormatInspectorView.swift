@@ -91,9 +91,27 @@ struct FormatInspectorView: View {
 
                                 WorkbenchPanelButton(
                                     title: localization.tr("Resize in this view…"),
-                                    disabled: metrics.pixelWidth <= 0 || metrics.pixelHeight <= 0
+                                    disabled: metrics.pixelWidth <= 0 || metrics.pixelHeight <= 0,
+                                    fullWidth: true
                                 ) {
                                     workbench.runCommand("IMGRESIZE")
+                                }
+
+                                HStack(spacing: 6) {
+                                    WorkbenchPanelButton(
+                                        title: localization.tr("Reset"),
+                                        disabled: abs(metrics.viewScale - 1.0) < 0.001,
+                                        fullWidth: true
+                                    ) {
+                                        workbench.runCommand("IMAGESCN")
+                                    }
+
+                                    WorkbenchPanelButton(
+                                        title: localization.tr("Remove"),
+                                        fullWidth: true
+                                    ) {
+                                        workbench.runCommand("IMAGER")
+                                    }
                                 }
                             }
                         }
@@ -179,7 +197,11 @@ struct FormatInspectorView: View {
                                 shouldRequestFocus: shouldFocusFormula,
                                 onFocusChange: { isFocused in
                                     formulaFocused = isFocused
-                                    if !isFocused {
+                                    if isFocused {
+                                        if workbench.activeInspectorPicker != nil {
+                                            workbench.activeInspectorPicker = nil
+                                        }
+                                    } else {
                                         shouldFocusFormula = false
                                         syncDrafts()
                                     }
@@ -188,7 +210,10 @@ struct FormatInspectorView: View {
                                     commitFormulaBar()
                                 },
                                 onEscape: {
-                                    handleEscapeKey()
+                                    formulaDraft = workbench.activeDocument?.one?.text ?? ""
+                                    formulaFocused = false
+                                    shouldFocusFormula = false
+                                    workbench.focusActiveCanvas()
                                 },
                                 onTab: { _ in
                                     formulaDraft = workbench.activeDocument?.one?.text ?? ""
@@ -423,8 +448,9 @@ struct FormatInspectorView: View {
                         LazyVGrid(columns: cols, spacing: 3) {
                             ForEach(icons, id: \.self) { iconName in
                                 Button {
+                                    let recursive = NSEvent.modifierFlags.contains(.shift)
                                     workbench.activeInspectorPicker = nil
-                                    workbench.insertSymbolIcon(named: iconName)
+                                    workbench.insertSymbolIcon(named: iconName, recursive: recursive)
                                     workbench.focusActiveCanvas()
                                 } label: {
                                     ZStack {
@@ -463,8 +489,13 @@ struct FormatInspectorView: View {
                     LazyVGrid(columns: cols, spacing: 3) {
                         // Cell #0: `.custom-color` inline custom color cell (`FormatInspector.tsx` lines 69–77 & `style.css` lines 139–143)
                         Button {
+                            let recursive = NSEvent.modifierFlags.contains(.shift)
                             workbench.activeInspectorPicker = nil
-                            workbench.activeDialog = .customColorPrompt(currentColor: workbench.settings.customColor)
+                            workbench.activeDialog = .customColorPrompt(
+                                currentColor: workbench.settings.customColor,
+                                applyTarget: colorTarget,
+                                recursive: recursive
+                            )
                         } label: {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 3)
@@ -564,8 +595,23 @@ struct FormatInspectorView: View {
                 focusedSwatch = .symbol
             }
         } content: {
-            if let iconImg = AppResources.nuvolaNSImage(named: iconName) {
+            if workbench.settings.lastIconName.isEmpty,
+               let lastPic = workbench.lastPicture,
+               let picImg = NSImage(data: lastPic.bytes) {
+                Image(nsImage: picImg)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 15, height: 15)
+            } else if let iconImg = AppResources.nuvolaNSImage(named: iconName) {
                 Image(nsImage: iconImg)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 15, height: 15)
+            } else if let lastPic = workbench.lastPicture,
+                      let picImg = NSImage(data: lastPic.bytes) {
+                Image(nsImage: picImg)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()

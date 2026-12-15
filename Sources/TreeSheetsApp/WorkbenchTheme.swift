@@ -762,6 +762,14 @@ enum WorkbenchFocusHelper {
         DispatchQueue.main.async {
             _ = focusCanvasSynchronously(in: explicitWindow, activeDocumentID: activeDocumentID)
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            guard let window = explicitWindow ?? NSApp.keyWindow ?? NSApp.mainWindow,
+                  window.attachedSheet == nil,
+                  !(window.firstResponder is NSTextView) else {
+                return
+            }
+            _ = focusCanvasSynchronously(in: window, activeDocumentID: activeDocumentID)
+        }
     }
 
     static func findTextField(withIdentifier identifier: String, in explicitWindow: NSWindow? = nil) -> PlainWorkbenchNSTextField? {

@@ -340,7 +340,7 @@ enum WorkbenchDialog: Identifiable {
     case pageSetup(settings: PrintSettings)
     case numberPrompt(kind: NumberPromptKind, currentValue: Int)
     case backgroundColorPrompt(currentColor: UInt32)
-    case customColorPrompt(currentColor: UInt32)
+    case customColorPrompt(currentColor: UInt32, applyTarget: ColorTarget? = nil, recursive: Bool = false)
     case fontPrompt(isFixedFont: Bool)
     case languagePrompt(currentPreference: String)
     case customizeShortcuts
@@ -3014,13 +3014,13 @@ final class WorkbenchState: ObservableObject {
 
     // MARK: - Picture, Symbol Icon, Color & Layout Queries
 
-    func insertSymbolIcon(named iconName: String) {
+    func insertSymbolIcon(named iconName: String, recursive: Bool = false) {
         guard let doc = activeDocument,
               let iconData = AppResources.nuvolaIconData(named: iconName),
               let pic = try? makePicture(fromImageData: iconData) else {
             return
         }
-        let targets = doc.multiSelectedCellPaths(recursive: false)
+        let targets = doc.multiSelectedCellPaths(recursive: recursive)
         guard !targets.isEmpty else { return }
         var storedPic: TreeSheetsCore.Picture? = nil
         doc.change {
@@ -3247,6 +3247,8 @@ final class WorkbenchState: ObservableObject {
         case "SORTASC": return "SORT"
         case "SORTDESC": return "SORTD"
         case "IMGRESET": return "IMAGESCN"
+        case "RESIZEVIEW": return "IMGRESIZE"
+        case "IMGDIM": return "IMAGESCW"
         case "FILTERSEARCH": return "FILTERS"
         case "FILTERTAG": return "FILTERBYTAGS"
         case "FILTERDATE": return "FILTERRANGE"
@@ -4050,7 +4052,9 @@ final class WorkbenchState: ObservableObject {
                     filter: doc.filtered,
                     formulaResults: evaluated
                 )
-                guard let box = TreeSheetsLayout.box(for: path, in: rootBox), box.textWidth != nil else {
+                guard let box = TreeSheetsLayout.box(for: path, in: rootBox),
+                      box.textWidth != nil,
+                      !box.lines.isEmpty else {
                     return nil
                 }
                 return box.lines.map { WrappedLine(text: $0.text, start: $0.start) }

@@ -314,4 +314,197 @@ extension MainWindowView {
 
         return report
     }
+
+    @MainActor
+    static func exerciseMicroUXAudit(
+        for workbench: WorkbenchState,
+        args: [String: Any]
+    ) async -> [String: Any] {
+        let offWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        offWindow.isReleasedWhenClosed = false
+        let previousMainWindow = workbench.mainWindow
+        workbench.mainWindow = offWindow
+        defer {
+            workbench.activeDialog = nil
+            workbench.showPrintPreview = false
+            workbench.mainWindow = previousMainWindow
+            offWindow.close()
+        }
+
+        let hosting = NSHostingView(rootView: MainWindowView(workbench: workbench))
+        hosting.frame = NSRect(x: 0, y: 0, width: 1120, height: 740)
+        offWindow.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        try? await Task.sleep(nanoseconds: 35_000_000)
+        hosting.layoutSubtreeIfNeeded()
+
+        func pumpUI() async {
+            hosting.layoutSubtreeIfNeeded()
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            hosting.layoutSubtreeIfNeeded()
+        }
+
+        var report: [String: Any] = [:]
+
+        // 1. Print Preview modal: Escape closes Print Preview & restores MetalCanvasView focus;
+        //    stray typing behind Print Preview is blocked by `handleMonitoredKeyDown`!
+        workbench.focusActiveCanvas()
+        await pumpUI()
+        let textBeforePreview = workbench.activeDocument?.one?.text ?? ""
+        workbench.runCommand("PRINTPREVIEW")
+        await pumpUI()
+        report["printPreviewOpened"] = workbench.showPrintPreview
+        // Simulate stray letter 'x' while canvas still/might be responder: monitor must swallow if canvas is responder
+        if let canvas = WorkbenchFocusHelper.activeMetalCanvas(in: offWindow, activeDocumentID: workbench.activeDocument?.id) {
+            _ = offWindow.makeFirstResponder(canvas)
+        }
+        if let strayEv = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: offWindow.windowNumber,
+            context: nil,
+            characters: "x",
+            charactersIgnoringModifiers: "x",
+            isARepeat: false,
+            keyCode: 7
+        ) {
+            let passedThrough = TreeSheetsApplicationDelegate.handleMonitoredKeyDown(
+                strayEv,
+                workbench: workbench,
+                mainWindow: offWindow
+            )
+            report["strayKeyBlockedDuringPrintPreview"] = (passedThrough == nil)
+        }
+        report["textUnchangedDuringPrintPreview"] = ((workbench.activeDocument?.one?.text ?? "") == textBeforePreview)
+
+        if let escEv = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: offWindow.windowNumber,
+            context: nil,
+            characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false,
+            keyCode: 53
+        ) {
+            let consumed = TreeSheetsApplicationDelegate.handleMonitoredKeyDown(
+                escEv,
+                workbench: workbench,
+                mainWindow: offWindow
+            )
+            report["printPreviewEscapeConsumed"] = (consumed == nil)
+        }
+        await pumpUI()
+        report["printPreviewClosedOnEscape"] = !workbench.showPrintPreview
+        report["canvasFocusedAfterPrintPreviewEscape"] = (offWindow.firstResponder is MetalCanvasView)
+
+        // 2. Dialogs (`NEW` rows/cols auto-sync, `RESIZEVIEW`, `IMGDIM`, `HYPERLINK`, `EDITNOTE`) open & restore canvas focus
+        workbench.openGridSizePrompt(isSubgrid: false, initialRows: 10, initialColumns: 10)
+        workbench.gridSizePromptDraft.updateRows("15")
+        report["newDialogAutoSyncedCols"] = workbench.gridSizePromptDraft.columnsText
+        workbench.gridSizePromptDraft.updateColumns("7")
+        workbench.gridSizePromptDraft.updateRows("12")
+        report["newDialogIndependentColsKept"] = workbench.gridSizePromptDraft.columnsText
+        report["newDialogIndependentRows"] = workbench.gridSizePromptDraft.rowsText
+        workbench.activeDialog = nil
+        workbench.focusActiveCanvas()
+        await pumpUI()
+        report["canvasFocusedAfterNewCancel"] = (offWindow.firstResponder is MetalCanvasView)
+
+        for cmd in ["RESIZEVIEW", "IMGDIM", "HYPERLINK", "EDITNOTE"] {
+            workbench.runCommand(cmd)
+            await pumpUI()
+            report["dialogOpened_\(cmd)"] = workbench.activeDialog?.kindName ?? ""
+            workbench.activeDialog = nil
+            workbench.focusActiveCanvas()
+            await pumpUI()
+            report["canvasFocusedAfter_\(cmd)"] = (offWindow.firstResponder is MetalCanvasView)
+        }
+
+        // 3. Format Inspector: Image live metrics (`RESIZEVIEW` -> `Reset` -> `Remove`), custom color recursive apply,
+        //    Symbol icon recursive insert (`lastIconName` + `lastPicture`), outside-click closes picker,
+        //    and Formula Bar Escape reverts even if picker was open!
+        workbench.inspectorOpen = true
+        await pumpUI()
+
+        if let doc = workbench.activeDocument, let path = doc.onePath {
+            let beforeMetrics = workbench.photoMetrics(in: doc, at: path)
+            report["photoShownBefore"] = beforeMetrics?.shownWidth ?? -1
+            report["photoOriginalWidth"] = beforeMetrics?.pixelWidth ?? -1
+
+            doc.resizePictureInView(toPixelWidth: 80)
+            workbench.bumpRevision()
+            await pumpUI()
+            let afterResizeMetrics = workbench.photoMetrics(in: doc, at: path)
+            report["photoShownAfterResize"] = afterResizeMetrics?.shownWidth ?? -1
+
+            workbench.runCommand("IMAGESCN")
+            await pumpUI()
+            let afterResetMetrics = workbench.photoMetrics(in: doc, at: path)
+            report["photoShownAfterReset"] = afterResetMetrics?.shownWidth ?? -1
+        }
+
+        // Formula bar Escape reverts even if an appearance picker was open
+        workbench.activeInspectorPicker = .cell
+        await pumpUI()
+        if let formulaTF = WorkbenchFocusHelper.findTextField(withIdentifier: "formula", in: offWindow) {
+            let orig = workbench.activeDocument?.one?.text ?? ""
+            _ = offWindow.makeFirstResponder(formulaTF)
+            formulaTF.stringValue = "unsaved-formula-draft"
+            if let ed = formulaTF.currentEditor() as? NSTextView {
+                ed.string = "unsaved-formula-draft"
+                NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: formulaTF)
+                await pumpUI()
+                _ = formulaTF.delegate?.control?(formulaTF, textView: ed, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+                await pumpUI()
+            }
+            report["formulaRevertedEvenWithPickerOpen"] = ((workbench.activeDocument?.one?.text ?? "") == orig)
+            report["pickerClosedWhenFormulaFocused"] = (workbench.activeInspectorPicker == nil)
+            report["canvasFocusedAfterFormulaEscapeWithPicker"] = (offWindow.firstResponder is MetalCanvasView)
+        }
+
+        // Custom color prompt with `applyTarget` + `recursive: true` applies to cell + children!
+        let customRed: UInt32 = 0x2233cc
+        workbench.settings.customColor = customRed
+        workbench.applyColor(customRed, target: .cell, recursive: true)
+        await pumpUI()
+        report["customColorAppliedToCell"] = (workbench.activeDocument?.one?.background == customRed)
+
+        // Symbol icon recursive insert updates `lastIconName` and `lastPicture`
+        let allIcons = AppResources.allNuvolaIconNames()
+        if let firstIcon = allIcons.first {
+            workbench.insertSymbolIcon(named: firstIcon, recursive: true)
+            await pumpUI()
+            report["lastIconUpdated"] = (workbench.settings.lastIconName == firstIcon)
+            report["lastPicturePopulated"] = (workbench.lastPicture != nil)
+        }
+
+        // Canvas click closes open `activeInspectorPicker` (`FormatInspector.tsx:28-31`)
+        workbench.activeInspectorPicker = .border
+        await pumpUI()
+        if let canvas = WorkbenchFocusHelper.activeMetalCanvas(in: offWindow, activeDocumentID: workbench.activeDocument?.id) {
+            canvas.delegate?.canvasDidActivate(canvas.document)
+        }
+        await pumpUI()
+        report["pickerClosedOnCanvasActivate"] = (workbench.activeInspectorPicker == nil)
+
+        // Remove image (`IMAGER`) clears photo metrics
+        workbench.runCommand("IMAGER")
+        await pumpUI()
+        if let doc = workbench.activeDocument, let path = doc.onePath {
+            report["photoRemovedMetricsNil"] = (workbench.photoMetrics(in: doc, at: path) == nil)
+        }
+
+        _ = args
+        return report
+    }
 }

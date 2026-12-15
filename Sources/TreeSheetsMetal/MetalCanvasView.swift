@@ -657,7 +657,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
              .openedInternalLink,
              .finishedSelection:
             delegate?.canvasDidMutateDocument(document)
-        case .finishedFoldPeek(let mutated), .committedCellDrag(let mutated):
+        case .finishedFoldPeek:
+            delegate?.canvasDidMutateDocument(document)
+        case .committedCellDrag(let mutated):
             if mutated {
                 delegate?.canvasDidMutateDocument(document)
             }
@@ -1019,11 +1021,19 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         //    - Inline edit mode: `MLEFT`/`MRIGHT` (word jump), `SCLEFT`/`SCRIGHT` (word select), `MUP`/`MDOWN`/`SCUP`/`SCDOWN` (visual line).
         if hasPrimaryMod {
             switch event.keyCode {
-            case 123: // Cmd/Ctrl + Left
-                executeEditCommand(hasShift ? "SCLEFT" : "MLEFT")
+            case 123: // Cmd/Ctrl + Left (or Cmd/Ctrl + Option [+ Shift] + Left to nudge selected picture width)
+                if hasOpt && !isEditing && controller.nudgeSelectedPicture(sign: -1, largeStep: hasShift) {
+                    notifyDocumentMutatedAndRender()
+                } else {
+                    executeEditCommand(hasShift ? "SCLEFT" : "MLEFT")
+                }
                 return true
-            case 124: // Cmd/Ctrl + Right
-                executeEditCommand(hasShift ? "SCRIGHT" : "MRIGHT")
+            case 124: // Cmd/Ctrl + Right (or Cmd/Ctrl + Option [+ Shift] + Right to nudge selected picture width)
+                if hasOpt && !isEditing && controller.nudgeSelectedPicture(sign: 1, largeStep: hasShift) {
+                    notifyDocumentMutatedAndRender()
+                } else {
+                    executeEditCommand(hasShift ? "SCRIGHT" : "MRIGHT")
+                }
                 return true
             case 126: // Cmd/Ctrl + Up
                 if hasOpt && !isEditing {
@@ -2839,6 +2849,22 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         document.choose(GridSelection(grid: parentGridPath, x: col, y: row, w: 1, h: 1))
         controller.revealSelection(animated: false)
         notifyDocumentMutatedAndRender()
+    }
+
+    override public func accessibilityPerformIncrement() -> Bool {
+        guard controller.nudgeSelectedPicture(sign: 1, largeStep: false) else {
+            return false
+        }
+        notifyDocumentMutatedAndRender()
+        return true
+    }
+
+    override public func accessibilityPerformDecrement() -> Bool {
+        guard controller.nudgeSelectedPicture(sign: -1, largeStep: false) else {
+            return false
+        }
+        notifyDocumentMutatedAndRender()
+        return true
     }
 }
 

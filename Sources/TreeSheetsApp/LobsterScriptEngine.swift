@@ -2005,6 +2005,12 @@ final class AgentSocketServer {
             state["keyboardReport"] = report
             return state
 
+        case "testMicroUXAudit":
+            let report = await MainWindowView.exerciseMicroUXAudit(for: workbench, args: args)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["microUXReport"] = report
+            return state
+
         case "setPreference":
             guard let prefID = args["id"] as? String, !prefID.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing preference id.")

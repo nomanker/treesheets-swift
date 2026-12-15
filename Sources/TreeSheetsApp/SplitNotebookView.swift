@@ -269,6 +269,9 @@ private struct NotebookPaneView: View {
                             document: doc,
                             configuration: workbench.canvasConfiguration(for: doc),
                             onActivate: { activated in
+                                if workbench.activeInspectorPicker != nil {
+                                    workbench.activeInspectorPicker = nil
+                                }
                                 if workbench.activeDocument?.id != activated.id {
                                     workbench.activateDocument(activated, focusCanvas: false)
                                 }

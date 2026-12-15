@@ -280,8 +280,9 @@ public enum TreeSheetsTextNavigation {
             if next < chars.count {
                 let trimmed = trimTrailingWhitespace(chars[i..<stop])
                 if trimmed.isEmpty {
-                    // Preserve at least the leading grapheme/scalar slice if trimming stripped everything
-                    content = string(from: chars[i..<stop])
+                    // Match `text-navigation.ts:44` (`content = content.trimEnd() || chars[i]`):
+                    // preserve the leading scalar if trimming stripped everything.
+                    content = String(chars[i])
                 } else {
                     content = trimmed
                 }
@@ -375,7 +376,9 @@ public enum TreeSheetsTextNavigation {
             }
             place(extend ? anchor : next, next)
         } else {
-            let lines = visualLines?() ?? wrapLines(text, limit: width)
+            let resolvedLines = visualLines?()
+            let lines = (resolvedLines?.isEmpty == false) ? resolvedLines! : wrapLines(text, limit: width)
+            guard !lines.isEmpty else { return false }
             if command == "HOME" || command == "END" {
                 let pos = command == "HOME" ? start : end
                 if let index = lines.lastIndex(where: { $0.start <= pos }) {
