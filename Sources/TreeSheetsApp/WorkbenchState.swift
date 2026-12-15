@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 struct LaunchConfiguration: Sendable {
     var userDataDirectory: URL
     var isolated: Bool = false
+    /// `-m` / `--minimized` applies ONLY to the current launch without overwriting `settings.startMinimized` (`desktop/main.ts` line 250).
     var minimized: Bool = false
     var headless: Bool = false
     var startAgentServer: Bool = false
@@ -34,7 +35,6 @@ struct LaunchConfiguration: Sendable {
                 config.minimized = true
             } else if arg == "--headless" {
                 config.headless = true
-                config.minimized = true
             } else if arg == "-a" || arg == "--agent" {
                 config.startAgentServer = true
             } else if arg.hasPrefix("--user-data-dir=") {
@@ -60,7 +60,6 @@ struct LaunchConfiguration: Sendable {
                     config.agentEndpointFile = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
                 }
             } else if arg.hasPrefix("-NSDocumentRevisionsDebugMode") || arg == "-ApplePersistenceIgnoreState" {
-                // Skip macOS system flag and its value
                 i += 1
             } else if arg.hasPrefix("-psn_") || arg.hasPrefix("-") {
                 // Ignore other system flags
@@ -78,7 +77,7 @@ struct LaunchConfiguration: Sendable {
     }
 }
 
-// MARK: - Persisted Settings & Session Models
+// MARK: - Persisted Settings & Resilient Loader (`R059`)
 
 struct WorkbenchSettings: Codable, Equatable, Sendable {
     var viewOptions: ViewOptions = ViewOptions()
@@ -91,8 +90,14 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var backupOnSave: Bool = true
     var autoSaveRecovery: Bool = true
     var autoReloadFiles: Bool = true
+    /// `SAVEDISMISS`: Save changed named `.cts` documents on minimize and exit.
     var saveOnDeactivate: Bool = false
+    /// `MINCLOSE`: Minimize window instead of closing when clicking the window close button.
     var minimizeOnClose: Bool = false
+    /// `STARTMINIMIZED`: Start the application minimized on launch.
+    var startMinimized: Bool = false
+    /// `GLOBALKEY`: Register system-wide `Ctrl+Alt+Shift+Space` show/minimize shortcut.
+    var globalHotKey: Bool = false
     var zoomWheel: Bool = false
     var hoverZoom: Bool = false
     var inverted: Bool = false
@@ -110,6 +115,133 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var userScripts: [String] = []
     var templates: [String] = []
     var recentFiles: [String] = []
+    /// Custom user keybindings (`commandID -> normalizedCombo`, `R058`, `R100`).
+    var shortcuts: [String: String] = [:]
+
+    /// Field-by-field resilient JSON loader (`R059` parity with `workbench.ts` lines 165–179):
+    /// Partially incompatible or corrupted fields (e.g. `shortcuts: null`, `scripts: "obsolete"`) fall back cleanly
+    /// to their individual defaults while preserving every valid sibling setting!
+    static func loadResilient(from data: Data) -> WorkbenchSettings {
+        var result = WorkbenchSettings()
+        guard let rawObj = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = rawObj as? [String: Any] else {
+            return result
+        }
+
+        func boolVal(_ keys: String...) -> Bool? {
+            for k in keys {
+                if let b = dict[k] as? Bool {
+                    return b
+                }
+            }
+            return nil
+        }
+
+        func intVal(_ keys: String...) -> Int? {
+            for k in keys {
+                if let n = dict[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
+                    return n.intValue
+                }
+            }
+            return nil
+        }
+
+        func uint32Val(_ keys: String...) -> UInt32? {
+            for k in keys {
+                if let n = dict[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
+                    return n.uint32Value & 0xffffff
+                }
+            }
+            return nil
+        }
+
+        func strVal(_ keys: String...) -> String? {
+            for k in keys {
+                if let s = dict[k] as? String {
+                    return s
+                }
+            }
+            return nil
+        }
+
+        func strArrayVal(_ keys: String...) -> [String]? {
+            for k in keys {
+                if let arr = dict[k] as? [Any] {
+                    return arr.compactMap { $0 as? String }
+                }
+            }
+            return nil
+        }
+
+        if let v = boolVal("showToolbar", "toolbar") { result.showToolbar = v }
+        if let v = boolVal("showStatusBar", "statusbar") { result.showStatusBar = v }
+        if let v = boolVal("bottomTabs") { result.bottomTabs = v }
+        if let v = strVal("languagePreference", "lang") { result.languagePreference = v }
+        if let v = intVal("defaultColumnWidth", "defaultWidth") { result.defaultColumnWidth = max(5, min(1000, v)) }
+        if let v = boolVal("restrictSearchToView", "restrict") { result.restrictSearchToView = v }
+        if let v = boolVal("backupOnSave", "backup") { result.backupOnSave = v }
+        if let v = boolVal("autoSaveRecovery", "autosave") { result.autoSaveRecovery = v }
+        if let v = boolVal("autoReloadFiles", "autoreload") { result.autoReloadFiles = v }
+        if let v = boolVal("saveOnDeactivate", "saveDismiss", "SAVEDISMISS") { result.saveOnDeactivate = v }
+        if let v = boolVal("minimizeOnClose", "MINCLOSE") { result.minimizeOnClose = v }
+        if let v = boolVal("startMinimized", "STARTMINIMIZED") { result.startMinimized = v }
+        if let v = boolVal("globalHotKey", "GLOBALKEY") { result.globalHotKey = v }
+        if let v = boolVal("zoomWheel") { result.zoomWheel = v }
+        if let v = boolVal("hoverZoom") { result.hoverZoom = v }
+        if let v = boolVal("inverted") { result.inverted = v }
+        if let v = boolVal("filterShowRows", "showRows") { result.filterShowRows = v }
+        if let v = boolVal("filterShowSubgrids", "showSubgrids") { result.filterShowSubgrids = v }
+        if let v = boolVal("filterUnion", "union") { result.filterUnion = v }
+        if let v = boolVal("defaultJPEG") { result.defaultJPEG = v }
+        if let v = boolVal("flatCopy") { result.flatCopy = v }
+        if let v = uint32Val("cellColor") { result.cellColor = v }
+        if let v = uint32Val("textColor") { result.textColor = v }
+        if let v = uint32Val("borderColor") { result.borderColor = v }
+        if let v = uint32Val("customColor") { result.customColor = v }
+        if let v = strVal("lastIconName", "lastImage") { result.lastIconName = v }
+        if let v = strVal("lastLobsterScript", "lastScript") { result.lastLobsterScript = v }
+        if let v = strArrayVal("userScripts", "scripts") { result.userScripts = v }
+        if let v = strArrayVal("templates") { result.templates = v }
+        if let v = strArrayVal("recentFiles") { result.recentFiles = v }
+
+        if let rawShortcuts = dict["shortcuts"] as? [String: Any] {
+            var cleanShortcuts: [String: String] = [:]
+            for (cmd, val) in rawShortcuts {
+                if let str = val as? String {
+                    cleanShortcuts[cmd] = str.isEmpty ? "" : ShortcutManager.combo(str)
+                }
+            }
+            result.shortcuts = cleanShortcuts
+        }
+
+        if let voDict = dict["viewOptions"] as? [String: Any] {
+            if let s = voDict["font"] as? String, !s.isEmpty { result.viewOptions.font = s }
+            if let s = voDict["fixedFont"] as? String, !s.isEmpty { result.viewOptions.fixedFont = s }
+            if let n = voDict["baseSize"] as? NSNumber, n.doubleValue.isFinite {
+                result.viewOptions.baseSize = max(10.0, min(20.0, n.doubleValue))
+            }
+            if let b = voDict["shrink"] as? Bool { result.viewOptions.shrink = b }
+            if let n = voDict["roundness"] as? NSNumber, n.doubleValue.isFinite {
+                result.viewOptions.roundness = max(0.0, min(6.0, n.doubleValue))
+            }
+            if let b = voDict["centered"] as? Bool { result.viewOptions.centered = b }
+            if let b = voDict["thin"] as? Bool { result.viewOptions.thin = b }
+            if let b = voDict["fast"] as? Bool { result.viewOptions.fast = b }
+            if let b = voDict["innerBorder"] as? Bool { result.viewOptions.innerBorder = b }
+            if let b = voDict["scaled"] as? Bool { result.viewOptions.scaled = b }
+            if let b = voDict["hoverShadow"] as? Bool { result.viewOptions.hoverShadow = b }
+            if let b = voDict["caseSensitive"] as? Bool { result.viewOptions.caseSensitive = b }
+        } else {
+            // Also accept flat `treesheet` view keys if present
+            if let s = strVal("font"), !s.isEmpty { result.viewOptions.font = s }
+            if let s = strVal("fixedFont"), !s.isEmpty { result.viewOptions.fixedFont = s }
+            if let n = dict["baseSize"] as? NSNumber, n.doubleValue.isFinite {
+                result.viewOptions.baseSize = max(10.0, min(20.0, n.doubleValue))
+            }
+        }
+        result.viewOptions.search = ""
+        return result
+    }
 }
 
 struct PersistedWindowFrame: Codable, Equatable, Sendable {
@@ -125,12 +257,18 @@ struct PersistedSession: Codable, Sendable {
     var layout: TabLayout? = nil
     var perFileViews: [String: CellPath] = [:]
     var windowFrame: PersistedWindowFrame? = nil
+    var windowZoomed: Bool = false
     var inspectorOpen: Bool = false
 }
 
 enum FindPanelMode: String, Equatable, Sendable {
     case find
     case replace
+}
+
+enum RemoveListItemKind: String, Sendable {
+    case template
+    case userScript
 }
 
 // MARK: - Modal Sheet Requests
@@ -148,6 +286,12 @@ enum WorkbenchDialog: Identifiable {
     case pageSetup(settings: PrintSettings)
     case numberPrompt(kind: NumberPromptKind, currentValue: Int)
     case backgroundColorPrompt(currentColor: UInt32)
+    case customColorPrompt(currentColor: UInt32)
+    case fontPrompt(isFixedFont: Bool)
+    case customizeShortcuts
+    case removeFromList(kind: RemoveListItemKind, items: [String])
+    case saveTemplateNamePrompt(suggestedName: String)
+    case openExamplePicker
     case lobsterScriptRunner(initialCode: String)
     case dirtyReloadConflict(documentID: String, fileURL: URL)
 
@@ -165,6 +309,12 @@ enum WorkbenchDialog: Identifiable {
         case .pageSetup: return "pageSetup"
         case .numberPrompt(let kind, _): return "numberPrompt:\(kind.rawValue)"
         case .backgroundColorPrompt: return "backgroundColorPrompt"
+        case .customColorPrompt: return "customColorPrompt"
+        case .fontPrompt(let fixed): return "fontPrompt:\(fixed)"
+        case .customizeShortcuts: return "customizeShortcuts"
+        case .removeFromList(let kind, _): return "removeFromList:\(kind.rawValue)"
+        case .saveTemplateNamePrompt: return "saveTemplateNamePrompt"
+        case .openExamplePicker: return "openExamplePicker"
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict(let docID, _): return "dirtyReload:\(docID)"
         }
@@ -208,20 +358,37 @@ final class WorkbenchState: ObservableObject {
     @Published var revisionToken: Int = 1
     @Published var settings: WorkbenchSettings = WorkbenchSettings()
     @Published var findMode: FindPanelMode? = nil
+    @Published var findFocusToken: Int = 0
+    @Published var formulaFocusToken: Int = 0
+    @Published var requestedInspectorPicker: InspectorAppearancePickerKind? = nil
     @Published var replaceText: String = ""
-    @Published var inspectorOpen: Bool = true
+    @Published var inspectorOpen: Bool = false
+    @Published var showPrintPreview: Bool = false
     @Published var statusMessage: String = ""
     @Published var activeDialog: WorkbenchDialog? = nil
     @Published var agentServerRunning: Bool = false
 
+    // Tab drag-and-drop & window lifecycle state
+    @Published var draggingTabID: String? = nil
+    @Published var activeTabDropPreview: TabDropPreview? = nil
+    @Published var isWindowMinimized: Bool = false
+
     lazy var lobsterEngine = LobsterScriptEngine(workbench: self)
     lazy var agentServer = AgentSocketServer(workbench: self)
+    let globalHotKeyController = GlobalHotKeyController()
 
+    /// Callback set by `AppMenuController` to rebuild native macOS `NSMenu`s when shortcuts, templates, or scripts change.
+    var rebuildMenus: (() -> Void)? = nil
+
+    /// Tracks companion split-pane views viewing the SAME underlying document (`doc.id -> clusterID`).
+    private var linkedDocumentClusters: [String: String] = [:]
     private var documentVariables: [String: [String: Cell]] = [:]
     private var internalClipboard: (changeCount: Int, payload: StructuredClipboard)? = nil
     private var periodicTimer: Timer? = nil
     private var pendingConflictPaths = Set<String>()
     private var sharedMetalRenderer: TreeSheetsMetalRenderer? = nil
+    private var lastNormalWindowFrame: PersistedWindowFrame? = nil
+    var restoreZoomedOnDeminiaturize: Bool = false
     private var isReady: Bool = false
     var isTerminating: Bool = false
     weak var mainWindow: NSWindow? = nil
@@ -236,9 +403,12 @@ final class WorkbenchState: ObservableObject {
         ensureDirectories()
         loadPreferences()
         resolvedLocalization.setLanguage(settings.languagePreference)
+        globalHotKeyController.onTrigger = { [weak self] in
+            self?.toggleWindowViaGlobalHotKey()
+        }
     }
 
-    // MARK: - Computed Document & Pane Accessors
+    // MARK: - Computed Document, Pane & Focus Accessors
 
     var activeDocument: SheetDocument? {
         if let match = documents.first(where: { $0.id == activeDocumentID }) {
@@ -259,6 +429,10 @@ final class WorkbenchState: ObservableObject {
         activeGroup?.tabs.first ?? activeDocumentID
     }
 
+    var effectiveStartMinimized: Bool {
+        launchConfig.minimized || settings.startMinimized
+    }
+
     var windowTitle: String {
         guard let doc = activeDocument else {
             return localization.windowTitle(documentName: "", modifiedMark: "")
@@ -267,12 +441,37 @@ final class WorkbenchState: ObservableObject {
         return localization.windowTitle(documentName: displayName, modifiedMark: doc.modifiedMark)
     }
 
+    func focusActiveCanvas() {
+        guard !launchConfig.headless else { return }
+        WorkbenchFocusHelper.restoreCanvasFocus(in: mainWindow, activeDocumentID: activeDocument?.id)
+    }
+
+    func closeFindBar() {
+        findMode = nil
+        bumpRevision()
+        focusActiveCanvas()
+    }
+
+    func closeInspector() {
+        inspectorOpen = false
+        bumpRevision(persistSession: true)
+        focusActiveCanvas()
+    }
+
+    func closePrintPreview() {
+        showPrintPreview = false
+        bumpRevision()
+        focusActiveCanvas()
+    }
+
     func variables(for doc: SheetDocument) -> [String: Cell] {
-        documentVariables[doc.id] ?? [:]
+        let key = linkedClusterID(for: doc.id)
+        return documentVariables[key] ?? [:]
     }
 
     func setVariables(_ vars: [String: Cell], for doc: SheetDocument) {
-        documentVariables[doc.id] = vars
+        let key = linkedClusterID(for: doc.id)
+        documentVariables[key] = vars
     }
 
     func canvasConfiguration(for doc: SheetDocument) -> CanvasHostConfiguration {
@@ -307,13 +506,189 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
+    // MARK: - Status Bar 5-Field Calculator (`main.tsx` lines 111–149)
+
+    /// Computes `[statusMessage, editedTimestamp, columnWidthRange, relativeSizeRange, charsOrCellsCount]`
+    /// matching `StatusBar()` in `treesheet/src/main.tsx` 1:1!
+    func statusBarFields(for doc: SheetDocument?) -> [String] {
+        guard let doc else {
+            return [statusMessage, "", "", "", ""]
+        }
+
+        let sel = doc.doc.selection
+        var selectedCells: [Cell] = []
+        if let sel, !sel.isThin {
+            for region in (doc.extraSelections + [sel]) where !region.isThin {
+                guard let regionGrid = doc.doc.cell(at: region.grid)?.grid else { continue }
+                let minY = max(0, region.y)
+                let maxY = min(regionGrid.rows, region.y + region.h)
+                let minX = max(0, region.x)
+                let maxX = min(regionGrid.cols, region.x + region.w)
+                guard minY < maxY, minX < maxX else { continue }
+                for r in minY..<maxY {
+                    for c in minX..<maxX {
+                        selectedCells.append(regionGrid.cells[r * regionGrid.cols + c])
+                    }
+                }
+            }
+        }
+
+        func formatRange(_ values: [Int]) -> String {
+            guard let lo = values.min(), let hi = values.max() else { return "" }
+            return (lo == hi) ? "\(lo)" : "\(lo)-\(hi)"
+        }
+
+        // Field 1: `Edited <LocaleDate> <LocaleTime>`
+        var editedField = ""
+        if !selectedCells.isEmpty {
+            let maxEdited = selectedCells.map(\.edited).max() ?? 0
+            if maxEdited > 0 {
+                let date = Date(timeIntervalSince1970: Double(maxEdited) / 1000.0)
+                let dateStr = DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .none)
+                let timeStr = DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .medium)
+                editedField = Self.replaceSequentialPercentS(
+                    in: localization.tr("Edited %s %s"),
+                    with: [dateStr, timeStr]
+                )
+            }
+        }
+
+        // Field 2: `Width <min>` or `Width <min>-<max>`
+        var widthField = ""
+        if !selectedCells.isEmpty, let sel, !sel.isThin, let g = doc.grid {
+            let loX = max(0, min(g.widths.count, sel.x))
+            let hiX = max(loX, min(g.widths.count, sel.x + sel.w))
+            if loX < hiX {
+                let rangeStr = formatRange(Array(g.widths[loX..<hiX]))
+                widthField = localization.tr("Width %s").replacingOccurrences(of: "%s", with: rangeStr)
+            }
+        }
+
+        // Field 3: `Size <min>` or `Size <min>-<max>` (`-cell.size`)
+        var sizeField = ""
+        if !selectedCells.isEmpty {
+            let rangeStr = formatRange(selectedCells.map { Int(-$0.size) })
+            sizeField = localization.tr("Size %s").replacingOccurrences(of: "%s", with: rangeStr)
+        }
+
+        // Field 4: `<N> characters` when inline-editing with non-empty text selection, else `<w * h> cells`
+        var countField = ""
+        var selectedChars = 0
+        if let editState = doc.editing, let one = doc.one {
+            let utf16 = one.text.utf16
+            let lo = max(0, min(utf16.count, min(editState.caret.start, editState.caret.end)))
+            let hi = max(lo, min(utf16.count, max(editState.caret.start, editState.caret.end)))
+            if hi > lo {
+                let startIdx = utf16.index(utf16.startIndex, offsetBy: lo)
+                let endIdx = utf16.index(utf16.startIndex, offsetBy: hi)
+                selectedChars = String(utf16[startIdx..<endIdx])?.unicodeScalars.count ?? (hi - lo)
+            }
+        }
+        if selectedChars > 0 {
+            countField = localization.tr("%d characters").replacingOccurrences(of: "%d", with: "\(selectedChars)")
+        } else if let sel {
+            countField = localization.tr("%d cells").replacingOccurrences(of: "%d", with: "\(sel.w * sel.h)")
+        }
+
+        return [statusMessage, editedField, widthField, sizeField, countField]
+    }
+
+    private static func replaceSequentialPercentS(in template: String, with values: [String]) -> String {
+        var result = template
+        for val in values {
+            if let range = result.range(of: "%s") {
+                result.replaceSubrange(range, with: val)
+            }
+        }
+        return result
+    }
+
+    // MARK: - Custom Shortcuts (`R057`, `R058`, `R100`)
+
+    /// Returns the active normalized shortcut combo for `commandID` (or `""` if unbound or reassigned to another command).
+    func effectiveShortcut(for commandID: String) -> String {
+        if let custom = settings.shortcuts[commandID] {
+            return custom.isEmpty ? "" : ShortcutManager.combo(custom)
+        }
+        guard let def = AppMenuController.defaultShortcuts[commandID] else {
+            return ""
+        }
+        let normDef = ShortcutManager.combo(def)
+        // R100: If another command explicitly claimed `normDef`, `commandID` loses its default binding!
+        let stolen = settings.shortcuts.contains { otherID, bound in
+            otherID != commandID && !bound.isEmpty && ShortcutManager.combo(bound) == normDef
+        }
+        return stolen ? "" : normDef
+    }
+
+    /// Assigns (or clears when `rawShortcut` is empty) a custom shortcut for `commandID`, removing any previous owner (`R100`).
+    func setCustomShortcut(commandID: String, shortcut rawShortcut: String) {
+        let trimmed = rawShortcut.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            if AppMenuController.defaultShortcuts[commandID] != nil {
+                settings.shortcuts[commandID] = ""
+            } else {
+                settings.shortcuts.removeValue(forKey: commandID)
+            }
+        } else {
+            let binding = ShortcutManager.combo(trimmed)
+            guard !binding.isEmpty else { return }
+            // R100: Ensure `commandID` becomes the SOLE owner of `binding`!
+            for (existingID, existingCombo) in Array(settings.shortcuts) {
+                if !existingCombo.isEmpty && ShortcutManager.combo(existingCombo) == binding {
+                    if AppMenuController.defaultShortcuts[existingID] != nil {
+                        settings.shortcuts[existingID] = ""
+                    } else {
+                        settings.shortcuts.removeValue(forKey: existingID)
+                    }
+                }
+            }
+            settings.shortcuts[commandID] = binding
+        }
+        savePreferences()
+        rebuildMenus?()
+        bumpRevision()
+    }
+
+    func resetAllCustomShortcuts() {
+        settings.shortcuts.removeAll()
+        savePreferences()
+        rebuildMenus?()
+        bumpRevision()
+    }
+
+    /// Resolves a normalized keystroke combo (`ShortcutManager.shortcut(from: event)`) to a workbench command ID (`main.tsx` lines 90–95).
+    func resolveCommand(forNormalizedShortcut keyCombo: String) -> String? {
+        guard !keyCombo.isEmpty else { return nil }
+        if let customHit = settings.shortcuts.first(where: { !$0.value.isEmpty && ShortcutManager.combo($0.value) == keyCombo })?.key {
+            return customHit
+        }
+        let extraDefaults: [String: String] = [
+            "INSERT": "ENTERGRID",
+            "CTRL+G": "ENTERGRID",
+            "CTRL+SHIFT+ENTER": "ENTERGRIDN",
+            "CTRL+SHIFT+Z": "REDO",
+            "F10": "FOLD",
+            "CTRL+F10": "FOLD"
+        ]
+        if let extraID = extraDefaults[keyCombo], settings.shortcuts[extraID] == nil {
+            return extraID
+        }
+        for (id, def) in AppMenuController.defaultShortcuts {
+            if settings.shortcuts[id] == nil && ShortcutManager.combo(def) == keyCombo {
+                return id
+            }
+        }
+        return nil
+    }
+
     // MARK: - Startup, Session & Directories
 
-    private var preferencesURL: URL {
+    var preferencesURL: URL {
         launchConfig.userDataDirectory.appendingPathComponent("preferences.json")
     }
 
-    private var sessionURL: URL {
+    var sessionURL: URL {
         launchConfig.userDataDirectory.appendingPathComponent("session.json")
     }
 
@@ -321,21 +696,23 @@ final class WorkbenchState: ObservableObject {
         launchConfig.userDataDirectory.appendingPathComponent("recovery", isDirectory: true)
     }
 
+    private var templatesDirectoryURL: URL {
+        launchConfig.userDataDirectory.appendingPathComponent("templates", isDirectory: true)
+    }
+
     private func ensureDirectories() {
         let fm = FileManager.default
         try? fm.createDirectory(at: launchConfig.userDataDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: recoveryDirectoryURL, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: templatesDirectoryURL, withIntermediateDirectories: true)
     }
 
-    private func loadPreferences() {
+    func loadPreferences() {
         guard FileManager.default.isReadableFile(atPath: preferencesURL.path),
-              let data = try? Data(contentsOf: preferencesURL),
-              let decoded = try? JSONDecoder().decode(WorkbenchSettings.self, from: data) else {
+              let data = try? Data(contentsOf: preferencesURL) else {
             return
         }
-        var sanitized = decoded
-        sanitized.viewOptions.search = ""
-        self.settings = sanitized
+        self.settings = WorkbenchSettings.loadResilient(from: data)
     }
 
     func savePreferences() {
@@ -355,6 +732,12 @@ final class WorkbenchState: ObservableObject {
            let decoded = try? JSONDecoder().decode(PersistedSession.self, from: data) {
             restoredSession = decoded
             self.inspectorOpen = decoded.inspectorOpen
+            self.lastNormalWindowFrame = decoded.windowFrame
+        }
+
+        if effectiveStartMinimized {
+            isWindowMinimized = true
+            restoreZoomedOnDeminiaturize = restoredSession?.windowZoomed ?? false
         }
 
         // 1. Restore previous session files (when not isolated)
@@ -385,7 +768,6 @@ final class WorkbenchState: ObservableObject {
             if var mapped = savedLayout.mapped({ filePath in
                 self.documents.first(where: { $0.fileURL?.standardizedFileURL.path == filePath })?.id
             }) {
-                // Ensure every open document is present in `mapped`
                 let finalIncluded = Set(mapped.groups.flatMap(\.tabs))
                 let missing = documents.map(\.id).filter { !finalIncluded.contains($0) }
                 if !missing.isEmpty, let anchorID = mapped.groups.first?.tabs.first {
@@ -402,12 +784,15 @@ final class WorkbenchState: ObservableObject {
         // 4. Determine active tab
         if let lastCLI = launchConfig.initialFiles.last?.standardizedFileURL.path,
            let cliDoc = documents.first(where: { $0.fileURL?.standardizedFileURL.path == lastCLI }) {
-            activateDocument(cliDoc)
+            activateDocument(cliDoc, focusCanvas: false)
         } else if let wantedActive = restoredSession?.activeFile,
                   let restoredDoc = documents.first(where: { $0.fileURL?.standardizedFileURL.path == wantedActive }) {
-            activateDocument(restoredDoc)
+            activateDocument(restoredDoc, focusCanvas: false)
+        } else if let firstSelected = tabLayout?.groups.first?.selected,
+                  let selDoc = documents.first(where: { $0.id == firstSelected }) {
+            activateDocument(selDoc, focusCanvas: false)
         } else if let firstDoc = documents.first {
-            activateDocument(firstDoc)
+            activateDocument(firstDoc, focusCanvas: false)
         }
 
         // 5. First launch fallback: open localized interactive tutorial (`tutorial-zh.cts` / `tutorial.cts`)
@@ -418,7 +803,12 @@ final class WorkbenchState: ObservableObject {
             }
         }
 
-        // 6. Start Agent Unix Domain Socket Server if `-a` / `--agent` was passed
+        // 6. Register system-wide `GLOBALKEY` (`Ctrl+Alt+Shift+Space`) if enabled in preferences
+        if settings.globalHotKey {
+            applyGlobalHotKeySetting(true)
+        }
+
+        // 7. Start Agent Unix Domain Socket Server if `-a` / `--agent` was passed
         if launchConfig.startAgentServer {
             do {
                 try agentServer.start()
@@ -442,6 +832,7 @@ final class WorkbenchState: ObservableObject {
         isTerminating = true
         periodicTimer?.invalidate()
         periodicTimer = nil
+        globalHotKeyController.unregister()
         savePreferences()
         saveSession()
         agentServer.stop()
@@ -451,43 +842,197 @@ final class WorkbenchState: ObservableObject {
     func saveSession() {
         guard isReady, !launchConfig.isolated else { return }
         var session = PersistedSession()
-        session.openFiles = documents.compactMap { $0.fileURL?.standardizedFileURL.path }
-        session.activeFile = activeDocument?.fileURL?.standardizedFileURL.path
-        session.inspectorOpen = inspectorOpen
+        var seenPaths = Set<String>()
         for doc in documents {
-            if let path = doc.fileURL?.standardizedFileURL.path {
+            if let path = doc.fileURL?.standardizedFileURL.path, seenPaths.insert(path).inserted {
+                session.openFiles.append(path)
                 session.perFileViews[path] = doc.doc.view
             }
         }
+        session.activeFile = activeDocument?.fileURL?.standardizedFileURL.path
+        session.inspectorOpen = inspectorOpen
         if let layout = tabLayout {
             session.layout = layout.mapped { docID in
                 self.documents.first(where: { $0.id == docID })?.fileURL?.standardizedFileURL.path
             }
         }
         if let win = mainWindow {
-            let f = win.frame
-            session.windowFrame = PersistedWindowFrame(
-                x: Double(f.origin.x),
-                y: Double(f.origin.y),
-                width: Double(f.size.width),
-                height: Double(f.size.height)
-            )
+            if !win.isMiniaturized && !win.styleMask.contains(.fullScreen) {
+                session.windowZoomed = win.isZoomed
+                if !win.isZoomed {
+                    let f = win.frame
+                    let captured = PersistedWindowFrame(
+                        x: Double(f.origin.x),
+                        y: Double(f.origin.y),
+                        width: Double(f.size.width),
+                        height: Double(f.size.height)
+                    )
+                    lastNormalWindowFrame = captured
+                    session.windowFrame = captured
+                } else {
+                    session.windowFrame = lastNormalWindowFrame
+                }
+            } else {
+                session.windowZoomed = restoreZoomedOnDeminiaturize
+                session.windowFrame = lastNormalWindowFrame
+            }
+        } else {
+            session.windowFrame = lastNormalWindowFrame
         }
         if let data = try? JSONEncoder().encode(session) {
             try? Self.writeDataAtomically(data, to: sessionURL)
         }
     }
 
-    func restoredWindowFrame() -> NSRect? {
+    func restoredWindowPlacement() -> (frame: NSRect?, zoomed: Bool) {
         guard !launchConfig.isolated,
               FileManager.default.isReadableFile(atPath: sessionURL.path),
               let data = try? Data(contentsOf: sessionURL),
-              let decoded = try? JSONDecoder().decode(PersistedSession.self, from: data),
-              let wf = decoded.windowFrame,
-              wf.width >= 480, wf.height >= 360 else {
-            return nil
+              let decoded = try? JSONDecoder().decode(PersistedSession.self, from: data) else {
+            return (nil, false)
         }
-        return NSRect(x: wf.x, y: wf.y, width: wf.width, height: wf.height)
+        if let wf = decoded.windowFrame, wf.width >= 380, wf.height >= 320 {
+            return (NSRect(x: wf.x, y: wf.y, width: wf.width, height: wf.height), decoded.windowZoomed)
+        }
+        return (nil, decoded.windowZoomed)
+    }
+
+    func restoredWindowFrame() -> NSRect? {
+        restoredWindowPlacement().frame
+    }
+
+    // MARK: - Window Lifecycle, `MINCLOSE`, `SAVEDISMISS` & `GLOBALKEY` (`desktop/window.ts`)
+
+    func applyGlobalHotKeySetting(_ enabled: Bool) {
+        let ok = globalHotKeyController.setEnabled(enabled)
+        if enabled && !ok {
+            statusMessage = localization
+                .tr("Could not register the shortcut %s.")
+                .replacingOccurrences(of: "%s", with: "Ctrl+Alt+Shift+Space")
+        }
+    }
+
+    /// Saves all named dirty `.cts` files (`fileURL != nil`) on minimize or exit when `SAVEDISMISS` is enabled,
+    /// using `doc.sheetForSave()` so in-progress inline formula edits (`=1+2` -> `type = 6`) are persisted to disk
+    /// while leaving active inline editors & carets untouched on screen and leaving untitled tabs unprompted!
+    func saveOnDismissIfEnabled() {
+        guard settings.saveOnDeactivate, !isTerminating else { return }
+        var savedClusters = Set<String>()
+        for doc in documents where doc.dirty && doc.fileURL != nil {
+            let cluster = linkedClusterID(for: doc.id)
+            guard savedClusters.insert(cluster).inserted else { continue }
+            _ = saveDocument(doc, saveAs: false, explicitURL: doc.fileURL, keepEditing: true)
+        }
+    }
+
+    func saveOnWindowDeactivateIfEnabled() {
+        saveOnDismissIfEnabled()
+    }
+
+    func minimizeWindow() {
+        saveOnDismissIfEnabled()
+        isWindowMinimized = true
+        if let win = mainWindow, !win.isMiniaturized {
+            restoreZoomedOnDeminiaturize = win.isZoomed
+            win.miniaturize(nil)
+        }
+        bumpRevision()
+    }
+
+    func restoreWindowFromMinimized() {
+        isWindowMinimized = false
+        if let win = mainWindow {
+            if win.isMiniaturized {
+                win.deminiaturize(nil)
+            }
+            if restoreZoomedOnDeminiaturize && !win.isZoomed {
+                restoreZoomedOnDeminiaturize = false
+                win.zoom(nil)
+            }
+            win.makeKeyAndOrderFront(nil)
+            if !launchConfig.headless {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+        bumpRevision()
+    }
+
+    func toggleWindowViaGlobalHotKey() {
+        let windowIsFocused: Bool
+        if let win = mainWindow {
+            windowIsFocused = NSApp.isActive && win.isKeyWindow && !win.isMiniaturized
+        } else {
+            windowIsFocused = !isWindowMinimized
+        }
+        if windowIsFocused && !isWindowMinimized {
+            minimizeWindow()
+        } else {
+            restoreWindowFromMinimized()
+        }
+    }
+
+    /// Invoked when the user clicks the red window close button (`windowShouldClose`) or the `×` button on the last open tab.
+    /// Returns `false` because window closing is either redirected to `minimizeWindow()` (`MINCLOSE`) or `NSApp.terminate(nil)`.
+    @discardableResult
+    func handleWindowCloseButton(scriptedQuitResponses: [String]? = nil) -> Bool {
+        if settings.minimizeOnClose {
+            minimizeWindow()
+            return false
+        }
+        if launchConfig.headless, let scriptedQuitResponses {
+            let confirmed = confirmCloseAllDirtyDocuments(scriptedResponses: scriptedQuitResponses)
+            if confirmed {
+                NSApp.terminate(nil)
+            }
+            return confirmed
+        }
+        NSApp.terminate(nil)
+        return false
+    }
+
+    // MARK: - Templates Management (`ADDCURTEMPLATE`, `ADDTEMPLATE`, `OPENTEMPLATE`, `DETTEMPLATE`)
+
+    func addTemplateFile(at url: URL) {
+        let path = url.standardizedFileURL.path
+        guard FileManager.default.isReadableFile(atPath: path) else { return }
+        if !settings.templates.contains(path) {
+            settings.templates.append(path)
+            savePreferences()
+            rebuildMenus?()
+            bumpRevision()
+        }
+    }
+
+    func removeTemplate(path: String) {
+        settings.templates.removeAll { $0 == path }
+        savePreferences()
+        rebuildMenus?()
+        bumpRevision()
+    }
+
+    @discardableResult
+    func saveCurrentDocumentAsTemplate(named rawName: String? = nil) throws -> URL {
+        guard let doc = activeDocument else {
+            throw TreeSheetsError.scriptError("No document open.")
+        }
+        if let existingURL = doc.fileURL, (rawName == nil || rawName?.isEmpty == true) {
+            if doc.dirty {
+                _ = saveDocument(doc)
+            }
+            addTemplateFile(at: existingURL)
+            statusMessage = "\(localization.tr("Saved")) \(existingURL.lastPathComponent)"
+            return existingURL
+        }
+
+        let base = (rawName ?? doc.name).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanStem = ((base.isEmpty ? "template" : base) as NSString).deletingPathExtension
+        let dest = templatesDirectoryURL.appendingPathComponent("\(cleanStem).cts").standardizedFileURL
+        let bytes = try serializeCTSBytes(for: doc)
+        try Self.writeDataAtomically(bytes, to: dest)
+        addTemplateFile(at: dest)
+        statusMessage = "\(localization.tr("Saved")) \(dest.lastPathComponent)"
+        bumpRevision()
+        return dest
     }
 
     // MARK: - Periodic Auto-Save Recovery & Auto-Reload Timer
@@ -504,7 +1049,7 @@ final class WorkbenchState: ObservableObject {
     func handlePeriodicMaintenance() {
         guard isReady, !isTerminating else { return }
         if settings.autoSaveRecovery {
-            performAutoSaveRecoveryCheck(forceInactive: !NSApp.isActive)
+            performAutoSaveRecoveryCheck(forceInactive: !NSApp.isActive || isWindowMinimized)
         }
         if settings.autoReloadFiles {
             performAutoReloadCheck()
@@ -512,9 +1057,13 @@ final class WorkbenchState: ObservableObject {
     }
 
     func recoveryFileURL(for doc: SheetDocument) -> URL {
-        let keySource = doc.fileURL?.standardizedFileURL.path ?? doc.id
+        let keySource = doc.fileURL?.standardizedFileURL.path ?? linkedClusterID(for: doc.id)
         let hash = Self.sha256Hex(Data(keySource.utf8)).prefix(32)
         return recoveryDirectoryURL.appendingPathComponent("\(hash).cts")
+    }
+
+    func hasRecoveryCopy(for doc: SheetDocument) -> Bool {
+        FileManager.default.fileExists(atPath: recoveryFileURL(for: doc).path)
     }
 
     func discardRecoveryCopy(for doc: SheetDocument) {
@@ -524,7 +1073,10 @@ final class WorkbenchState: ObservableObject {
 
     func performAutoSaveRecoveryCheck(forceInactive: Bool = false) {
         var didUpdateAny = false
+        var processedClusters = Set<String>()
         for doc in documents {
+            let cluster = linkedClusterID(for: doc.id)
+            guard processedClusters.insert(cluster).inserted else { continue }
             guard doc.recoveryDue(inactive: forceInactive) else { continue }
             do {
                 let version = doc.saveVersion
@@ -535,6 +1087,7 @@ final class WorkbenchState: ObservableObject {
                     try? writeAutoExportCompanions(for: doc, alongside: fileURL)
                 }
                 doc.markWritten(version, recovery: true)
+                syncLinkedViews(from: doc)
                 didUpdateAny = true
             } catch {
                 statusMessage = "\(doc.name): \(error.localizedDescription)"
@@ -547,7 +1100,10 @@ final class WorkbenchState: ObservableObject {
 
     func performAutoReloadCheck() {
         guard activeDialog == nil else { return }
+        var checkedClusters = Set<String>()
         for doc in documents {
+            let cluster = linkedClusterID(for: doc.id)
+            guard checkedClusters.insert(cluster).inserted else { continue }
             guard let fileURL = doc.fileURL?.standardizedFileURL,
                   fileURL.pathExtension.lowercased() == "cts",
                   FileManager.default.isReadableFile(atPath: fileURL.path) else {
@@ -563,8 +1119,8 @@ final class WorkbenchState: ObservableObject {
                 guard !pendingConflictPaths.contains(fileURL.path) else { continue }
                 pendingConflictPaths.insert(fileURL.path)
                 if launchConfig.headless {
-                    // In headless mode, keep local edits without blocking on modal UI
                     doc.diskDigest = currentDigest
+                    syncLinkedViews(from: doc)
                     pendingConflictPaths.remove(fileURL.path)
                 } else {
                     activeDialog = .dirtyReloadConflict(documentID: doc.id, fileURL: fileURL)
@@ -587,6 +1143,7 @@ final class WorkbenchState: ObservableObject {
             reloadDocumentFromDisk(doc, fileURL: fileURL, diskData: diskData, digest: digest)
         } else {
             doc.diskDigest = digest
+            syncLinkedViews(from: doc)
             bumpRevision()
         }
     }
@@ -609,6 +1166,7 @@ final class WorkbenchState: ObservableObject {
             doc.diskDigest = digest
             doc.saved = doc.saveVersion
             doc.markWritten(doc.saveVersion, recovery: false)
+            syncLinkedViews(from: doc)
             discardRecoveryCopy(for: doc)
             statusMessage = localization.tr("File has been re-loaded because of modifications of another program / computer")
             bumpRevision()
@@ -618,7 +1176,79 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    // MARK: - Tab & Split-Pane Management
+    // MARK: - Tab, Linked Multi-Pane Views & Split-Pane Management
+
+    private func linkedClusterID(for docID: String) -> String {
+        linkedDocumentClusters[docID] ?? docID
+    }
+
+    private func siblingsInCluster(of docID: String) -> [SheetDocument] {
+        let cluster = linkedClusterID(for: docID)
+        return documents.filter { linkedClusterID(for: $0.id) == cluster }
+    }
+
+    /// Synchronizes shared sheet contents (`root`, `images`, `tags`, `autoExport`, `fileURL`, `saved`, `protection`)
+    /// across companion panes viewing the SAME document while preserving each pane's independent `view` zoom path & `selection`!
+    func syncLinkedViews(from source: SheetDocument) {
+        let siblings = siblingsInCluster(of: source.id)
+        guard siblings.count > 1 else { return }
+        for sib in siblings where sib.id != source.id {
+            let preservedView = sib.doc.view
+            let preservedSelection = sib.doc.selection
+            var updatedSheet = source.doc
+            updatedSheet.view = preservedView
+            updatedSheet.selection = preservedSelection
+            sib.doc = updatedSheet
+            sib.maintainView()
+            sib.name = source.name
+            sib.fileURL = source.fileURL
+            sib.diskDigest = source.diskDigest
+            sib.protection = source.protection
+            sib.printing = source.printing
+            if !source.dirty {
+                sib.markWritten(sib.saveVersion, recovery: false)
+            } else if source.modifiedMark == "+" {
+                sib.saved = nil
+                sib.markWritten(sib.saveVersion, recovery: true)
+            } else {
+                sib.saved = nil
+            }
+        }
+    }
+
+    @discardableResult
+    func cloneDocumentInSplitPane(_ sourceDoc: SheetDocument, axis: SplitAxis) -> SheetDocument {
+        sourceDoc.finish()
+        let cluster = linkedClusterID(for: sourceDoc.id)
+        linkedDocumentClusters[sourceDoc.id] = cluster
+
+        let companion = SheetDocument(
+            doc: sourceDoc.doc,
+            name: sourceDoc.name,
+            fileURL: sourceDoc.fileURL,
+            printing: sourceDoc.printing
+        )
+        companion.diskDigest = sourceDoc.diskDigest
+        companion.protection = sourceDoc.protection
+        if sourceDoc.dirty {
+            companion.saved = nil
+            if sourceDoc.modifiedMark == "+" {
+                companion.markWritten(companion.saveVersion, recovery: true)
+            }
+        } else {
+            companion.markWritten(companion.saveVersion, recovery: false)
+        }
+        linkedDocumentClusters[companion.id] = cluster
+        documents.append(companion)
+
+        if let layout = tabLayout {
+            tabLayout = layout.split(targetTabId: sourceDoc.id, newTabId: companion.id, axis: axis)
+        } else {
+            tabLayout = TabLayout.singleGroup(sourceDoc.id).split(targetTabId: sourceDoc.id, newTabId: companion.id, axis: axis)
+        }
+        activateDocument(companion)
+        return companion
+    }
 
     private func mergeNewTab(_ newTabID: String, intoGroupContaining anchorID: String, in layout: TabLayout) -> TabLayout {
         switch layout {
@@ -661,9 +1291,10 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    func activateDocument(_ doc: SheetDocument) {
+    func activateDocument(_ doc: SheetDocument, focusCanvas: Bool = true) {
         if let current = activeDocument, current.id != doc.id {
             current.finish()
+            syncLinkedViews(from: current)
         }
         activeDocumentID = doc.id
         if let layout = tabLayout {
@@ -672,11 +1303,14 @@ final class WorkbenchState: ObservableObject {
             tabLayout = .singleGroup(doc.id)
         }
         bumpRevision(persistSession: true)
+        if focusCanvas {
+            focusActiveCanvas()
+        }
     }
 
-    func activateTab(id: String) {
+    func activateTab(id: String, focusCanvas: Bool = true) {
         guard let doc = documents.first(where: { $0.id == id }) else { return }
-        activateDocument(doc)
+        activateDocument(doc, focusCanvas: focusCanvas)
     }
 
     func moveTab(_ id: String, to targetID: String, position: TabDropPosition) {
@@ -685,10 +1319,36 @@ final class WorkbenchState: ObservableObject {
         activateTab(id: id)
     }
 
-    func resizeSplit(at splitPath: [Int], fraction: Double) {
+    func splitFraction(at splitPath: [Int]) -> Double? {
+        func lookup(_ node: TabLayout, path: [Int]) -> Double? {
+            switch node {
+            case .group:
+                return nil
+            case .split(_, let fraction, let first, let second):
+                if path.isEmpty {
+                    return fraction
+                }
+                let head = path[0]
+                let tail = Array(path.dropFirst())
+                if head == 0 { return lookup(first, path: tail) }
+                if head == 1 { return lookup(second, path: tail) }
+                return nil
+            }
+        }
+        guard let layout = tabLayout else { return nil }
+        return lookup(layout, path: splitPath)
+    }
+
+    func resizeSplit(at splitPath: [Int], fraction: Double, persist: Bool = true) {
         guard let layout = tabLayout else { return }
         tabLayout = layout.resizeSplit(at: splitPath, fraction: fraction)
-        bumpRevision(persistSession: true)
+        bumpRevision(persistSession: persist)
+    }
+
+    func nudgeSplit(at splitPath: [Int] = [], delta: Double) {
+        guard let current = splitFraction(at: splitPath) else { return }
+        let next = TabLayout.clampFraction(current + delta)
+        resizeSplit(at: splitPath, fraction: next, persist: true)
     }
 
     func splitActivePane(axis: SplitAxis) {
@@ -699,13 +1359,8 @@ final class WorkbenchState: ObservableObject {
             tabLayout = layout.moveTab(active.id, to: remaining, position: pos)
             activateDocument(active)
         } else {
-            let newDoc = SheetDocument(
-                doc: Sheet.makeEmpty(cols: 10, rows: 10, defaultWidth: settings.defaultColumnWidth),
-                name: ""
-            )
-            documents.append(newDoc)
-            tabLayout = layout.split(targetTabId: active.id, newTabId: newDoc.id, axis: axis)
-            activateDocument(newDoc)
+            // View the SAME document side-by-side / top-and-bottom with independent zoom path & synchronized edits!
+            _ = cloneDocumentInSplitPane(active, axis: axis)
         }
     }
 
@@ -717,12 +1372,38 @@ final class WorkbenchState: ObservableObject {
         }
         let otherGroup = layout.groups.first(where: { $0 != currentGroup })
         guard let targetAnchor = otherGroup?.selected, !targetAnchor.isEmpty else { return }
-        var updated = layout
+
+        var updatedLayout = layout
+        var survivingActiveID = active.id
+
         for tabID in currentGroup.tabs {
-            updated = updated.moveTab(tabID, to: targetAnchor, position: .end)
+            let otherSiblings = siblingsInCluster(of: tabID).filter { !currentGroup.tabs.contains($0.id) }
+            if let survivingSibling = otherSiblings.first {
+                // Drop redundant companion clone when collapsing split back into a pane that already holds the same document!
+                updatedLayout = updatedLayout.closeTab(tabID) ?? updatedLayout
+                documents.removeAll { $0.id == tabID }
+                linkedDocumentClusters.removeValue(forKey: tabID)
+                if survivingActiveID == tabID {
+                    survivingActiveID = survivingSibling.id
+                }
+            } else {
+                updatedLayout = updatedLayout.moveTab(tabID, to: targetAnchor, position: .end)
+            }
         }
-        tabLayout = updated.selectTab(active.id)
+
+        tabLayout = updatedLayout.selectTab(survivingActiveID)
+        activeDocumentID = survivingActiveID
         bumpRevision(persistSession: true)
+    }
+
+    /// Invoked by clicking the `×` close button on a tab (`Notebook.tsx` line 83 -> `wb.closeTab(doc)`).
+    /// When closing the last remaining tab, follows window close preference (`MINCLOSE` -> minimize window!).
+    func closeTabFromTabBar(_ doc: SheetDocument) {
+        if documents.count == 1 {
+            _ = handleWindowCloseButton()
+            return
+        }
+        _ = closeDocument(doc)
     }
 
     @discardableResult
@@ -748,7 +1429,6 @@ final class WorkbenchState: ObservableObject {
     ) throws -> SheetDocument? {
         let fileURL = rawURL.standardizedFileURL
 
-        // Deduplicate already-open file path (`R093`)
         if !asTemplate,
            let existing = documents.first(where: { $0.fileURL?.standardizedFileURL.path == fileURL.path }) {
             activateDocument(existing)
@@ -807,9 +1487,11 @@ final class WorkbenchState: ObservableObject {
         )
         doc.protection = derivedProtection
         doc.diskDigest = asTemplate ? nil : Self.sha256Hex(rawData)
-        if usedRecovery {
-            doc.saved = nil
-            doc.markWritten(doc.saveVersion, recovery: true)
+        if usedRecovery || asTemplate {
+            if usedRecovery {
+                doc.saved = nil
+                doc.markWritten(doc.saveVersion, recovery: true)
+            }
         }
 
         addDocument(doc, insertFirst: false, activate: true)
@@ -831,6 +1513,7 @@ final class WorkbenchState: ObservableObject {
             existing.diskDigest = Self.sha256Hex(encryptedData)
             existing.saved = existing.saveVersion
             existing.markWritten(existing.saveVersion, recovery: false)
+            syncLinkedViews(from: existing)
             discardRecoveryCopy(for: existing)
             bumpRevision()
             return
@@ -905,6 +1588,7 @@ final class WorkbenchState: ObservableObject {
             doc.name = destination.lastPathComponent
             doc.diskDigest = Self.sha256Hex(bytes)
             doc.markWritten(version, recovery: false)
+            syncLinkedViews(from: doc)
             recordRecentFile(destination)
 
             var companionError: String? = nil
@@ -943,7 +1627,6 @@ final class WorkbenchState: ObservableObject {
                prevHead.count >= 6, prevHead[4] >= 30, prevHead[5] == 1 {
                 oldIsEncrypted = true
             }
-            // Never leave an unencrypted .bak behind when encrypting a file!
             if newIsEncrypted && !oldIsEncrypted {
                 try? fm.removeItem(at: bakURL)
             } else if createBackup {
@@ -992,40 +1675,50 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    func saveOnWindowDeactivateIfEnabled() {
-        guard settings.saveOnDeactivate, !isTerminating else { return }
-        for doc in documents where doc.dirty && doc.fileURL != nil {
-            _ = saveDocument(doc, saveAs: false, explicitURL: doc.fileURL, keepEditing: true)
-        }
-    }
-
     @discardableResult
-    func closeDocument(_ doc: SheetDocument, allowQuitOrTutorialFallback: Bool = true) -> Bool {
+    func closeDocument(_ doc: SheetDocument, allowQuitOrTutorialFallback: Bool = true, scriptedResponse: String? = nil) -> Bool {
         doc.finish()
-        if doc.dirty && !launchConfig.headless {
-            activateDocument(doc)
-            let alert = NSAlert()
-            let displayName = doc.name.isEmpty ? localization.tr("Untitled") : doc.name
-            alert.messageText = localization
-                .tr("Save changes to \"%s\" before closing?")
-                .replacingOccurrences(of: "%s", with: displayName)
-            alert.informativeText = localization.tr("Your changes will be lost if you don't save them.")
-            alert.addButton(withTitle: localization.tr("Save"))
-            alert.addButton(withTitle: localization.tr("Don't Save"))
-            alert.addButton(withTitle: localization.tr("Cancel"))
-            let response = alert.runModal()
-            if response == .alertThirdButtonReturn {
-                return false
-            }
-            if response == .alertFirstButtonReturn {
-                if !saveDocument(doc) {
+        syncLinkedViews(from: doc)
+
+        let siblings = siblingsInCluster(of: doc.id)
+        let isLastInstanceOfDocument = (siblings.count <= 1)
+
+        if isLastInstanceOfDocument && doc.dirty {
+            if let scripted = scriptedResponse?.lowercased() {
+                activateDocument(doc, focusCanvas: false)
+                if scripted == "cancel" {
                     return false
+                } else if scripted == "save" {
+                    if !saveDocument(doc) { return false }
+                }
+            } else if !launchConfig.headless {
+                activateDocument(doc)
+                let alert = NSAlert()
+                let displayName = doc.name.isEmpty ? localization.tr("Untitled") : doc.name
+                alert.messageText = localization
+                    .tr("Save changes to \"%s\" before closing?")
+                    .replacingOccurrences(of: "%s", with: displayName)
+                alert.informativeText = localization.tr("Your changes will be lost if you don't save them.")
+                alert.addButton(withTitle: localization.tr("Save"))
+                alert.addButton(withTitle: localization.tr("Don't Save"))
+                alert.addButton(withTitle: localization.tr("Cancel"))
+                let response = alert.runModal()
+                if response == .alertThirdButtonReturn {
+                    return false
+                }
+                if response == .alertFirstButtonReturn {
+                    if !saveDocument(doc) {
+                        return false
+                    }
                 }
             }
         }
 
-        discardRecoveryCopy(for: doc)
-        documentVariables.removeValue(forKey: doc.id)
+        if isLastInstanceOfDocument {
+            discardRecoveryCopy(for: doc)
+            documentVariables.removeValue(forKey: linkedClusterID(for: doc.id))
+        }
+        linkedDocumentClusters.removeValue(forKey: doc.id)
 
         let wasActive = (activeDocument?.id == doc.id)
         let owningGroupBefore = tabLayout?.group(containing: doc.id)
@@ -1061,36 +1754,82 @@ final class WorkbenchState: ObservableObject {
         return true
     }
 
-    func confirmCloseAllDirtyDocuments() -> Bool {
-        if launchConfig.headless {
+    /// Confirms all dirty documents on application exit (`⌘Q` / `EXIT`), matching `workbench.ts` lines 721–752:
+    /// 1) Writes named dirty `.cts` files automatically if `SAVEDISMISS` is enabled.
+    /// 2) Unminimizes the window before prompting if any dirty tab (e.g. untitled dirty tab) still requires confirmation.
+    /// 3) Keeps ALL recovery copies intact if the user clicks `Cancel` on ANY tab during the quit sequence!
+    func confirmCloseAllDirtyDocuments(scriptedResponses: [String]? = nil) -> Bool {
+        let preExitActiveDoc = activeDocument
+        let preExitLayout = tabLayout
+
+        saveOnDismissIfEnabled()
+
+        if launchConfig.headless && scriptedResponses == nil {
             return true
         }
-        saveOnWindowDeactivateIfEnabled()
+
+        var responseQueue = scriptedResponses ?? []
+        var processedClusters = Set<String>()
+
         for doc in documents {
+            let cluster = linkedClusterID(for: doc.id)
+            guard processedClusters.insert(cluster).inserted else { continue }
             doc.finish()
+            syncLinkedViews(from: doc)
             guard doc.dirty else { continue }
-            activateDocument(doc)
-            let alert = NSAlert()
-            let displayName = doc.name.isEmpty ? localization.tr("Untitled") : doc.name
-            alert.messageText = localization
-                .tr("Save changes to \"%s\" before closing?")
-                .replacingOccurrences(of: "%s", with: displayName)
-            alert.informativeText = localization.tr("Your changes will be lost if you don't save them.")
-            alert.addButton(withTitle: localization.tr("Save"))
-            alert.addButton(withTitle: localization.tr("Don't Save"))
-            alert.addButton(withTitle: localization.tr("Cancel"))
-            let response = alert.runModal()
-            if response == .alertThirdButtonReturn {
-                return false
+
+            // Bring window out of dock / minimized state before showing quit confirmation (`desktop-window.ts` line 169)
+            if isWindowMinimized || (mainWindow?.isMiniaturized == true) {
+                restoreWindowFromMinimized()
             }
-            if response == .alertFirstButtonReturn {
-                if !saveDocument(doc) {
+            activateDocument(doc, focusCanvas: false)
+
+            if scriptedResponses != nil {
+                let choice = responseQueue.isEmpty ? "cancel" : responseQueue.removeFirst().lowercased()
+                if choice == "cancel" {
+                    return false
+                } else if choice == "save" {
+                    if !saveDocument(doc) {
+                        return false
+                    }
+                } else if choice == "discard" {
+                    // Approved for discard; keep recovery copy on disk until ALL tabs have been approved!
+                } else {
                     return false
                 }
             } else {
-                discardRecoveryCopy(for: doc)
+                let alert = NSAlert()
+                let displayName = doc.name.isEmpty ? localization.tr("Untitled") : doc.name
+                alert.messageText = localization
+                    .tr("Save changes to \"%s\" before closing?")
+                    .replacingOccurrences(of: "%s", with: displayName)
+                alert.informativeText = localization.tr("Your changes will be lost if you don't save them.")
+                alert.addButton(withTitle: localization.tr("Save"))
+                alert.addButton(withTitle: localization.tr("Don't Save"))
+                alert.addButton(withTitle: localization.tr("Cancel"))
+                let response = alert.runModal()
+                if response == .alertThirdButtonReturn {
+                    return false
+                }
+                if response == .alertFirstButtonReturn {
+                    if !saveDocument(doc) {
+                        return false
+                    }
+                }
             }
         }
+
+        // Every dirty tab has been saved or explicitly discarded — restore pre-exit active tab & layout (`workbench.ts` lines 723, 742) and remove recovery files!
+        if let preExitActiveDoc, documents.contains(where: { $0.id == preExitActiveDoc.id }) {
+            activeDocumentID = preExitActiveDoc.id
+            if let preExitLayout {
+                tabLayout = preExitLayout.selectTab(preExitActiveDoc.id)
+            }
+        }
+        for doc in documents {
+            discardRecoveryCopy(for: doc)
+        }
+        saveSession()
         return true
     }
 
@@ -1419,7 +2158,6 @@ final class WorkbenchState: ObservableObject {
                 try doc.pasteSheet(tileSheet)
                 return
             }
-            // External image pasteboard support (`R068`: PNG or TIFF)
             if let imageBytes = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
                 let pic = try makePicture(fromImageData: imageBytes)
                 doc.putPicture(pic)
@@ -1444,9 +2182,8 @@ final class WorkbenchState: ObservableObject {
         }
         if isJPEG {
             let rgba = try TreeSheetsImageResampler.decodeRGBA(imageBytes)
-            let outFmt: PictureFormat = settings.defaultJPEG ? .jpeg : .jpeg
-            let encoded = try TreeSheetsImageResampler.encode(rgba, format: outFmt)
-            return TreeSheetsCore.Picture(format: outFmt, scale: 1.0, bytes: encoded)
+            let encoded = try TreeSheetsImageResampler.encode(rgba, format: .jpeg)
+            return TreeSheetsCore.Picture(format: .jpeg, scale: 1.0, bytes: encoded)
         }
 
         let rgba = try TreeSheetsImageResampler.decodeRGBA(imageBytes)
@@ -1473,6 +2210,7 @@ final class WorkbenchState: ObservableObject {
         }
         settings.lastIconName = iconName
         savePreferences()
+        syncLinkedViews(from: doc)
         bumpRevision()
     }
 
@@ -1485,10 +2223,10 @@ final class WorkbenchState: ObservableObject {
         }
         doc.setColor(target: target, color: color, recursive: recursive)
         savePreferences()
+        syncLinkedViews(from: doc)
         bumpRevision()
     }
 
-    /// Computes exact displayed photo dimensions `(shownWidth, shownHeight, pixelWidth, pixelHeight)` in the document's current view.
     func photoMetrics(in doc: SheetDocument, at path: CellPath) -> (shownWidth: Int, shownHeight: Int, pixelWidth: Int, pixelHeight: Int, viewScale: Double)? {
         guard let cell = doc.doc.cell(at: path),
               cell.image >= 0,
@@ -1518,6 +2256,7 @@ final class WorkbenchState: ObservableObject {
                       let bytes = try? Data(contentsOf: url),
                       let pic = try? makePicture(fromImageData: bytes) {
                 doc.putPicture(pic, targetPath: originatingPath)
+                syncLinkedViews(from: doc)
                 bumpRevision()
             }
         }
@@ -1544,7 +2283,9 @@ final class WorkbenchState: ObservableObject {
         case "AUTOSAVE": return p.autoSaveRecovery
         case "FSWATCH": return p.autoReloadFiles
         case "SAVEDISMISS": return p.saveOnDeactivate
-        case "MINIMIZEONCLOSE": return p.minimizeOnClose
+        case "MINCLOSE", "MINIMIZEONCLOSE": return p.minimizeOnClose
+        case "STARTMINIMIZED": return p.startMinimized
+        case "GLOBALKEY": return p.globalHotKey
         case "HOVERZOOM": return p.hoverZoom
         case "HOVERSHADOW": return p.viewOptions.hoverShadow
         case "ZOOMSCR": return p.zoomWheel
@@ -1602,6 +2343,9 @@ final class WorkbenchState: ObservableObject {
         } catch {
             statusMessage = localization.tr(error.localizedDescription)
         }
+        if let active = activeDocument {
+            syncLinkedViews(from: active)
+        }
         bumpRevision()
     }
 
@@ -1623,6 +2367,8 @@ final class WorkbenchState: ObservableObject {
         case "FILTERDATE": return "FILTERRANGE"
         case "FILTEREDITED": return "FILTER10"
         case "FILTERCLEAR": return "FILTEROFF"
+        case "MINIMIZEONCLOSE": return "MINCLOSE"
+        case "PREVIEW": return "PRINTPREVIEW"
         default: return id
         }
     }
@@ -1640,6 +2386,11 @@ final class WorkbenchState: ObservableObject {
         if rawID.hasPrefix("recent:") {
             let path = String(rawID.dropFirst(7))
             _ = try openDocument(at: URL(fileURLWithPath: path))
+            return
+        }
+        if rawID.hasPrefix("template:") {
+            let path = String(rawID.dropFirst(9))
+            _ = try openDocument(at: URL(fileURLWithPath: path), asTemplate: true)
             return
         }
         if rawID == "CLEARRECENT" {
@@ -1695,7 +2446,7 @@ final class WorkbenchState: ObservableObject {
 
         let id = normalizeCommandAlias(rawID)
 
-        // 2. App / File commands independent of active selection
+        // 2. App / File / Options commands independent of active selection
         switch id {
         case "NOP":
             return
@@ -1709,21 +2460,66 @@ final class WorkbenchState: ObservableObject {
         case "NEWQUICK":
             createNewDocument(cols: 10, rows: 10)
             return
-        case "OPEN":
+        case "OPEN", "OPENTEMPLATE", "ADDTEMPLATE":
             guard !launchConfig.headless else { return }
             let panel = NSOpenPanel()
-            panel.allowsMultipleSelection = true
+            panel.allowsMultipleSelection = (id != "OPENTEMPLATE")
             panel.canChooseDirectories = false
-            panel.allowedContentTypes = ["cts", "xml", "opml", "csv", "tsv", "txt"].compactMap { UTType(filenameExtension: $0) }
+            let exts = (id == "OPEN") ? ["cts", "xml", "opml", "csv", "tsv", "txt"] : ["cts"]
+            panel.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0) }
             if panel.runModal() == .OK {
                 for url in panel.urls {
-                    _ = try? openDocument(at: url)
+                    if id == "ADDTEMPLATE" {
+                        addTemplateFile(at: url)
+                    } else {
+                        _ = try? openDocument(at: url, asTemplate: id == "OPENTEMPLATE")
+                    }
                 }
             }
             return
+        case "ADDCURTEMPLATE", "SAVETEMPLATE":
+            if let doc = activeDocument {
+                if doc.fileURL != nil {
+                    _ = try saveCurrentDocumentAsTemplate()
+                } else if launchConfig.headless {
+                    _ = try saveCurrentDocumentAsTemplate(named: doc.name.isEmpty ? "template" : doc.name)
+                } else {
+                    let suggested = doc.name.isEmpty ? "my-template" : (doc.name as NSString).deletingPathExtension
+                    activeDialog = .saveTemplateNamePrompt(suggestedName: suggested)
+                }
+            }
+            return
+        case "DETTEMPLATE":
+            guard !settings.templates.isEmpty else { return }
+            if launchConfig.headless {
+                removeTemplate(path: settings.templates.last!)
+            } else {
+                activeDialog = .removeFromList(kind: .template, items: settings.templates)
+            }
+            return
         case "FORMAT":
-            inspectorOpen.toggle()
-            saveSession()
+            if inspectorOpen {
+                closeInspector()
+            } else {
+                inspectorOpen = true
+                saveSession()
+            }
+            return
+        case "CUSTKEY":
+            activeDialog = .customizeShortcuts
+            return
+        case "SELECT_FONT":
+            activeDialog = .fontPrompt(isFixedFont: false)
+            return
+        case "SET_FIXED_FONT":
+            activeDialog = .fontPrompt(isFixedFont: true)
+            return
+        case "COLORS":
+            activeDialog = .customColorPrompt(currentColor: settings.customColor)
+            return
+        case "RESETPERSPECTIVE":
+            settings.showToolbar = true
+            savePreferences()
             return
         case "AGENTSERVER":
             if agentServerRunning {
@@ -1752,6 +2548,7 @@ final class WorkbenchState: ObservableObject {
                             settings.userScripts.append(url.path)
                         }
                         savePreferences()
+                        rebuildMenus?()
                     } else if let code = try? String(contentsOf: url, encoding: .utf8) {
                         Task { @MainActor in
                             do {
@@ -1766,18 +2563,30 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "DETSCRIPT":
-            if !settings.userScripts.isEmpty {
+            guard !settings.userScripts.isEmpty else { return }
+            if launchConfig.headless {
                 settings.userScripts.removeLast()
                 savePreferences()
+                rebuildMenus?()
+            } else {
+                activeDialog = .removeFromList(kind: .userScript, items: settings.userScripts)
             }
             return
         case "HELP", "HELP_OP_REF":
             let name = localization.tutorialExampleName(reference: id == "HELP_OP_REF")
             _ = try openExample(named: name)
             return
+        case "HELP_EXAMPLES":
+            activeDialog = .openExamplePicker
+            return
         case "TUTORIALWEBPAGE", "SCRIPTREFERENCE":
             let docName = (id == "SCRIPTREFERENCE") ? "script_reference.html" : "tutorial.html"
             if let url = AppResources.docFileURL(named: docName) {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        case "CHECKUPDATES":
+            if !launchConfig.headless, let url = URL(string: "https://github.com/aardappel/treesheets/releases") {
                 NSWorkspace.shared.open(url)
             }
             return
@@ -1834,6 +2643,12 @@ final class WorkbenchState: ObservableObject {
         case "SPLITVERTICAL":
             splitActivePane(axis: .y)
             return
+        case "CLONESPLITHORIZONTAL":
+            _ = cloneDocumentInSplitPane(doc, axis: .x)
+            return
+        case "CLONESPLITVERTICAL":
+            _ = cloneDocumentInSplitPane(doc, axis: .y)
+            return
         case "CLOSESPLIT":
             closeActiveSplitPane()
             return
@@ -1842,6 +2657,10 @@ final class WorkbenchState: ObservableObject {
             return
         case "PAGESETUP":
             activeDialog = .pageSetup(settings: doc.printing)
+            return
+        case "PRINTPREVIEW":
+            doc.finish()
+            showPrintPreview = true
             return
         case "PRINT":
             printActiveDocument()
@@ -1889,15 +2708,40 @@ final class WorkbenchState: ObservableObject {
             try pasteFromSystemPasteboard(doc: doc, commandID: id)
             return
 
-        // Find & Replace
+        // Find & Replace & Formula Bar & Inspector Swatch Pickers
         case "FIND":
             findMode = .find
+            findFocusToken &+= 1
             return
         case "REPLACE":
             findMode = .replace
+            findFocusToken &+= 1
             return
         case "FORMULABAR":
             inspectorOpen = true
+            formulaFocusToken &+= 1
+            return
+        case "OPENCELLCOLOR":
+            inspectorOpen = true
+            requestedInspectorPicker = .cell
+            return
+        case "OPENTEXTCOLOR":
+            inspectorOpen = true
+            requestedInspectorPicker = .text
+            return
+        case "OPENBORDCOLOR":
+            inspectorOpen = true
+            requestedInspectorPicker = .border
+            return
+        case "OPENIMGDROPDOWN":
+            inspectorOpen = true
+            requestedInspectorPicker = .symbol
+            return
+        case "COLCELL":
+            if let c = doc.one {
+                settings.customColor = c.background
+                savePreferences()
+            }
             return
         case "CLEARSEARCH":
             settings.viewOptions.search = ""
@@ -2063,7 +2907,7 @@ final class WorkbenchState: ObservableObject {
         // Filters
         case "FILTEROFF", "FILTERMATCHNEXT", "FILTERBYCELLBG", "FILTERBYTEXT", "FILTERBYSTYLE",
              "FILTERNOTE", "FILTERS", "FILTERBYTAGS", "FILTERRANGE", "FILTERM", "FILTERL",
-             "FILTER5", "FILTER10", "FILTER25", "FILTER50":
+             "FILTER5", "FILTER10", "FILTER20", "FILTER25", "FILTER50":
             try handleFilterCommand(id, on: doc)
             return
 
@@ -2090,6 +2934,8 @@ final class WorkbenchState: ObservableObject {
             return
         case "LASTBORDCOLOR":
             applyColor(settings.borderColor, target: .border, recursive: recursive)
+            return
+        case "AUP", "ADOWN", "ALEFT", "ARIGHT":
             return
 
         default:
@@ -2136,7 +2982,8 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    private func toggleSettingIfApplicable(_ id: String) -> Bool {
+    @discardableResult
+    func toggleSettingIfApplicable(_ id: String) -> Bool {
         var didToggle = true
         switch id {
         case "SHOWTBAR": settings.showToolbar.toggle()
@@ -2155,7 +3002,11 @@ final class WorkbenchState: ObservableObject {
         case "AUTOSAVE": settings.autoSaveRecovery.toggle()
         case "FSWATCH": settings.autoReloadFiles.toggle()
         case "SAVEDISMISS": settings.saveOnDeactivate.toggle()
-        case "MINIMIZEONCLOSE": settings.minimizeOnClose.toggle()
+        case "MINCLOSE", "MINIMIZEONCLOSE": settings.minimizeOnClose.toggle()
+        case "STARTMINIMIZED": settings.startMinimized.toggle()
+        case "GLOBALKEY":
+            settings.globalHotKey.toggle()
+            applyGlobalHotKeySetting(settings.globalHotKey)
         case "HOVERZOOM": settings.hoverZoom.toggle()
         case "HOVERSHADOW": settings.viewOptions.hoverShadow.toggle()
         case "ZOOMSCR": settings.zoomWheel.toggle()
@@ -2405,7 +3256,7 @@ final class WorkbenchState: ObservableObject {
     }
 }
 
-// MARK: - Vector PDF Printable NSView
+// MARK: - Native Vector PDF Print View (`NSPrintOperation`)
 
 private final class VectorPDFPrintView: NSView {
     private let pdfPage: CGPDFPage

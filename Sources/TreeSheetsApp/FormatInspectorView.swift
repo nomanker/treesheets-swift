@@ -2,22 +2,21 @@ import AppKit
 import SwiftUI
 import TreeSheetsCore
 
+enum InspectorAppearancePickerKind: String, Identifiable, Equatable, Sendable {
+    case cell = "Cell"
+    case text = "Text"
+    case border = "Border"
+    case symbol = "Image"
+    var id: String { rawValue }
+}
+
 struct FormatInspectorView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
 
-    @State private var expandedAppearancePicker: AppearancePickerKind? = nil
+    @State private var expandedAppearancePicker: InspectorAppearancePickerKind? = nil
     @State private var formulaDraft: String = ""
-    @State private var noteDraft: String = ""
     @FocusState private var formulaFocused: Bool
-
-    private enum AppearancePickerKind: String, Identifiable {
-        case cell
-        case text
-        case border
-        case symbol
-        var id: String { rawValue }
-    }
 
     var body: some View {
         let _ = workbench.revisionToken
@@ -28,374 +27,215 @@ struct FormatInspectorView: View {
         let onePath = doc?.onePath
 
         VStack(spacing: 0) {
-            // Header
+            // Header (`43pt` height, `FormatInspector.tsx` lines 151–155 & `style.css` lines 111–115)
             HStack {
                 Text(localization.tr("Format"))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(WorkbenchPalette.text)
                 Spacer()
-                Button {
-                    workbench.inspectorOpen = false
-                    workbench.bumpRevision(persistSession: true)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
+                WorkbenchToolButton(
+                    icon: .close,
+                    tooltip: localization.tr("Close inspector"),
+                    width: 28,
+                    height: 28,
+                    iconSize: 14
+                ) { _ in
+                    workbench.closeInspector()
                 }
-                .buttonStyle(.plain)
-                .help(localization.tr("Close inspector"))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color(nsColor: .controlBackgroundColor))
-
-            Divider()
+            .padding(.leading, 17)
+            .padding(.trailing, 14)
+            .frame(height: 43)
+            .background(WorkbenchPalette.chrome)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(WorkbenchPalette.line)
+                    .frame(height: 1)
+            }
 
             ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 0) {
                     if !hasSelection {
                         Text(localization.tr("Select a cell to format it."))
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 4)
+                            .foregroundStyle(WorkbenchPalette.secondary)
+                            .padding(.top, 14)
                     }
 
-                    // 1. Image Section (when selected cell contains an image)
+                    // 1. Image Section (`PictureSection` in `FormatInspector.tsx` lines 100–133)
                     if let doc, let path = onePath, let metrics = workbench.photoMetrics(in: doc, at: path) {
-                        inspectorSection(title: localization.tr("Image")) {
+                        formatSection(title: localization.tr("Image")) {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
                                     Text(localization.tr("Size in this view"))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(WorkbenchPalette.secondary)
                                     Spacer()
                                     Text("\(metrics.shownWidth) × \(metrics.shownHeight) px")
-                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .font(.system(size: 12).monospacedDigit())
+                                        .foregroundStyle(WorkbenchPalette.text)
                                 }
                                 HStack {
                                     Text(localization.tr("Original pixels"))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(WorkbenchPalette.secondary)
                                     Spacer()
                                     Text("\(metrics.pixelWidth) × \(metrics.pixelHeight) px")
-                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .font(.system(size: 12).monospacedDigit())
+                                        .foregroundStyle(WorkbenchPalette.text)
                                 }
+                                .padding(.bottom, 4)
 
-                                Button {
+                                WorkbenchPanelButton(
+                                    title: localization.tr("Resize in this view…"),
+                                    disabled: metrics.pixelWidth <= 0 || metrics.pixelHeight <= 0,
+                                    fullWidth: true
+                                ) {
                                     workbench.runCommand("IMGRESIZE")
-                                } label: {
-                                    Text(localization.tr("Resize in this view…"))
-                                        .frame(maxWidth: .infinity)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
 
                                 HStack(spacing: 4) {
-                                    Button(localization.tr("Scale %")) {
+                                    WorkbenchPanelButton(title: localization.tr("Scale %")) {
                                         workbench.runCommand("IMAGESCF")
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-
-                                    Button(localization.tr("Reset scale")) {
+                                    WorkbenchPanelButton(title: localization.tr("Reset scale")) {
                                         workbench.runCommand("IMAGESCN")
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-
-                                    Button(localization.tr("Resample…")) {
+                                    WorkbenchPanelButton(title: localization.tr("Resample…")) {
                                         workbench.runCommand("IMGRESAMPLE")
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
                                 }
                             }
                         }
                     }
 
-                    // 2. Text Style Section (`R096` tri-state)
-                    inspectorSection(title: localization.tr("Text style")) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 4) {
-                                styleToggleButton(
-                                    label: "B",
-                                    font: .system(size: 12, weight: .bold),
-                                    state: doc?.styleState(for: .bold) ?? .off,
-                                    command: "BOLD",
-                                    tooltip: "\(localization.tr("Bold")) (⌘B)",
-                                    disabled: !hasSelection
-                                )
-                                styleToggleButton(
-                                    label: "I",
-                                    font: .system(size: 12, weight: .regular).italic(),
-                                    state: doc?.styleState(for: .italic) ?? .off,
-                                    command: "ITALIC",
-                                    tooltip: "\(localization.tr("Italic")) (⌘I)",
-                                    disabled: !hasSelection
-                                )
-                                styleToggleButton(
-                                    label: "U",
-                                    font: .system(size: 12, weight: .regular),
-                                    underline: true,
-                                    state: doc?.styleState(for: .underline) ?? .off,
-                                    command: "UNDERLINE",
-                                    tooltip: "\(localization.tr("Underline")) (⌘U)",
-                                    disabled: !hasSelection
-                                )
-                                styleToggleButton(
-                                    label: "S",
-                                    font: .system(size: 12, weight: .regular),
-                                    strikethrough: true,
-                                    state: doc?.styleState(for: .strikethrough) ?? .off,
-                                    command: "STRIKETHROUGH",
-                                    tooltip: localization.tr("Strikethrough"),
-                                    disabled: !hasSelection
-                                )
-                                styleToggleButton(
-                                    label: "<>",
-                                    font: .system(size: 11, weight: .medium, design: .monospaced),
-                                    state: doc?.styleState(for: .fixed) ?? .off,
-                                    command: "TT",
-                                    tooltip: localization.tr("Monospace"),
-                                    disabled: !hasSelection
-                                )
+                    // 2. Text Style Section (`FormatInspector.tsx` lines 159–165)
+                    formatSection(title: localization.tr("Text style")) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            segmentedBar {
+                                styleSegment(icon: .bold, state: doc?.styleState(for: .bold) ?? .off, command: "BOLD", tooltip: "\(localization.tr("Bold")) (⌘B)", disabled: !hasSelection)
+                                styleSegment(icon: .italic, state: doc?.styleState(for: .italic) ?? .off, command: "ITALIC", tooltip: "\(localization.tr("Italic")) (⌘I)", disabled: !hasSelection)
+                                styleSegment(icon: .underline, state: doc?.styleState(for: .underline) ?? .off, command: "UNDERLINE", tooltip: "\(localization.tr("Underline")) (⌘U)", disabled: !hasSelection)
+                                styleSegment(icon: .strikethrough, state: doc?.styleState(for: .strikethrough) ?? .off, command: "STRIKETHROUGH", tooltip: "\(localization.tr("Strikethrough")) (⌘T)", disabled: !hasSelection)
+                                styleSegment(icon: .typewriter, state: doc?.styleState(for: .fixed) ?? .off, command: "TT", tooltip: "\(localization.tr("Monospace")) (⌥⌘T)", disabled: !hasSelection)
                             }
 
-                            // Relative font size stepper
-                            HStack {
-                                Text(localization.tr("Relative size"))
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button("−") {
-                                    workbench.runCommand("DECSIZE", recursive: NSEvent.modifierFlags.contains(.shift))
+                            HStack(spacing: 2) {
+                                WorkbenchToolButton(
+                                    icon: .link,
+                                    caption: localization.tr("Link"),
+                                    tooltip: "\(localization.tr("Link")) (⌘K)",
+                                    pressed: !(one?.links.isEmpty ?? true),
+                                    disabled: one == nil,
+                                    height: 25,
+                                    iconSize: 15
+                                ) { recursive in
+                                    workbench.runCommand("HYPERLINK", recursive: recursive)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(!hasSelection)
 
-                                Text("\(one.map { Int(-$0.size) } ?? 0)")
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .frame(minWidth: 26)
-
-                                Button("+") {
-                                    workbench.runCommand("INCSIZE", recursive: NSEvent.modifierFlags.contains(.shift))
+                                WorkbenchToolButton(
+                                    icon: .note,
+                                    caption: localization.tr("Note"),
+                                    tooltip: "\(localization.tr("Edit Note…")) (⌘E)",
+                                    pressed: !(one?.note.isEmpty ?? true),
+                                    disabled: one == nil,
+                                    height: 25,
+                                    iconSize: 15
+                                ) { recursive in
+                                    workbench.runCommand("EDITNOTE", recursive: recursive)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(!hasSelection)
-
-                                Button("0") {
-                                    workbench.runCommand("RESETSIZE")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(!hasSelection)
-                                .help(localization.tr("Reset Text Size"))
-                            }
-
-                            // Link & Note Quick Buttons
-                            HStack(spacing: 6) {
-                                Button {
-                                    workbench.runCommand("HYPERLINK")
-                                } label: {
-                                    Label(localization.tr("Link"), systemImage: "link")
-                                        .font(.system(size: 11.5))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.bordered)
-                                .tint((one?.links.isEmpty == false) ? .accentColor : nil)
-                                .controlSize(.small)
-                                .disabled(one == nil)
-
-                                Button {
-                                    workbench.runCommand("EDITNOTE")
-                                } label: {
-                                    Label(localization.tr("Note"), systemImage: "note.text")
-                                        .font(.system(size: 11.5))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.bordered)
-                                .tint((one?.note.isEmpty == false) ? .accentColor : nil)
-                                .controlSize(.small)
-                                .disabled(one == nil)
                             }
                         }
                     }
 
-                    // 3. Alignment & Grid Layout Section
-                    inspectorSection(title: localization.tr("Alignment")) {
+                    // 3. Alignment Section (`FormatInspector.tsx` lines 166–170)
+                    formatSection(title: localization.tr("Alignment")) {
                         let hState: (align: UInt8?, mixed: Bool) = doc?.horizontalAlignmentState() ?? (align: nil, mixed: false)
                         let vState: (valign: UInt8?, mixed: Bool) = doc?.verticalAlignmentState() ?? (valign: nil, mixed: false)
 
-                        VStack(alignment: .leading, spacing: 8) {
-                            // Horizontal alignment
-                            HStack(spacing: 4) {
-                                alignButton(symbol: "text.alignleft", badge: "A", active: !hState.mixed && hState.align == 0, mixed: hState.mixed, command: "ALIGNAUTO", tooltip: localization.tr("Align Auto"), disabled: !hasSelection)
-                                alignButton(symbol: "text.alignleft", active: !hState.mixed && hState.align == 1, mixed: false, command: "ALIGNLEFT", tooltip: localization.tr("Align Left"), disabled: !hasSelection)
-                                alignButton(symbol: "text.aligncenter", active: !hState.mixed && hState.align == 2, mixed: false, command: "ALIGNCENTER", tooltip: localization.tr("Align Center"), disabled: !hasSelection)
-                                alignButton(symbol: "text.alignright", active: !hState.mixed && hState.align == 3, mixed: false, command: "ALIGNRIGHT", tooltip: localization.tr("Align Right"), disabled: !hasSelection)
+                        VStack(alignment: .leading, spacing: 7) {
+                            segmentedBar {
+                                alignSegment(icon: .alignauto, active: !hState.mixed && hState.align == 0, mixed: hState.mixed, command: "ALIGNAUTO", tooltip: "\(localization.tr("Align Auto")) (⇧⌘D)", disabled: !hasSelection)
+                                alignSegment(icon: .alignleft, active: !hState.mixed && hState.align == 1, mixed: false, command: "ALIGNLEFT", tooltip: "\(localization.tr("Align Left")) (⇧⌘L)", disabled: !hasSelection)
+                                alignSegment(icon: .aligncenter, active: !hState.mixed && hState.align == 2, mixed: false, command: "ALIGNCENTER", tooltip: "\(localization.tr("Align Center")) (⇧⌘E)", disabled: !hasSelection)
+                                alignSegment(icon: .alignright, active: !hState.mixed && hState.align == 3, mixed: false, command: "ALIGNRIGHT", tooltip: "\(localization.tr("Align Right")) (⇧⌘R)", disabled: !hasSelection)
                             }
 
-                            // Vertical alignment
-                            HStack(spacing: 4) {
-                                alignButton(symbol: "arrow.up.and.down.text.horizontal", badge: "A", active: !vState.mixed && vState.valign == 0, mixed: vState.mixed, command: "VALIGNAUTO", tooltip: localization.tr("Vertical Align Auto"), disabled: !hasSelection)
-                                alignButton(symbol: "align.vertical.top", active: !vState.mixed && vState.valign == 1, mixed: false, command: "ALIGNTOP", tooltip: localization.tr("Align Top"), disabled: !hasSelection)
-                                alignButton(symbol: "align.vertical.center", active: !vState.mixed && vState.valign == 2, mixed: false, command: "ALIGNMIDDLE", tooltip: localization.tr("Align Middle"), disabled: !hasSelection)
-                                alignButton(symbol: "align.vertical.bottom", active: !vState.mixed && vState.valign == 3, mixed: false, command: "ALIGNBOTTOM", tooltip: localization.tr("Align Bottom"), disabled: !hasSelection)
-                            }
-
-                            // Child Orientation & Cell Draw Style
-                            HStack {
-                                Text(localization.tr("Child layout"))
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button {
-                                    workbench.runCommand("ORIENTATION")
-                                } label: {
-                                    Text((one?.vertical ?? true) ? localization.tr("Vertical Orientation") : localization.tr("Horizontal Orientation"))
-                                        .font(.system(size: 11))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .disabled(!hasSelection)
-                            }
-
-                            HStack {
-                                Text(localization.tr("Draw style"))
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                HStack(spacing: 3) {
-                                    drawModeButton(title: "Grid", drawValue: 0, current: one?.draw, command: "STYLEGRID", disabled: !hasSelection)
-                                    drawModeButton(title: "Bubble", drawValue: 1, current: one?.draw, command: "STYLEBUBBLE", disabled: !hasSelection)
-                                    drawModeButton(title: "Line", drawValue: 2, current: one?.draw, command: "STYLELINE", disabled: !hasSelection)
-                                }
-                            }
-
-                            // Grid spacing & Column width
-                            if let doc, let s = sel, let g = doc.grid {
-                                let colWidth = (s.x >= 0 && s.x < g.widths.count) ? g.widths[s.x] : workbench.settings.defaultColumnWidth
-                                HStack {
-                                    Text(localization.tr("Column width"))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Button("−") {
-                                        workbench.runCommand("DECWIDTH", recursive: NSEvent.modifierFlags.contains(.shift))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-
-                                    Text("\(colWidth)")
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .frame(minWidth: 32)
-
-                                    Button("+") {
-                                        workbench.runCommand("INCWIDTH", recursive: NSEvent.modifierFlags.contains(.shift))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-                                }
-
-                                HStack {
-                                    Text(localization.tr("Grid spacing"))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Stepper(
-                                        value: Binding(
-                                            get: { max(0, min(9, g.spacing - 1)) },
-                                            set: { next in workbench.runCommand("BORD\(max(0, min(9, next)))") }
-                                        ),
-                                        in: 0...9
-                                    ) {
-                                        Text("\(g.spacing)")
-                                            .font(.system(size: 11.5, design: .monospaced))
-                                    }
-                                    .controlSize(.mini)
-                                }
-                            }
-
-                            if one?.grid != nil {
-                                Toggle(
-                                    localization.tr("Fold / Unfold Subgrid"),
-                                    isOn: Binding(
-                                        get: { one?.grid?.folded ?? false },
-                                        set: { _ in workbench.runCommand("FOLD") }
-                                    )
-                                )
-                                .font(.system(size: 11.5))
-                                .controlSize(.small)
+                            segmentedBar {
+                                alignSegment(icon: .valignauto, active: !vState.mixed && vState.valign == 0, mixed: vState.mixed, command: "VALIGNAUTO", tooltip: localization.tr("Vertical Align Auto"), disabled: !hasSelection)
+                                alignSegment(icon: .aligntop, active: !vState.mixed && vState.valign == 1, mixed: false, command: "ALIGNTOP", tooltip: localization.tr("Align Top"), disabled: !hasSelection)
+                                alignSegment(icon: .alignmiddle, active: !vState.mixed && vState.valign == 2, mixed: false, command: "ALIGNMIDDLE", tooltip: localization.tr("Align Middle"), disabled: !hasSelection)
+                                alignSegment(icon: .alignbottom, active: !vState.mixed && vState.valign == 3, mixed: false, command: "ALIGNBOTTOM", tooltip: localization.tr("Align Bottom"), disabled: !hasSelection)
                             }
                         }
                     }
 
-                    // 4. Appearance Section (41-Color TreeSheets Palette + Custom ColorPicker + Nuvola Symbols)
-                    inspectorSection(title: localization.tr("Cell appearance")) {
+                    // 4. Cell Appearance Section (`Appearance` in `FormatInspector.tsx` lines 20–85)
+                    formatSection(title: localization.tr("Cell appearance")) {
                         appearanceContent(doc: doc, one: one, hasSelection: hasSelection)
                     }
 
-                    // 5. Formula & Content Bar + Tags
-                    inspectorSection(title: localization.tr("Formula bar")) {
+                    // 5. Formula Bar Section (`FormatInspector.tsx` lines 173–193)
+                    formatSection(title: localization.label("Formula bar"), showBottomBorder: false) {
                         VStack(alignment: .leading, spacing: 8) {
                             TextField(
-                                "=SUM(...)",
+                                "",
                                 text: $formulaDraft
                             )
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundStyle(WorkbenchPalette.text)
+                            .padding(.horizontal, 8)
+                            .frame(height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(WorkbenchPalette.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(
+                                        formulaFocused ? WorkbenchPalette.accent : WorkbenchPalette.line,
+                                        lineWidth: formulaFocused ? 1.5 : 1
+                                    )
+                            )
                             .disabled(one == nil)
+                            .opacity(one == nil ? 0.5 : 1.0)
                             .focused($formulaFocused)
+                            .onKeyPress(.return) {
+                                commitFormulaBar()
+                                return .handled
+                            }
+                            .onKeyPress(.escape) {
+                                handleEscapeKey()
+                                return .handled
+                            }
                             .onSubmit {
                                 commitFormulaBar()
                             }
-                            .onExitCommand {
-                                formulaDraft = one?.text ?? ""
-                                formulaFocused = false
-                            }
 
-                            if let doc, !doc.doc.tags.isEmpty || one != nil {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(localization.tr("Tags"))
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
-                                        Spacer()
-                                        if let one, !one.text.isEmpty {
-                                            Button(localization.tr("Add tag")) {
-                                                workbench.runCommand("TAGADD")
+                            if let doc, !doc.doc.tags.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 4) {
+                                        ForEach(doc.doc.tags, id: \.name) { tag in
+                                            Button {
+                                                workbench.runCommand("tag:\(tag.name)")
+                                                workbench.focusActiveCanvas()
+                                            } label: {
+                                                Text(tag.name)
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(Self.swiftUIColor(from: tag.foreground))
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 2)
+                                                    .background(
+                                                        Capsule()
+                                                            .fill(Self.swiftUIColor(from: tag.background))
+                                                    )
+                                                    .overlay(
+                                                        Capsule()
+                                                            .stroke(WorkbenchPalette.line, lineWidth: 0.8)
+                                                    )
                                             }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.mini)
-                                        }
-                                    }
-
-                                    if !doc.doc.tags.isEmpty {
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 4) {
-                                                ForEach(doc.doc.tags, id: \.name) { tag in
-                                                    Button {
-                                                        workbench.runCommand("tag:\(tag.name)")
-                                                    } label: {
-                                                        Text(tag.name)
-                                                            .font(.system(size: 10.5, weight: .medium))
-                                                            .foregroundStyle(Self.swiftUIColor(from: tag.foreground))
-                                                            .padding(.horizontal, 7)
-                                                            .padding(.vertical, 2)
-                                                            .background(
-                                                                Capsule()
-                                                                    .fill(Self.swiftUIColor(from: tag.background))
-                                                            )
-                                                            .overlay(
-                                                                Capsule()
-                                                                    .stroke(Color.primary.opacity(0.18), lineWidth: 0.8)
-                                                            )
-                                                    }
-                                                    .buttonStyle(.plain)
-                                                }
-                                            }
+                                            .buttonStyle(.plain)
                                         }
                                     }
                                 }
@@ -403,341 +243,351 @@ struct FormatInspectorView: View {
                         }
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 16)
             }
         }
-        .frame(width: 276)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: 253)
+        .background(WorkbenchPalette.chrome)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(WorkbenchPalette.line)
+                .frame(width: 1)
+        }
         .onAppear {
             syncDrafts()
+            consumeRequestedPickerIfNeeded()
         }
         .onChange(of: workbench.revisionToken) { _, _ in
             if !formulaFocused {
                 syncDrafts()
             }
+            consumeRequestedPickerIfNeeded()
         }
         .onChange(of: workbench.activeDocumentID) { _, _ in
             syncDrafts()
         }
+        .onChange(of: workbench.formulaFocusToken) { _, _ in
+            formulaFocused = true
+        }
+        .onKeyPress(.escape) {
+            handleEscapeKey()
+            return .handled
+        }
+        .onExitCommand {
+            handleEscapeKey()
+        }
+    }
+
+    // MARK: - Two-Stage Escape & Formula Commit (`FormatInspector.tsx` lines 41–47, 149–151, 178–191)
+
+    private func handleEscapeKey() {
+        if expandedAppearancePicker != nil {
+            // Stage 1: Close ONLY the open swatch popover first!
+            expandedAppearancePicker = nil
+            return
+        }
+        if formulaFocused {
+            formulaDraft = workbench.activeDocument?.one?.text ?? ""
+            formulaFocused = false
+            workbench.focusActiveCanvas()
+            return
+        }
+        // Stage 2: Close the Format Inspector and restore keyboard focus to the active MetalCanvasView!
+        workbench.closeInspector()
+    }
+
+    private func consumeRequestedPickerIfNeeded() {
+        if let requested = workbench.requestedInspectorPicker {
+            expandedAppearancePicker = requested
+            workbench.requestedInspectorPicker = nil
+        }
     }
 
     private func syncDrafts() {
-        let one = workbench.activeDocument?.one
-        formulaDraft = one?.text ?? ""
-        noteDraft = one?.note ?? ""
+        formulaDraft = workbench.activeDocument?.one?.text ?? ""
     }
 
     private func commitFormulaBar() {
+        defer {
+            formulaFocused = false
+            workbench.focusActiveCanvas()
+        }
         guard let doc = workbench.activeDocument,
               let path = doc.onePath,
-              let current = doc.one,
-              formulaDraft != current.text else {
+              let current = doc.one else {
             return
         }
         let nextText = formulaDraft
-        doc.change {
-            doc.doc.root.modifyCell(at: path) { cell in
-                TreeSheetsRichText.updateText(&cell, next: nextText)
-                cell.type = SheetDocument.editedType(for: cell)
+        if nextText != current.text {
+            doc.change {
+                doc.doc.root.modifyCell(at: path) { cell in
+                    TreeSheetsRichText.updateText(&cell, next: nextText)
+                    if cell.type == 0 || cell.type == 6 {
+                        cell.type = (nextText.hasPrefix("=") && nextText.utf16.count > 1) ? 6 : 0
+                    }
+                }
             }
+            workbench.syncLinkedViews(from: doc)
+            workbench.bumpRevision()
         }
-        workbench.bumpRevision()
     }
 
-    // MARK: - Subviews
+    // MARK: - Section & Segmented Layout Helpers (`style.css` lines 118–128)
 
     @ViewBuilder
-    private func inspectorSection<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func formatSection<Content: View>(
+        title: String,
+        showBottomBorder: Bool = true,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(WorkbenchPalette.text)
             content()
-            Divider()
-                .padding(.top, 4)
+        }
+        .padding(.vertical, 15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            if showBottomBorder {
+                Rectangle()
+                    .fill(WorkbenchPalette.line)
+                    .frame(height: 1)
+            }
         }
     }
 
-    private func styleToggleButton(
-        label: String,
-        font: Font,
-        underline: Bool = false,
-        strikethrough: Bool = false,
+    @ViewBuilder
+    private func segmentedBar<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 2) {
+            content()
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(WorkbenchPalette.subtle)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(WorkbenchPalette.line, lineWidth: 1)
+        )
+    }
+
+    private func styleSegment(
+        icon: WorkbenchIconKind,
         state: FormattingState,
         command: String,
         tooltip: String,
         disabled: Bool
     ) -> some View {
-        Button {
-            let recursive = NSEvent.modifierFlags.contains(.shift)
+        WorkbenchToolButton(
+            icon: icon,
+            tooltip: tooltip,
+            pressed: state == .on,
+            mixed: state == .mixed,
+            disabled: disabled,
+            segmented: true,
+            height: 25,
+            iconSize: 15
+        ) { recursive in
             workbench.runCommand(command, recursive: recursive)
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Text(label)
-                    .font(font)
-                    .underline(underline)
-                    .strikethrough(strikethrough)
-                    .frame(maxWidth: .infinity, minHeight: 26)
-
-                if state == .mixed {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 5, height: 5)
-                        .padding(3)
-                }
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(
-                        state == .on
-                            ? Color.accentColor.opacity(0.24)
-                            : (state == .mixed ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.05))
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(state != .off ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 1)
-            )
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1.0)
-        .help(tooltip)
     }
 
-    private func alignButton(
-        symbol: String,
-        badge: String? = nil,
+    private func alignSegment(
+        icon: WorkbenchIconKind,
         active: Bool,
         mixed: Bool,
         command: String,
         tooltip: String,
         disabled: Bool
     ) -> some View {
-        Button {
-            let recursive = NSEvent.modifierFlags.contains(.shift)
+        WorkbenchToolButton(
+            icon: icon,
+            tooltip: tooltip,
+            pressed: active,
+            mixed: mixed,
+            disabled: disabled,
+            segmented: true,
+            height: 25,
+            iconSize: 15
+        ) { recursive in
             workbench.runCommand(command, recursive: recursive)
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12))
-                    .frame(maxWidth: .infinity, minHeight: 25)
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .padding(.trailing, 3)
-                        .padding(.bottom, 1)
-                }
-                if mixed {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 4, height: 4)
-                        .padding(2)
-                }
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(active ? Color.accentColor.opacity(0.24) : Color.primary.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 1)
-            )
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1.0)
-        .help(tooltip)
     }
 
-    private func drawModeButton(title: String, drawValue: UInt8, current: UInt8?, command: String, disabled: Bool) -> some View {
-        let isActive = (current == drawValue)
-        return Button {
-            workbench.runCommand(command)
-        } label: {
-            Text(title)
-                .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(isActive ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05))
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1.0)
-    }
+    // MARK: - 2×2 Swatches + Inline `.picker-pop` (`FormatInspector.tsx` lines 20–85 & `style.css` lines 130–143)
 
     @ViewBuilder
     private func appearanceContent(doc: SheetDocument?, one: Cell?, hasSelection: Bool) -> some View {
         let tagColors = (doc != nil && one != nil) ? doc!.doc.tagColors(for: one!.text) : nil
         let fillNative = tagColors?.background ?? one?.background ?? workbench.settings.cellColor
         let textNative = tagColors?.foreground ?? one?.color ?? workbench.settings.textColor
-        let borderNative = doc?.grid?.border ?? workbench.settings.borderColor
+        let borderNative = (doc?.doc.selection != nil ? doc?.grid?.border : nil) ?? workbench.settings.borderColor
         let icons = AppResources.allNuvolaIconNames()
+        let currentIconName = workbench.settings.lastIconName.isEmpty ? (icons.first ?? "") : workbench.settings.lastIconName
 
-        VStack(alignment: .leading, spacing: 8) {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                swatchHeaderButton(kind: .cell, title: localization.tr("Cell fill"), color: fillNative, disabled: !hasSelection)
-                swatchHeaderButton(kind: .text, title: localization.tr("Text color"), color: textNative, disabled: !hasSelection)
-                swatchHeaderButton(kind: .border, title: localization.tr("Grid border"), color: borderNative, disabled: !hasSelection)
-                Button {
-                    expandedAppearancePicker = (expandedAppearancePicker == .symbol) ? nil : .symbol
-                } label: {
-                    HStack(spacing: 6) {
-                        if let iconImg = AppResources.nuvolaNSImage(named: workbench.settings.lastIconName.isEmpty ? (icons.first ?? "") : workbench.settings.lastIconName) {
-                            Image(nsImage: iconImg)
-                                .resizable()
-                                .interpolation(.high)
-                                .frame(width: 14, height: 14)
-                        } else {
-                            Image(systemName: "star.square")
-                                .font(.system(size: 12))
-                        }
-                        Text(localization.tr("Symbol"))
-                            .font(.system(size: 11.5))
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(expandedAppearancePicker == .symbol ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(!hasSelection)
-                .opacity(hasSelection ? 1.0 : 0.4)
+        VStack(alignment: .leading, spacing: 7) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                swatchPickerButton(kind: .cell, title: localization.tr("Cell fill"), color: fillNative, disabled: !hasSelection)
+                swatchPickerButton(kind: .text, title: localization.tr("Text color"), color: textNative, disabled: !hasSelection)
+                swatchPickerButton(kind: .border, title: localization.tr("Grid border"), color: borderNative, disabled: !hasSelection)
+                symbolPickerButton(title: localization.tr("Symbol"), iconName: currentIconName, disabled: !hasSelection)
             }
 
             if let activeKind = expandedAppearancePicker, hasSelection {
                 if activeKind == .symbol {
-                    let cols = Array(repeating: GridItem(.fixed(26), spacing: 4), count: 8)
+                    let cols = Array(repeating: GridItem(.flexible(minimum: 22), spacing: 3), count: 8)
                     ScrollView(.vertical, showsIndicators: true) {
-                        LazyVGrid(columns: cols, spacing: 4) {
+                        LazyVGrid(columns: cols, spacing: 3) {
                             ForEach(icons, id: \.self) { iconName in
                                 Button {
-                                    workbench.insertSymbolIcon(named: iconName)
                                     expandedAppearancePicker = nil
+                                    workbench.insertSymbolIcon(named: iconName)
+                                    workbench.focusActiveCanvas()
                                 } label: {
-                                    if let nsImg = AppResources.nuvolaNSImage(named: iconName) {
-                                        Image(nsImage: nsImg)
-                                            .resizable()
-                                            .interpolation(.high)
-                                            .frame(width: 18, height: 18)
-                                            .frame(width: 24, height: 24)
-                                    } else {
-                                        Text("•")
-                                            .frame(width: 24, height: 24)
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 3)
+                                            .stroke(Color.gray.opacity(0.45), lineWidth: 1)
+                                            .frame(height: 22)
+                                        if let nsImg = AppResources.nuvolaNSImage(named: iconName) {
+                                            Image(nsImage: nsImg)
+                                                .resizable()
+                                                .interpolation(.high)
+                                                .scaledToFit()
+                                                .frame(width: 15, height: 15)
+                                        }
                                     }
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .fill(Color.primary.opacity(0.04))
-                                )
                                 .help(iconName)
                             }
                         }
-                        .padding(4)
+                        .padding(7)
                     }
-                    .frame(maxHeight: 168)
+                    .frame(maxHeight: 175)
                     .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(nsColor: .controlBackgroundColor))
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(WorkbenchPalette.surface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(WorkbenchPalette.line, lineWidth: 1)
                     )
                 } else {
                     let colorTarget: ColorTarget = (activeKind == .cell) ? .cell : ((activeKind == .text) ? .text : .border)
-                    let currentNative: UInt32 = (activeKind == .cell) ? fillNative : ((activeKind == .text) ? textNative : borderNative)
-                    let cols = Array(repeating: GridItem(.fixed(22), spacing: 4), count: 9)
+                    let cols = Array(repeating: GridItem(.flexible(minimum: 20), spacing: 3), count: 8)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(localization.tr("Custom color"))
-                                .font(.system(size: 11.5))
-                            Spacer()
-                            ColorPicker(
-                                "",
-                                selection: Binding(
-                                    get: { Self.swiftUIColor(from: currentNative) },
-                                    set: { newColor in
-                                        let native = Self.nativeColor(from: newColor)
-                                        workbench.settings.customColor = native
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text(localization.tr("Custom color"))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(WorkbenchPalette.secondary)
+                                Spacer()
+                                ColorPicker(
+                                    "",
+                                    selection: Binding(
+                                        get: { Self.swiftUIColor(from: workbench.settings.customColor) },
+                                        set: { newColor in
+                                            let native = Self.nativeColor(from: newColor)
+                                            workbench.settings.customColor = native
+                                            let recursive = NSEvent.modifierFlags.contains(.shift)
+                                            workbench.applyColor(native, target: colorTarget, recursive: recursive)
+                                            expandedAppearancePicker = nil
+                                            workbench.focusActiveCanvas()
+                                        }
+                                    ),
+                                    supportsOpacity: false
+                                )
+                                .labelsHidden()
+                            }
+
+                            LazyVGrid(columns: cols, spacing: 3) {
+                                ForEach(TreeSheetsPalette.classicColors, id: \.self) { nativeCol in
+                                    Button {
                                         let recursive = NSEvent.modifierFlags.contains(.shift)
-                                        workbench.applyColor(native, target: colorTarget, recursive: recursive)
+                                        workbench.applyColor(nativeCol, target: colorTarget, recursive: recursive)
+                                        expandedAppearancePicker = nil
+                                        workbench.focusActiveCanvas()
+                                    } label: {
+                                        RoundedRectangle(cornerRadius: 3)
+                                            .fill(Self.swiftUIColor(from: nativeCol))
+                                            .frame(height: 21)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 3)
+                                                    .stroke(Color.gray.opacity(0.45), lineWidth: 1)
+                                            )
                                     }
-                                ),
-                                supportsOpacity: false
-                            )
-                            .labelsHidden()
-                        }
-
-                        LazyVGrid(columns: cols, spacing: 4) {
-                            ForEach(TreeSheetsPalette.classicColors, id: \.self) { nativeCol in
-                                Button {
-                                    let recursive = NSEvent.modifierFlags.contains(.shift)
-                                    workbench.applyColor(nativeCol, target: colorTarget, recursive: recursive)
-                                    expandedAppearancePicker = nil
-                                } label: {
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .fill(Self.swiftUIColor(from: nativeCol))
-                                        .frame(width: 20, height: 18)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 3)
-                                                .stroke(Color.primary.opacity(0.22), lineWidth: 0.75)
-                                        )
+                                    .buttonStyle(.plain)
+                                    .help(TreeSheetsColor.cssHex(nativeCol))
                                 }
-                                .buttonStyle(.plain)
-                                .help(TreeSheetsColor.cssHex(nativeCol))
                             }
                         }
+                        .padding(7)
                     }
-                    .padding(8)
+                    .frame(maxHeight: 175)
                     .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(nsColor: .controlBackgroundColor))
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(WorkbenchPalette.surface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(WorkbenchPalette.line, lineWidth: 1)
                     )
                 }
             }
         }
     }
 
-    private func swatchHeaderButton(
-        kind: AppearancePickerKind,
+    private func swatchPickerButton(
+        kind: InspectorAppearancePickerKind,
         title: String,
         color: UInt32,
         disabled: Bool
     ) -> some View {
-        Button {
-            expandedAppearancePicker = (expandedAppearancePicker == kind) ? nil : kind
-        } label: {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Self.swiftUIColor(from: color))
-                    .frame(width: 14, height: 14)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 3)
-                            .stroke(Color.primary.opacity(0.25), lineWidth: 0.8)
-                    )
-                Text(title)
-                    .font(.system(size: 11.5))
-                    .lineLimit(1)
-                Spacer()
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(expandedAppearancePicker == kind ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-            )
+        let isExpanded = (expandedAppearancePicker == kind)
+        return SwatchButtonContainer(isExpanded: isExpanded, disabled: disabled) {
+            expandedAppearancePicker = isExpanded ? nil : kind
+        } content: {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Self.swiftUIColor(from: color))
+                .frame(width: 15, height: 15)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(Color.gray.opacity(0.55), lineWidth: 1)
+                )
+            Text(title)
+                .font(.system(size: 12))
+                .lineLimit(1)
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1.0)
+    }
+
+    private func symbolPickerButton(
+        title: String,
+        iconName: String,
+        disabled: Bool
+    ) -> some View {
+        let isExpanded = (expandedAppearancePicker == .symbol)
+        return SwatchButtonContainer(isExpanded: isExpanded, disabled: disabled) {
+            expandedAppearancePicker = isExpanded ? nil : .symbol
+        } content: {
+            if let iconImg = AppResources.nuvolaNSImage(named: iconName) {
+                Image(nsImage: iconImg)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 15, height: 15)
+            } else {
+                Image(systemName: "star.square")
+                    .font(.system(size: 13))
+                    .frame(width: 15, height: 15)
+            }
+            Text(title)
+                .font(.system(size: 12))
+                .lineLimit(1)
+        }
     }
 
     // MARK: - Color Conversions (`R024`)
@@ -753,5 +603,42 @@ struct FormatInspectorView: View {
         let g = UInt8(clamping: Int((nsColor.greenComponent * 255.0).rounded()))
         let b = UInt8(clamping: Int((nsColor.blueComponent * 255.0).rounded()))
         return TreeSheetsColor.make(r: r, g: g, b: b)
+    }
+}
+
+private struct SwatchButtonContainer<Content: View>: View {
+    let isExpanded: Bool
+    let disabled: Bool
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var hovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                content()
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(isExpanded ? WorkbenchPalette.accent : WorkbenchPalette.text)
+            .padding(.horizontal, 9)
+            .frame(minHeight: 27)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(
+                        isExpanded
+                            ? WorkbenchPalette.tint
+                            : (hovered && !disabled ? WorkbenchPalette.hover : WorkbenchPalette.surface)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(WorkbenchPalette.line, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1.0)
+        .onHover { hovered = $0 }
     }
 }

@@ -5,6 +5,7 @@ import TreeSheetsCore
 struct ToolbarView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
+    var windowWidth: CGFloat = 1024
 
     private struct BreadcrumbItem: Identifiable {
         let id: Int
@@ -23,7 +24,6 @@ struct ToolbarView: View {
         ]
         guard !view.isEmpty else { return items }
 
-        // Evaluate formulas once for breadcrumb titles (`R079`, `R095`)
         let evaluated = doc.evaluatedFormulas(variables: workbench.variables(for: doc))
         var currentCell = doc.doc.root
         var currentPath: CellPath = []
@@ -50,221 +50,283 @@ struct ToolbarView: View {
         return items
     }
 
+    private var activeViewSignature: String {
+        guard let doc = workbench.activeDocument else { return "" }
+        return "\(doc.id):\(doc.doc.view.map(String.init).joined(separator: "."))"
+    }
+
     var body: some View {
         let doc = workbench.activeDocument
         let _ = workbench.revisionToken
 
-        HStack(spacing: 10) {
-            // Left: Interactive Breadcrumb Location Path Bar (`R079`)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.grid.3x1.folder.badge.plus")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+        let showCaptions = windowWidth > 820
+        let showFileTools = windowWidth > 560
+        let showHistoryTools = windowWidth > 420
+        let horizPad: CGFloat = windowWidth <= 420 ? 5 : (windowWidth <= 820 ? 8 : 12)
+        let groupGap: CGFloat = windowWidth <= 560 ? 3 : (windowWidth <= 820 ? 4 : 7)
+        let crumbMaxW: CGFloat = windowWidth <= 560 ? 90 : min(180, max(96, windowWidth * 0.16))
 
-                    ForEach(breadcrumbItems) { item in
-                        if item.id > 0 {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        if item.isCurrent {
-                            Text(item.title)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5)
-                                        .fill(Color.primary.opacity(0.08))
-                                )
-                        } else {
-                            Button {
-                                guard let active = workbench.activeDocument else { return }
-                                let delta = item.depth - active.doc.view.count
-                                if delta != 0 {
-                                    _ = active.zoom(delta)
-                                    workbench.bumpRevision(persistSession: true)
+        HStack(spacing: groupGap) {
+            // Left: Document Outline Badge + Auto-Scrolling Breadcrumb Location Bar (`Toolbar.tsx` lines 63–98)
+            HStack(spacing: windowWidth <= 560 ? 4 : 9) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(WorkbenchPalette.tint)
+                        .frame(width: 29, height: 29)
+                    ToolIconView(icon: .outline, size: 20)
+                        .foregroundStyle(WorkbenchPalette.accent)
+                }
+
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 3) {
+                            ForEach(breadcrumbItems) { item in
+                                if item.id > 0 {
+                                    ToolIconView(icon: .next, size: 10)
+                                        .foregroundStyle(WorkbenchPalette.secondary)
                                 }
-                            } label: {
-                                Text(item.title)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 3)
+                                if item.isCurrent {
+                                    Text(item.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(WorkbenchPalette.text)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .frame(maxWidth: crumbMaxW, alignment: .leading)
+                                        .padding(.horizontal, 3)
+                                        .padding(.vertical, 2)
+                                        .help(item.title)
+                                        .id("crumb-active")
+                                } else {
+                                    BreadcrumbButton(title: item.title, maxWidth: crumbMaxW) {
+                                        guard let active = workbench.activeDocument else { return }
+                                        let delta = item.depth - active.doc.view.count
+                                        if delta != 0 {
+                                            _ = active.zoom(delta)
+                                            workbench.bumpRevision(persistSession: true)
+                                        }
+                                        workbench.focusActiveCanvas()
+                                    }
+                                    .id("crumb-\(item.id)")
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .help(item.title)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .onAppear {
+                        proxy.scrollTo("crumb-active", anchor: .trailing)
+                    }
+                    .onChange(of: activeViewSignature) { _, _ in
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            proxy.scrollTo("crumb-active", anchor: .trailing)
                         }
                     }
                 }
-                .padding(.horizontal, 4)
             }
-            .frame(minWidth: 140, maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
 
-            // Center/Right: Grouped Native macOS Tool Buttons
-            HStack(spacing: 8) {
-                toolGroup {
-                    toolButton(symbol: "folder", tooltip: "\(localization.tr("Open")) (⌘O)", command: "OPEN")
-                    toolButton(symbol: "square.and.arrow.down", tooltip: "\(localization.tr("Save")) (⌘S)", command: "SAVE")
+            // Right: Tool Groups with Crisp `1pt` Vertical `--line` Separators (`Toolbar.tsx` lines 109–147)
+            HStack(spacing: groupGap) {
+                if showFileTools {
+                    HStack(spacing: 2) {
+                        WorkbenchToolButton(
+                            icon: .folder,
+                            tooltip: "\(localization.tr("Open")) (⌘O)"
+                        ) { recursive in
+                            workbench.runCommand("OPEN", recursive: recursive)
+                        }
+                        WorkbenchToolButton(
+                            icon: .save,
+                            tooltip: "\(localization.tr("Save")) (⌘S)"
+                        ) { recursive in
+                            workbench.runCommand("SAVE", recursive: recursive)
+                        }
+                    }
+                    toolbarSeparator(leadingSpace: groupGap)
                 }
 
-                toolGroup {
-                    toolButton(
-                        symbol: "arrow.uturn.backward",
-                        tooltip: "\(localization.tr("Undo")) (⌘Z)",
-                        command: "UNDO",
-                        disabled: !(doc?.canUndo ?? false)
-                    )
-                    toolButton(
-                        symbol: "arrow.uturn.forward",
-                        tooltip: "\(localization.tr("Redo")) (⇧⌘Z)",
-                        command: "REDO",
-                        disabled: !(doc?.canRedo ?? false)
-                    )
+                if showHistoryTools {
+                    HStack(spacing: 2) {
+                        WorkbenchToolButton(
+                            icon: .undo,
+                            tooltip: "\(localization.tr("Undo")) (⌘Z)",
+                            disabled: !(doc?.canUndo ?? false)
+                        ) { recursive in
+                            workbench.runCommand("UNDO", recursive: recursive)
+                        }
+                        WorkbenchToolButton(
+                            icon: .redo,
+                            tooltip: "\(localization.tr("Redo")) (⇧⌘Z)",
+                            disabled: !(doc?.canRedo ?? false)
+                        ) { recursive in
+                            workbench.runCommand("REDO", recursive: recursive)
+                        }
+                    }
+                    toolbarSeparator(leadingSpace: groupGap)
                 }
 
-                toolGroup {
-                    toolButton(
-                        symbol: "minus.magnifyingglass",
+                HStack(spacing: 2) {
+                    WorkbenchToolButton(
+                        icon: .zoomout,
                         tooltip: localization.tr("Zoom Out"),
-                        command: "ZOOMOUT",
                         disabled: doc?.doc.view.isEmpty ?? true
-                    )
-                    toolButton(
-                        symbol: "plus.magnifyingglass",
-                        tooltip: localization.tr("Zoom In"),
-                        command: "ZOOMIN"
-                    )
+                    ) { recursive in
+                        workbench.runCommand("ZOOMOUT", recursive: recursive)
+                    }
+                    WorkbenchToolButton(
+                        icon: .zoomin,
+                        tooltip: localization.tr("Zoom In")
+                    ) { recursive in
+                        workbench.runCommand("ZOOMIN", recursive: recursive)
+                    }
                 }
 
-                toolGroup {
-                    toolButton(
-                        symbol: "tablecells.badge.ellipsis",
-                        caption: localization.tr("Subgrid"),
-                        tooltip: localization.tr("Add Subgrid"),
-                        command: "ENTERGRID"
-                    )
-                    toolButton(
-                        symbol: "photo.badge.plus",
-                        caption: localization.tr("Image"),
-                        tooltip: localization.tr("Add Image…"),
-                        command: "IMAGE"
-                    )
+                toolbarSeparator(leadingSpace: groupGap)
+
+                HStack(spacing: 2) {
+                    WorkbenchToolButton(
+                        icon: .grid,
+                        caption: showCaptions ? localization.tr("Subgrid") : nil,
+                        tooltip: "\(localization.tr("Add Subgrid")) (⌘G)"
+                    ) { recursive in
+                        workbench.runCommand("ENTERGRID", recursive: recursive)
+                    }
+                    WorkbenchToolButton(
+                        icon: .photo,
+                        caption: showCaptions ? localization.tr("Image") : nil,
+                        tooltip: localization.tr("Add Image…")
+                    ) { recursive in
+                        workbench.runCommand("IMAGE", recursive: recursive)
+                    }
                 }
 
-                toolGroup {
-                    Button {
+                toolbarSeparator(leadingSpace: groupGap)
+
+                HStack(spacing: 2) {
+                    WorkbenchToolButton(
+                        icon: .find,
+                        tooltip: "\(localization.tr("Find in document")) (⌘F)",
+                        pressed: workbench.findMode != nil
+                    ) { _ in
                         if workbench.findMode != nil {
-                            workbench.findMode = nil
-                            workbench.bumpRevision()
+                            workbench.closeFindBar()
                         } else {
                             workbench.runCommand("FIND")
                         }
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 26, height: 24)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5)
-                                    .fill(workbench.findMode != nil ? Color.accentColor.opacity(0.20) : Color.clear)
-                            )
                     }
-                    .buttonStyle(.plain)
-                    .help("\(localization.tr("Find…")) (⌘F)")
 
-                    Button {
-                        workbench.inspectorOpen.toggle()
-                        workbench.bumpRevision(persistSession: true)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sidebar.right")
-                                .font(.system(size: 13, weight: .medium))
-                            Text(localization.tr("Format"))
-                                .font(.system(size: 11, weight: .medium))
+                    WorkbenchToolButton(
+                        icon: .format,
+                        caption: showCaptions ? localization.tr("Format") : nil,
+                        tooltip: localization.tr("Format"),
+                        pressed: workbench.inspectorOpen
+                    ) { _ in
+                        if workbench.inspectorOpen {
+                            workbench.closeInspector()
+                        } else {
+                            workbench.inspectorOpen = true
+                            workbench.bumpRevision(persistSession: true)
                         }
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(workbench.inspectorOpen ? Color.accentColor.opacity(0.20) : Color.clear)
-                        )
                     }
-                    .buttonStyle(.plain)
-                    .help(localization.tr("Toggle Format Inspector"))
 
-                    Menu {
-                        Button(localization.tr("New")) { workbench.runCommand("NEW") }
-                        Button(localization.tr("Save As…")) { workbench.runCommand("SAVEAS") }
-                        Divider()
-                        Button(localization.tr("Copy")) { workbench.runCommand("COPY") }
-                        Button(localization.tr("Paste")) { workbench.runCommand("PASTE") }
-                        Button(localization.tr("Paste Style Only")) { workbench.runCommand("PASTESTYLE") }
-                        Divider()
-                        Button(localization.tr("Split Pane Right")) { workbench.runCommand("SPLITHORIZONTAL") }
-                        Button(localization.tr("Split Pane Down")) { workbench.runCommand("SPLITVERTICAL") }
-                        Divider()
-                        Button(localization.tr("Execute Program")) { workbench.runCommand("EXECUTE") }
-                        Button(localization.tr("Run Lobster Code…")) { workbench.runCommand("RUNSCRIPTCODE") }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 24, height: 24)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help(localization.tr("More actions"))
+                    MoreActionsToolbarMenu(
+                        workbench: workbench,
+                        localization: localization,
+                        includeFileTools: !showFileTools,
+                        includeHistoryTools: !showHistoryTools
+                    )
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.horizontal, horizPad)
+        .frame(height: 48)
+        .background(WorkbenchPalette.chrome)
         .overlay(alignment: .bottom) {
-            Divider()
+            Rectangle()
+                .fill(WorkbenchPalette.line)
+                .frame(height: 1)
         }
     }
 
     @ViewBuilder
-    private func toolGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 2) {
-            content()
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color.primary.opacity(0.04))
-        )
+    private func toolbarSeparator(leadingSpace: CGFloat) -> some View {
+        Rectangle()
+            .fill(WorkbenchPalette.line)
+            .frame(width: 1, height: 20)
+            .padding(.leading, max(0, leadingSpace - 3))
     }
+}
 
-    private func toolButton(
-        symbol: String,
-        caption: String? = nil,
-        tooltip: String,
-        command: String,
-        disabled: Bool = false
-    ) -> some View {
-        Button {
-            let recursive = NSEvent.modifierFlags.contains(.shift)
-            workbench.runCommand(command, recursive: recursive)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .medium))
-                if let caption {
-                    Text(caption)
-                        .font(.system(size: 11, weight: .medium))
-                }
-            }
-            .padding(.horizontal, caption == nil ? 0 : 6)
-            .frame(minWidth: 26, minHeight: 24)
-            .contentShape(Rectangle())
+private struct BreadcrumbButton: View {
+    let title: String
+    let maxWidth: CGFloat
+    let action: () -> Void
+    @State private var hovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(hovered ? WorkbenchPalette.text : WorkbenchPalette.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: maxWidth, alignment: .leading)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(hovered ? WorkbenchPalette.hover : Color.clear)
+                )
         }
         .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.38 : 1.0)
-        .help(tooltip)
+        .onHover { hovered = $0 }
+        .help(title)
+    }
+}
+
+private struct MoreActionsToolbarMenu: View {
+    @ObservedObject var workbench: WorkbenchState
+    @ObservedObject var localization: AppLocalization
+    let includeFileTools: Bool
+    let includeHistoryTools: Bool
+    @State private var hovered: Bool = false
+
+    var body: some View {
+        let doc = workbench.activeDocument
+        Menu {
+            if includeFileTools {
+                Button("\(localization.tr("Open")) (⌘O)") { workbench.runCommand("OPEN") }
+                Button("\(localization.tr("Save")) (⌘S)") { workbench.runCommand("SAVE") }
+                Divider()
+            }
+            if includeHistoryTools {
+                Button("\(localization.tr("Undo")) (⌘Z)") { workbench.runCommand("UNDO") }
+                    .disabled(!(doc?.canUndo ?? false))
+                Button(localization.tr("Redo")) { workbench.runCommand("REDO") }
+                    .disabled(!(doc?.canRedo ?? false))
+                Divider()
+            }
+            Button("\(localization.tr("New")) (⌘N)") { workbench.runCommand("NEW") }
+            Button(localization.tr("Save As…")) { workbench.runCommand("SAVEAS") }
+            Divider()
+            Button("\(localization.tr("Copy")) (⌘C)") { workbench.runCommand("COPY") }
+            Button("\(localization.tr("Paste")) (⌘V)") { workbench.runCommand("PASTE") }
+            Button("\(localization.tr("Paste Style Only")) (⇧⌘V)") { workbench.runCommand("PASTESTYLE") }
+            Divider()
+            Button(localization.tr("Print Preview…")) { workbench.runCommand("PRINTPREVIEW") }
+            Button(localization.tr("Run")) { workbench.runCommand("EXECUTE") }
+        } label: {
+            ToolIconView(icon: .more, size: 18)
+                .foregroundStyle(WorkbenchPalette.text)
+                .frame(width: 30, height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(hovered ? WorkbenchPalette.hover : Color.clear)
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovered = $0 }
+        .help(localization.tr("More actions"))
     }
 }

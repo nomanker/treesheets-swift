@@ -1648,6 +1648,233 @@ final class AgentSocketServer {
             doc.setProtection(prot)
             workbench.bumpRevision()
 
+        case "getMenus":
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["menus"] = AppMenuController.inspectMenuHierarchy(for: workbench)
+            return state
+
+        case "setPreference":
+            guard let prefID = args["id"] as? String, !prefID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing preference id.")
+            }
+            if let desired = args["value"] as? Bool {
+                if workbench.isCommandChecked(prefID) != desired {
+                    workbench.runCommand(prefID)
+                }
+            } else {
+                workbench.runCommand(prefID)
+            }
+
+        case "setShortcut":
+            guard let cmdID = args["id"] as? String, !cmdID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing command id.")
+            }
+            let shortcutStr = (args["shortcut"] as? String) ?? ""
+            workbench.setCustomShortcut(commandID: cmdID, shortcut: shortcutStr)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["effectiveShortcut"] = workbench.effectiveShortcut(for: cmdID)
+            return state
+
+        case "testShortcutEngine":
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            if let rawCombo = args["combo"] as? String {
+                state["normalizedCombo"] = ShortcutManager.combo(rawCombo)
+            }
+            if let rawKey = args["key"] as? String {
+                let code = args["code"] as? String
+                let cmd = (args["cmd"] as? Bool) ?? false
+                let opt = (args["opt"] as? Bool) ?? false
+                let shift = (args["shift"] as? Bool) ?? false
+                let computed = ShortcutManager.shortcut(
+                    key: rawKey,
+                    physicalCode: code,
+                    commandOrControl: cmd,
+                    option: opt,
+                    shift: shift
+                )
+                state["computedShortcut"] = computed
+                state["resolvedCommand"] = workbench.resolveCommand(forNormalizedShortcut: computed) ?? NSNull()
+            }
+            return state
+
+        case "saveTemplate":
+            inspectedPath = nil
+            let templateURL: URL
+            if let existingFile = args["path"] as? String, !existingFile.isEmpty {
+                let u = URL(fileURLWithPath: existingFile).standardizedFileURL
+                workbench.addTemplateFile(at: u)
+                templateURL = u
+            } else {
+                let nameArg = args["name"] as? String
+                templateURL = try workbench.saveCurrentDocumentAsTemplate(named: nameArg)
+            }
+            var state = buildStateInspection(inspectedPath: nil)
+            state["templatePath"] = templateURL.path
+            return state
+
+        case "instantiateTemplate":
+            guard let tplPath = args["path"] as? String, !tplPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing template path.")
+            }
+            inspectedPath = nil
+            workbench.runCommand("template:\(tplPath)")
+
+        case "removeTemplate":
+            guard let tplPath = args["path"] as? String, !tplPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing template path.")
+            }
+            inspectedPath = nil
+            workbench.removeTemplate(path: tplPath)
+
+        case "moveTab":
+            guard let rawSource = args["source"] as? String,
+                  let rawTarget = args["target"] as? String else {
+                throw TreeSheetsError.invalidDimensions("Missing source or target tab.")
+            }
+            let posRaw = (args["position"] as? String) ?? "end"
+            guard let pos = TabDropPosition(rawValue: posRaw) else {
+                throw TreeSheetsError.invalidDimensions("Invalid TabDropPosition '\(posRaw)'.")
+            }
+            guard let srcDoc = resolveDocument(matching: rawSource),
+                  let dstDoc = resolveDocument(matching: rawTarget) else {
+                throw TreeSheetsError.invalidDimensions("Could not resolve source or target tab.")
+            }
+            workbench.moveTab(srcDoc.id, to: dstDoc.id, position: pos)
+
+        case "nudgeSplit":
+            let splitPath = (args["splitPath"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+            let delta = (args["delta"] as? NSNumber)?.doubleValue ?? 0.05
+            workbench.nudgeSplit(at: splitPath, delta: delta)
+
+        case "resizeSplit":
+            let splitPath = (args["splitPath"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+            let fraction = (args["fraction"] as? NSNumber)?.doubleValue ?? 0.5
+            workbench.resizeSplit(at: splitPath, fraction: fraction, persist: true)
+
+        case "activateTab":
+            inspectedPath = nil
+            if let idx = (args["index"] as? NSNumber)?.intValue, idx >= 0, idx < workbench.documents.count {
+                workbench.activateDocument(workbench.documents[idx], focusCanvas: false)
+            } else if let ref = (args["id"] as? String) ?? (args["path"] as? String),
+                      let targetDoc = resolveDocument(matching: ref) {
+                workbench.activateDocument(targetDoc, focusCanvas: false)
+            }
+
+        case "closeTab":
+            inspectedPath = nil
+            let ref = (args["id"] as? String) ?? (args["path"] as? String)
+            let targetDoc = ref.flatMap { resolveDocument(matching: $0) } ?? workbench.activeDocument
+            guard let docToClose = targetDoc else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let fromCloseBox = (args["fromCloseBox"] as? Bool) ?? false
+            if fromCloseBox {
+                workbench.closeTabFromTabBar(docToClose)
+            } else {
+                let response = args["response"] as? String
+                _ = workbench.closeDocument(docToClose, scriptedResponse: response)
+            }
+
+        case "setInlineEdit":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let path = inspectedPath, !path.isEmpty {
+                doc.reveal(path)
+            }
+            let text = (args["text"] as? String) ?? ""
+            if doc.editing == nil {
+                doc.begin(.all)
+            }
+            doc.edit(text)
+            let utf16Len = doc.one?.text.utf16.count ?? 0
+            if let cStart = (args["caretStart"] as? NSNumber)?.intValue {
+                let lo = max(0, min(utf16Len, cStart))
+                let hi = max(lo, min(utf16Len, (args["caretEnd"] as? NSNumber)?.intValue ?? lo))
+                doc.editing?.caret = Caret(start: lo, end: hi, backward: false)
+            }
+            workbench.bumpRevision()
+
+        case "windowCloseButton":
+            let responses = args["responses"] as? [String]
+            let closed = workbench.handleWindowCloseButton(scriptedQuitResponses: responses)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["windowClosed"] = closed
+            return state
+
+        case "windowMinimize":
+            workbench.minimizeWindow()
+
+        case "windowRestore":
+            workbench.restoreWindowFromMinimized()
+
+        case "triggerGlobalHotKey":
+            workbench.toggleWindowViaGlobalHotKey()
+
+        case "requestQuit":
+            let responses = (args["responses"] as? [String]) ?? []
+            let shouldTerminate = (args["terminate"] as? Bool) ?? false
+            let confirmed = workbench.confirmCloseAllDirtyDocuments(scriptedResponses: responses)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["quitConfirmed"] = confirmed
+            if confirmed && shouldTerminate {
+                DispatchQueue.main.async {
+                    NSApp.terminate(nil)
+                }
+            }
+            return state
+
+        case "generatePrintPreview":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            inspectedPath = nil
+            if let paperRaw = args["paper"] as? String, let paper = PrintPaperSize(rawValue: paperRaw) {
+                doc.printing.paper = paper
+            }
+            if let landscape = args["landscape"] as? Bool {
+                doc.printing.landscape = landscape
+            }
+            if let margin = (args["marginMM"] as? NSNumber)?.doubleValue {
+                doc.printing.marginMM = max(0.0, margin)
+            }
+            if let scalePx = (args["scaleWidthPixels"] as? NSNumber)?.doubleValue {
+                doc.printing.scaleWidthPixels = max(0.0, scalePx)
+            }
+            workbench.showPrintPreview = true
+            let pdfData = try workbench.renderVectorPDFData(for: doc, usePrintSettings: true)
+            if let outPath = args["saveToPath"] as? String, !outPath.isEmpty {
+                try WorkbenchState.writeDataAtomically(pdfData, to: URL(fileURLWithPath: outPath))
+            }
+            var pageCount = 0
+            var pageWidth = 0.0
+            var pageHeight = 0.0
+            if let provider = CGDataProvider(data: pdfData as CFData),
+               let cgPDF = CGPDFDocument(provider),
+               let firstPage = cgPDF.page(at: 1) {
+                pageCount = cgPDF.numberOfPages
+                let box = firstPage.getBoxRect(.mediaBox)
+                pageWidth = Double(box.width)
+                pageHeight = Double(box.height)
+            }
+            if (args["closeAfter"] as? Bool) == true {
+                workbench.closePrintPreview()
+            } else {
+                workbench.bumpRevision()
+            }
+            var state = buildStateInspection(inspectedPath: nil)
+            state["printPreviewPDF"] = [
+                "byteCount": pdfData.count,
+                "pageCount": pageCount,
+                "pageWidth": pageWidth,
+                "pageHeight": pageHeight,
+                "paper": doc.printing.paper.rawValue,
+                "landscape": doc.printing.landscape,
+                "marginMM": doc.printing.marginMM,
+                "scaleWidthPixels": doc.printing.scaleWidthPixels
+            ] as [String: Any]
+            return state
+
         case "runCommand":
             let cmdID = (args["id"] as? String) ?? ""
             let recursive = (args["recursive"] as? Bool) ?? false
@@ -1662,11 +1889,23 @@ final class AgentSocketServer {
         return buildStateInspection(inspectedPath: inspectedPath)
     }
 
+    private func resolveDocument(matching identifierOrPath: String) -> SheetDocument? {
+        if let byID = workbench.documents.first(where: { $0.id == identifierOrPath }) {
+            return byID
+        }
+        let stdPath = URL(fileURLWithPath: identifierOrPath).standardizedFileURL.path
+        if let byPath = workbench.documents.first(where: { $0.fileURL?.standardizedFileURL.path == stdPath }) {
+            return byPath
+        }
+        return workbench.documents.first(where: { $0.name == identifierOrPath || $0.name == (identifierOrPath as NSString).lastPathComponent })
+    }
+
     private func buildStateInspection(inspectedPath: CellPath?) -> [String: Any] {
         guard let doc = workbench.activeDocument else {
             return [
                 "windowTitle": workbench.windowTitle,
                 "openCount": 0,
+                "windowMinimized": workbench.isWindowMinimized,
                 "statusMessage": workbench.statusMessage
             ]
         }
@@ -1705,17 +1944,57 @@ final class AgentSocketServer {
         }
 
         let crumbs = TreeSheetsLayout.breadcrumbs(for: doc.doc, formulaResults: evaluated)
+        let editingCaretDict: Any = {
+            guard let editState = doc.editing else { return NSNull() }
+            return [
+                "start": editState.caret.start,
+                "end": editState.caret.end,
+                "backward": editState.caret.backward
+            ] as [String: Any]
+        }()
+
+        let panesArray: [[String: Any]] = (workbench.tabLayout?.groups ?? []).map { group in
+            let tabDocs = group.tabs.compactMap { tid in workbench.documents.first(where: { $0.id == tid }) }
+            let selectedDoc = workbench.documents.first(where: { $0.id == group.selected }) ?? tabDocs.first
+            return [
+                "tabIDs": group.tabs,
+                "tabs": tabDocs.map { $0.fileURL?.standardizedFileURL.path ?? $0.name },
+                "selectedID": group.selected,
+                "selectedFile": selectedDoc?.fileURL?.standardizedFileURL.path ?? selectedDoc?.name ?? "",
+                "view": selectedDoc?.doc.view ?? [],
+                "isFocusedPane": group.selected == doc.id
+            ]
+        }
+
+        let rootFraction = workbench.splitFraction(at: [])
+        let s = workbench.settings
+        let prefsDict: [String: Bool] = [
+            "MINCLOSE": s.minimizeOnClose,
+            "SAVEDISMISS": s.saveOnDeactivate,
+            "STARTMINIMIZED": s.startMinimized,
+            "GLOBALKEY": s.globalHotKey,
+            "AUTOSAVE": s.autoSaveRecovery,
+            "FSWATCH": s.autoReloadFiles,
+            "MAKEBAKS": s.backupOnSave,
+            "SHOWTBAR": s.showToolbar,
+            "SHOWSBAR": s.showStatusBar,
+            "BOTTOMTABS": s.bottomTabs
+        ]
 
         return [
             "windowTitle": workbench.windowTitle,
             "language": workbench.localization.resolvedCatalog,
             "openCount": workbench.documents.count,
             "paneCount": workbench.tabLayout?.groups.count ?? 1,
+            "panes": panesArray,
+            "splitFraction": rootFraction ?? NSNull(),
+            "splitPercent": rootFraction.map { Int(($0 * 100.0).rounded()) } ?? NSNull(),
             "documentID": doc.id,
             "documentName": doc.name,
             "filePath": doc.fileURL?.path ?? "",
             "dirty": doc.dirty,
             "modifiedMark": doc.modifiedMark,
+            "hasRecoveryCopy": workbench.hasRecoveryCopy(for: doc),
             "protected": doc.protection != nil,
             "view": doc.doc.view,
             "breadcrumbs": crumbs,
@@ -1727,8 +2006,19 @@ final class AgentSocketServer {
             "note": targetNote,
             "isEditing": doc.editing != nil,
             "editingText": (doc.editing != nil) ? (doc.one?.text ?? "") : NSNull(),
+            "editingCaret": editingCaretDict,
             "photo": photoDict,
-            "statusMessage": workbench.statusMessage
+            "statusMessage": workbench.statusMessage,
+            "statusBarFields": workbench.statusBarFields(for: doc),
+            "windowMinimized": workbench.isWindowMinimized,
+            "globalHotKeyRegistered": workbench.globalHotKeyController.isRegistered,
+            "findMode": workbench.findMode?.rawValue ?? NSNull(),
+            "inspectorOpen": workbench.inspectorOpen,
+            "printPreviewOpen": workbench.showPrintPreview,
+            "preferences": prefsDict,
+            "shortcuts": workbench.settings.shortcuts,
+            "templates": workbench.settings.templates,
+            "userScripts": workbench.settings.userScripts
         ]
     }
 }

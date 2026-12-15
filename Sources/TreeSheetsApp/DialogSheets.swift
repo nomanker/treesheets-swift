@@ -16,11 +16,17 @@ struct WorkbenchDialogSheetView: View {
     @State private var noteText: String = ""
     @State private var intValue1: Int = 10
     @State private var intValue2: Int = 10
+    @State private var syncColumnsWithRows: Bool = true
     @State private var selectedPaper: PrintPaperSize = .a4
     @State private var landscapeToggle: Bool = false
     @State private var marginText: String = "0"
     @State private var printScaleText: String = "0"
     @State private var selectedTag: String = ""
+    @State private var selectedListValue: String = ""
+    @State private var shortcutCommandID: String = "NEW"
+    @State private var shortcutKeyInput: String = ""
+    @State private var isRecordingKeystroke: Bool = false
+    @State private var keyRecorderMonitor: Any? = nil
     @State private var colorSelection: Color = .white
     @State private var scriptCode: String = ""
     @State private var errorBanner: String = ""
@@ -41,18 +47,24 @@ struct WorkbenchDialogSheetView: View {
         .onAppear {
             initializeFields()
         }
+        .onDisappear {
+            stopRecordingKeystroke()
+        }
     }
 
     private var minDialogWidth: CGFloat {
         switch dialog {
         case .lobsterScriptRunner: return 540
+        case .customizeShortcuts: return 460
         case .editNote: return 440
         default: return 380
         }
     }
 
     private func closeSheet() {
+        stopRecordingKeystroke()
         workbench.activeDialog = nil
+        workbench.focusActiveCanvas()
     }
 
     private func initializeFields() {
@@ -80,6 +92,7 @@ struct WorkbenchDialogSheetView: View {
         case .gridSizePrompt:
             intValue1 = 10
             intValue2 = 10
+            syncColumnsWithRows = true
         case .pageSetup(let settings):
             selectedPaper = settings.paper
             landscapeToggle = settings.landscape
@@ -89,6 +102,21 @@ struct WorkbenchDialogSheetView: View {
             textFieldInput = "\(val)"
         case .backgroundColorPrompt(let current):
             colorSelection = FormatInspectorView.swiftUIColor(from: current)
+        case .customColorPrompt(let current):
+            colorSelection = FormatInspectorView.swiftUIColor(from: current)
+        case .fontPrompt(let isFixed):
+            textFieldInput = isFixed ? workbench.settings.viewOptions.fixedFont : workbench.settings.viewOptions.font
+            intValue1 = Int(workbench.settings.viewOptions.baseSize.rounded())
+        case .customizeShortcuts:
+            shortcutCommandID = "NEW"
+            shortcutKeyInput = workbench.effectiveShortcut(for: "NEW")
+        case .removeFromList(_, let items):
+            selectedListValue = items.first ?? ""
+        case .saveTemplateNamePrompt(let suggestedName):
+            textFieldInput = suggestedName
+        case .openExamplePicker:
+            let examples = AppResources.allExampleNames()
+            selectedListValue = examples.contains("todo_calendar.cts") ? "todo_calendar.cts" : (examples.first ?? "")
         case .lobsterScriptRunner(let initialCode):
             scriptCode = initialCode
         case .dirtyReloadConflict:
@@ -264,8 +292,30 @@ struct WorkbenchDialogSheetView: View {
         case .gridSizePrompt(let isSubgrid):
             Text(isSubgrid ? localization.tr("New subgrid") : localization.tr("New Sheet"))
                 .font(.headline)
-            Stepper("\(localization.tr("Columns")): \(intValue1)", value: $intValue1, in: 1...50)
-            Stepper("\(localization.tr("Rows")): \(intValue2)", value: $intValue2, in: 1...50)
+            Stepper(
+                "\(localization.tr("Rows")): \(intValue2)",
+                value: Binding(
+                    get: { intValue2 },
+                    set: { next in
+                        intValue2 = next
+                        if syncColumnsWithRows {
+                            intValue1 = next
+                        }
+                    }
+                ),
+                in: 1...50
+            )
+            Stepper(
+                "\(localization.tr("Columns")): \(intValue1)",
+                value: Binding(
+                    get: { intValue1 },
+                    set: { next in
+                        syncColumnsWithRows = false
+                        intValue1 = next
+                    }
+                ),
+                in: 1...50
+            )
             dialogButtons(primaryTitle: localization.tr("OK")) {
                 if isSubgrid {
                     try? workbench.activeDocument?.enterGrid(
@@ -354,6 +404,134 @@ struct WorkbenchDialogSheetView: View {
                 closeSheet()
             }
 
+        case .customColorPrompt:
+            Text(localization.tr("Colors…"))
+                .font(.headline)
+            ColorPicker(localization.tr("Custom color"), selection: $colorSelection, supportsOpacity: false)
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                workbench.settings.customColor = FormatInspectorView.nativeColor(from: colorSelection)
+                workbench.savePreferences()
+                workbench.bumpRevision()
+                closeSheet()
+            }
+
+        case .fontPrompt(let isFixed):
+            Text(isFixed ? localization.tr("Typewriter Font…") : localization.tr("Font…"))
+                .font(.headline)
+            TextField(localization.tr("Font"), text: $textFieldInput)
+                .textFieldStyle(.roundedBorder)
+            Stepper("\(localization.tr("Size")): \(intValue1)", value: $intValue1, in: 10...20)
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                let trimmed = textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    if isFixed {
+                        workbench.settings.viewOptions.fixedFont = trimmed
+                    } else {
+                        workbench.settings.viewOptions.font = trimmed
+                    }
+                }
+                workbench.settings.viewOptions.baseSize = Double(max(10, min(20, intValue1)))
+                workbench.savePreferences()
+                workbench.bumpRevision()
+                closeSheet()
+            }
+
+        case .customizeShortcuts:
+            let commands = AppMenuController.customizableCommands(localization: localization)
+            Text(localization.tr("Customize Shortcuts…"))
+                .font(.headline)
+
+            Picker(localization.tr("Command"), selection: $shortcutCommandID) {
+                ForEach(commands, id: \.id) { entry in
+                    let current = workbench.effectiveShortcut(for: entry.id)
+                    let suffix = current.isEmpty ? "" : " (\(ShortcutManager.displayString(for: current)))"
+                    Text("\(entry.title)\(suffix)").tag(entry.id)
+                }
+            }
+            .onChange(of: shortcutCommandID) { _, nextID in
+                shortcutKeyInput = workbench.effectiveShortcut(for: nextID)
+            }
+
+            HStack(spacing: 8) {
+                TextField(localization.tr("Shortcut (e.g. CTRL+SHIFT+F4 or CTRL+SHIFT++)"), text: $shortcutKeyInput)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12.5, design: .monospaced))
+
+                Button(isRecordingKeystroke ? localization.tr("Press keys…") : localization.tr("Record Key")) {
+                    toggleRecordKeystroke()
+                }
+
+                Button(localization.tr("Clear")) {
+                    shortcutKeyInput = ""
+                }
+            }
+
+            HStack {
+                if !workbench.settings.shortcuts.isEmpty {
+                    Button(localization.tr("Reset All"), role: .destructive) {
+                        workbench.resetAllCustomShortcuts()
+                        shortcutKeyInput = workbench.effectiveShortcut(for: shortcutCommandID)
+                    }
+                }
+                Spacer()
+                Button(localization.tr("Cancel"), role: .cancel) {
+                    closeSheet()
+                }
+                Button(localization.tr("Apply")) {
+                    workbench.setCustomShortcut(commandID: shortcutCommandID, shortcut: shortcutKeyInput)
+                    closeSheet()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+
+        case .removeFromList(let kind, let items):
+            Text(kind == .template ? localization.tr("Remove Template…") : localization.tr("Remove Script from Menu…"))
+                .font(.headline)
+            Picker(localization.tr("File"), selection: $selectedListValue) {
+                ForEach(items, id: \.self) { item in
+                    Text((item as NSString).lastPathComponent).tag(item)
+                }
+            }
+            dialogButtons(primaryTitle: localization.tr("OK")) {
+                if kind == .template {
+                    workbench.removeTemplate(path: selectedListValue)
+                } else {
+                    workbench.settings.userScripts.removeAll { $0 == selectedListValue }
+                    workbench.savePreferences()
+                    workbench.rebuildMenus?()
+                }
+                workbench.bumpRevision()
+                closeSheet()
+            }
+
+        case .saveTemplateNamePrompt:
+            Text(localization.tr("Save Current Document as Template…"))
+                .font(.headline)
+            TextField(localization.tr("Template name"), text: $textFieldInput)
+                .textFieldStyle(.roundedBorder)
+            dialogButtons(primaryTitle: localization.tr("Save")) {
+                do {
+                    _ = try workbench.saveCurrentDocumentAsTemplate(named: textFieldInput)
+                    closeSheet()
+                } catch {
+                    errorBanner = error.localizedDescription
+                }
+            }
+
+        case .openExamplePicker:
+            let examples = AppResources.allExampleNames()
+            Text(localization.tr("Open example..."))
+                .font(.headline)
+            Picker(localization.tr("File"), selection: $selectedListValue) {
+                ForEach(examples, id: \.self) { ex in
+                    Text(ex).tag(ex)
+                }
+            }
+            dialogButtons(primaryTitle: localization.tr("OK")) {
+                _ = try? workbench.openExample(named: selectedListValue)
+                closeSheet()
+            }
+
         case .lobsterScriptRunner:
             HStack {
                 Text(localization.tr("Run Lobster Code…"))
@@ -430,6 +608,34 @@ struct WorkbenchDialogSheetView: View {
             }
             .keyboardShortcut(.defaultAction)
         }
+    }
+
+    private func toggleRecordKeystroke() {
+        if isRecordingKeystroke {
+            stopRecordingKeystroke()
+            return
+        }
+        isRecordingKeystroke = true
+        keyRecorderMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let recorded = ShortcutManager.shortcut(from: event)
+            if recorded == "ESC" {
+                stopRecordingKeystroke()
+                return nil
+            }
+            if !recorded.isEmpty {
+                shortcutKeyInput = recorded
+                stopRecordingKeystroke()
+            }
+            return nil
+        }
+    }
+
+    private func stopRecordingKeystroke() {
+        if let mon = keyRecorderMonitor {
+            NSEvent.removeMonitor(mon)
+            keyRecorderMonitor = nil
+        }
+        isRecordingKeystroke = false
     }
 
     private func submitOpenEncrypted(fileURL: URL, data: Data, isReload: Bool) {

@@ -15,10 +15,14 @@ enum AppResources {
             guard let url else { return }
             let standardized = url.standardizedFileURL
             var isDir: ObjCBool = false
-            if fm.fileExists(atPath: standardized.path, isDirectory: &isDir), isDir.boolValue {
-                if !roots.contains(standardized) {
-                    roots.append(standardized)
-                }
+            guard fm.fileExists(atPath: standardized.path, isDirectory: &isDir), isDir.boolValue else {
+                return
+            }
+            let hasAssets = fm.fileExists(atPath: standardized.appendingPathComponent("examples").path)
+                || fm.fileExists(atPath: standardized.appendingPathComponent("scripts").path)
+                || fm.fileExists(atPath: standardized.appendingPathComponent("images").path)
+            if hasAssets && !roots.contains(standardized) {
+                roots.append(standardized)
             }
         }
 

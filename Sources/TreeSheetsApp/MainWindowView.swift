@@ -14,123 +14,167 @@ struct MainWindowView: View {
     var body: some View {
         let _ = workbench.revisionToken
 
-        VStack(spacing: 0) {
-            if workbench.settings.showToolbar {
-                ToolbarView(workbench: workbench, localization: localization)
-            }
+        GeometryReader { geo in
+            let windowWidth = max(320, geo.size.width)
+            let overlayInspector = (windowWidth <= 720)
 
-            if workbench.findMode != nil {
-                FindBarView(workbench: workbench, localization: localization)
-            }
+            VStack(spacing: 0) {
+                if workbench.settings.showToolbar {
+                    ToolbarView(
+                        workbench: workbench,
+                        localization: localization,
+                        windowWidth: windowWidth
+                    )
+                }
 
-            HStack(spacing: 0) {
-                SplitNotebookView(workbench: workbench, localization: localization)
+                if workbench.findMode != nil {
+                    FindBarView(
+                        workbench: workbench,
+                        localization: localization,
+                        windowWidth: windowWidth
+                    )
+                }
+
+                // Workspace (`style.css` lines 87, 155–157)
+                ZStack(alignment: .trailing) {
+                    HStack(spacing: 0) {
+                        SplitNotebookView(workbench: workbench, localization: localization)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if workbench.inspectorOpen && !overlayInspector {
+                            FormatInspectorView(workbench: workbench, localization: localization)
+                        }
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if workbench.inspectorOpen {
-                    Divider()
-                    FormatInspectorView(workbench: workbench, localization: localization)
+                    if workbench.inspectorOpen && overlayInspector {
+                        FormatInspectorView(workbench: workbench, localization: localization)
+                            .frame(maxWidth: min(253, windowWidth * 0.85))
+                            .shadow(color: Color.black.opacity(0.22), radius: 11, x: -2, y: 4)
+                            .zIndex(5)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if workbench.settings.showStatusBar {
+                    StatusBarView(
+                        workbench: workbench,
+                        localization: localization,
+                        windowWidth: windowWidth
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if workbench.settings.showStatusBar {
-                Divider()
-                StatusBarView(workbench: workbench, localization: localization)
-            }
+            .background(WorkbenchPalette.chrome)
         }
-        .frame(minWidth: 680, minHeight: 460)
-        .sheet(item: $workbench.activeDialog) { dialog in
+        .frame(minWidth: 380, minHeight: 360)
+        .sheet(
+            item: $workbench.activeDialog,
+            onDismiss: {
+                workbench.focusActiveCanvas()
+            }
+        ) { dialog in
             WorkbenchDialogSheetView(
                 workbench: workbench,
                 localization: localization,
                 dialog: dialog
             )
         }
+        .sheet(
+            isPresented: $workbench.showPrintPreview,
+            onDismiss: {
+                workbench.focusActiveCanvas()
+            }
+        ) {
+            PrintPreviewSheetView(
+                workbench: workbench,
+                localization: localization
+            )
+        }
     }
 }
+
+// MARK: - 1:1 `main.tsx` Status Bar (`StatusBar()` lines 111–149 & `style.css` lines 389–410)
 
 private struct StatusBarView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
+    var windowWidth: CGFloat = 1024
 
     var body: some View {
         let _ = workbench.revisionToken
         let doc = workbench.activeDocument
-        let sel = doc?.doc.selection
-        let grid = doc?.grid
-        let one = doc?.one
+        let fields = workbench.statusBarFields(for: doc)
 
-        HStack(spacing: 12) {
-            // Left: Cell Coordinates, Column Width, Relative Size
-            if let sel, let grid {
-                let coordStr = sel.w <= 1 && sel.h <= 1
-                    ? "(\(sel.x + 1), \(sel.y + 1))"
-                    : "(\(sel.x + 1), \(sel.y + 1)) [\(sel.w)×\(sel.h)]"
-                Label(coordStr, systemImage: "tablecells")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 14) {
+            // Field 0: `wb.status` (left, flex: 1) + active filter pill if filtered
+            HStack(spacing: 8) {
+                Text(fields[0])
+                    .font(.system(size: 11))
+                    .foregroundStyle(WorkbenchPalette.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                let colW = (sel.x >= 0 && sel.x < grid.widths.count)
-                    ? grid.widths[sel.x]
-                    : workbench.settings.defaultColumnWidth
-                Text("W: \(colW)px")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
-            if let one {
-                Text("Size: \(Int(-one.size))")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
-            if let doc, doc.filtered != nil {
-                HStack(spacing: 4) {
-                    Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                        .font(.system(size: 11))
-                    Text("\(localization.tr("Filter active")) (\(doc.filtered?.count ?? 0))")
-                        .font(.system(size: 11, weight: .medium))
-                    Button {
-                        workbench.runCommand("FILTERCLEAR")
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
+                if let doc, doc.filtered != nil {
+                    HStack(spacing: 4) {
+                        Image(systemName: "line.3.horizontal.decrease.circle.fill")
                             .font(.system(size: 10))
+                        Text("\(localization.tr("Filter active")) (\(doc.filtered?.count ?? 0))")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Button {
+                            workbench.runCommand("FILTEROFF")
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 9.5))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .foregroundStyle(WorkbenchPalette.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule()
+                            .fill(WorkbenchPalette.tint)
+                    )
                 }
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(
-                    Capsule()
-                        .fill(Color.accentColor.opacity(0.12))
-                )
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Field 1: `Edited <LocaleDate> <LocaleTime>` (hidden at <= 560pt per `style.css` line 409)
+            if windowWidth > 560, !fields[1].isEmpty {
+                statusSpan(fields[1])
             }
 
-            if doc?.protection != nil {
-                Label("Encrypted", systemImage: "lock.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+            // Field 2: `Width <min>` or `Width <min>-<max>`
+            if !fields[2].isEmpty {
+                statusSpan(fields[2])
             }
 
-            if workbench.agentServerRunning {
-                Label("Agent", systemImage: "bolt.horizontal.circle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.green)
+            // Field 3: `Size <min>` or `Size <min>-<max>`
+            if !fields[3].isEmpty {
+                statusSpan(fields[3])
             }
 
-            Spacer()
-
-            // Right: Lobster Script / Workbench Status Message
-            Text(workbench.statusMessage.isEmpty ? localization.tr("Ready") : workbench.statusMessage)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            // Field 4: `<N> characters` or `<w * h> cells`
+            if !fields[4].isEmpty {
+                statusSpan(fields[4])
+            }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 24)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .padding(.horizontal, 11)
+        .frame(height: 23)
+        .background(WorkbenchPalette.chrome)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(WorkbenchPalette.line)
+                .frame(height: 1)
+        }
+    }
+
+    private func statusSpan(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(WorkbenchPalette.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
     }
 }

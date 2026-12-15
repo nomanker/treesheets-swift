@@ -3,15 +3,191 @@ import Combine
 import Foundation
 import TreeSheetsCore
 
-/// Builds and dynamically validates the complete native macOS `NSMenu` bar (`R054`, `R055`, `R056`).
+/// Builds and dynamically validates the complete native macOS `NSMenu` bar aligned 1:1 with upstream TreeSheets (`menus.ts` & `tsframe.h`).
+/// Top-level hierarchy: `TreeSheets`, `File`, `Edit`, `Search`, `View`, `Options`, `Script`, `Program`, `Window`, `Help`.
 @MainActor
 final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
     private unowned let workbench: WorkbenchState
     private var cancellables = Set<AnyCancellable>()
 
+    /// Default shortcuts catalog matching `tsframe.h` / `menus.ts` (`CTRL` = `⌘` on macOS).
+    static let defaultShortcuts: [String: String] = [
+        "NEW": "CTRL+N",
+        "OPEN": "CTRL+O",
+        "CLOSE": "CTRL+W",
+        "SAVE": "CTRL+S",
+        "SAVEAS": "CTRL+SHIFT+S",
+        "SAVEALL": "CTRL+ALT+S",
+        "PAGESETUP": "CTRL+SHIFT+P",
+        "PRINTPREVIEW": "CTRL+ALT+P",
+        "PRINT": "CTRL+P",
+        "UNDO": "CTRL+Z",
+        "REDO": "CTRL+SHIFT+Z",
+        "CUT": "CTRL+X",
+        "COPY": "CTRL+C",
+        "PASTE": "CTRL+V",
+        "COPYWI": "CTRL+ALT+C",
+        "PASTESTYLE": "CTRL+SHIFT+V",
+        "PASTETSV": "CTRL+ALT+V",
+        "COLLAPSE": "CTRL+L",
+        "EDITNOTE": "CTRL+E",
+        "ENTERGRID": "CTRL+G",
+        "ENTERGRIDN": "CTRL+SHIFT+ENTER",
+        "WRAP": "F9",
+        "FOLD": "CTRL+F10",
+        "FOLDALL": "CTRL+SHIFT+F10",
+        "UNFOLDALL": "CTRL+ALT+F10",
+        "SELECTALL": "CTRL+A",
+        "LINK": "F6",
+        "LINKREV": "SHIFT+F6",
+        "LINKIMG": "F7",
+        "LINKIMGREV": "SHIFT+F7",
+        "TRANSPOSE": "CTRL+SHIFT+T",
+        "HSWAP": "F8",
+        "V_GS": "CTRL+1",
+        "V_BS": "CTRL+2",
+        "V_LS": "CTRL+3",
+        "H_GS": "CTRL+4",
+        "H_BS": "CTRL+5",
+        "H_LS": "CTRL+6",
+        "GS": "CTRL+7",
+        "BS": "CTRL+8",
+        "LS": "CTRL+9",
+        "TEXTGRID": "CTRL+0",
+        "LASTIMAGE": "SHIFT+ALT+I",
+        "BROWSE": "F5",
+        "BROWSEF": "F4",
+        "HYPERLINK": "CTRL+K",
+        "ENTERCELL_JUMPTOEND": "F2",
+        "SPLITCELL": "ALT+SHIFT+ENTER",
+        "INCSIZE": "SHIFT+PGUP",
+        "DECSIZE": "SHIFT+PGDN",
+        "INCSIZENH": "CTRL+SHIFT+PGUP",
+        "DECSIZENH": "CTRL+SHIFT+PGDN",
+        "RESETSIZE": "CTRL+SHIFT+S",
+        "MINISIZE": "CTRL+SHIFT+M",
+        "INCWIDTH": "ALT+PGUP",
+        "DECWIDTH": "ALT+PGDN",
+        "INCWIDTHNH": "CTRL+ALT+PGUP",
+        "DECWIDTHNH": "CTRL+ALT+PGDN",
+        "RESETWIDTH": "CTRL+R",
+        "BOLD": "CTRL+B",
+        "ITALIC": "CTRL+I",
+        "TT": "CTRL+ALT+T",
+        "UNDERLINE": "CTRL+U",
+        "STRIKETHROUGH": "CTRL+T",
+        "TOGGLECHECK": "CTRL+SHIFT+X",
+        "ALIGNAUTO": "CTRL+SHIFT+D",
+        "ALIGNLEFT": "CTRL+SHIFT+L",
+        "ALIGNCENTER": "CTRL+SHIFT+E",
+        "ALIGNRIGHT": "CTRL+SHIFT+R",
+        "ALIGNTOP": "CTRL+SHIFT+Y",
+        "ALIGNMIDDLE": "CTRL+SHIFT+H",
+        "ALIGNBOTTOM": "CTRL+SHIFT+N",
+        "RESETSTYLE": "CTRL+SHIFT+K",
+        "RESETCOLOR": "CTRL+SHIFT+C",
+        "LASTCELLCOLOR": "SHIFT+ALT+C",
+        "LASTTEXTCOLOR": "SHIFT+ALT+T",
+        "LASTBORDCOLOR": "SHIFT+ALT+B",
+        "OPENCELLCOLOR": "SHIFT+ALT+F9",
+        "OPENTEXTCOLOR": "SHIFT+ALT+F10",
+        "OPENBORDCOLOR": "SHIFT+ALT+F11",
+        "OPENIMGDROPDOWN": "SHIFT+ALT+F12",
+        "BORD0": "CTRL+SHIFT+9",
+        "BORD1": "CTRL+SHIFT+1",
+        "BORD2": "CTRL+SHIFT+2",
+        "BORD3": "CTRL+SHIFT+3",
+        "BORD4": "CTRL+SHIFT+4",
+        "BORD5": "CTRL+SHIFT+5",
+        "FIND": "CTRL+F",
+        "SEARCHNEXT": "F3",
+        "SEARCHPREV": "SHIFT+F3",
+        "REPLACE": "CTRL+ALT+F",
+        "REPLACEONCE": "CTRL+SHIFT+J",
+        "REPLACEONCEJ": "CTRL+J",
+        "ZOOMIN": "CTRL+PGUP",
+        "ZOOMOUT": "CTRL+PGDN",
+        "INCFONTSIZE": "CTRL+.",
+        "DECFONTSIZE": "CTRL+,",
+        "RESETFONTSIZE": "CTRL+-",
+        "NEXTFILE": "CTRL+SHIFT+]",
+        "PREVFILE": "CTRL+SHIFT+[",
+        "FORMAT": "CTRL+ALT+I",
+        "FULLSCREEN": "CTRL+F11",
+        "SCALED": "CTRL+F12",
+        "FILTEROFF": "CTRL+SHIFT+F",
+        "FILTERMATCHNEXT": "CTRL+F3",
+        "ADDSCRIPT": "CTRL+ALT+L",
+        "DETSCRIPT": "CTRL+SHIFT+ALT+L",
+        "EXECUTE": "CTRL+ALT+F5",
+        "MARKDATA": "CTRL+ALT+D",
+        "MARKCODE": "CTRL+ALT+O",
+        "MARKVARD": "CTRL+ALT+A",
+        "MARKVARU": "CTRL+ALT+R",
+        "MARKVIEWH": "CTRL+ALT+.",
+        "MARKVIEWV": "CTRL+ALT+,",
+        "HELP": "F1",
+        "HELP_OP_REF": "CTRL+ALT+F1"
+    ]
+
+    static func customizableCommands(localization: AppLocalization) -> [(id: String, title: String)] {
+        let pairs: [(String, String)] = [
+            ("NEW", "New"),
+            ("OPEN", "Open…"),
+            ("CLOSE", "Close Tab"),
+            ("SAVE", "Save"),
+            ("SAVEAS", "Save As…"),
+            ("SAVEALL", "Save All"),
+            ("PAGESETUP", "Page Setup…"),
+            ("PRINTPREVIEW", "Print Preview…"),
+            ("PRINT", "Print…"),
+            ("UNDO", "Undo"),
+            ("REDO", "Redo"),
+            ("CUT", "Cut"),
+            ("COPY", "Copy"),
+            ("PASTE", "Paste"),
+            ("PASTESTYLE", "Paste Style Only"),
+            ("FIND", "Find…"),
+            ("REPLACE", "Find & Replace…"),
+            ("SEARCHNEXT", "Find Next"),
+            ("SEARCHPREV", "Find Previous"),
+            ("ZOOMIN", "Zoom In"),
+            ("ZOOMOUT", "Zoom Out"),
+            ("INCFONTSIZE", "Increase Base Font Size"),
+            ("DECFONTSIZE", "Decrease Base Font Size"),
+            ("RESETFONTSIZE", "Reset Base Font Size"),
+            ("FORMAT", "Toggle Format Inspector"),
+            ("ENTERGRID", "Add Subgrid"),
+            ("ENTERGRIDN", "New Subgrid (Custom Size)…"),
+            ("WRAP", "Wrap in Parent"),
+            ("FOLD", "Fold / Unfold Subgrid"),
+            ("BOLD", "Bold"),
+            ("ITALIC", "Italic"),
+            ("UNDERLINE", "Underline"),
+            ("STRIKETHROUGH", "Strikethrough"),
+            ("TT", "Monospace"),
+            ("HYPERLINK", "Edit Hyperlink…"),
+            ("EDITNOTE", "Edit Note…"),
+            ("TOGGLECHECK", "Toggle Checkbox"),
+            ("INCSIZE", "Increase Text Size"),
+            ("DECSIZE", "Decrease Text Size"),
+            ("INCWIDTH", "Increase Column Width"),
+            ("DECWIDTH", "Decrease Column Width"),
+            ("EXECUTE", "Execute Program"),
+            ("RUNSCRIPTCODE", "Run Lobster Code…"),
+            ("SPLITHORIZONTAL", "Split Pane Right"),
+            ("SPLITVERTICAL", "Split Pane Down")
+        ]
+        return pairs.map { ($0.0, localization.tr($0.1)) }
+    }
+
     init(workbench: WorkbenchState) {
         self.workbench = workbench
         super.init()
+
+        workbench.rebuildMenus = { [weak self] in
+            self?.installMainMenu()
+        }
 
         // Rebuild menu bar immediately whenever interface language changes (`R055`, `R056`)
         workbench.localization.$resolvedCatalog
@@ -24,27 +200,71 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             .store(in: &cancellables)
     }
 
-    func installMainMenu() {
+    func buildMainMenu() -> NSMenu {
         let mainMenu = NSMenu(title: "MainMenu")
         mainMenu.addItem(makeAppMenu())
         mainMenu.addItem(makeFileMenu())
         mainMenu.addItem(makeEditMenu())
-        mainMenu.addItem(makeInsertMenu())
-        mainMenu.addItem(makeFormatMenu())
-        mainMenu.addItem(makeGridMenu())
+        mainMenu.addItem(makeSearchMenu())
         mainMenu.addItem(makeViewMenu())
-        mainMenu.addItem(makeSearchAndFilterMenu())
-        mainMenu.addItem(makeProgramAndScriptMenu())
         mainMenu.addItem(makeOptionsMenu())
+        mainMenu.addItem(makeScriptMenu())
+        mainMenu.addItem(makeProgramMenu())
         mainMenu.addItem(makeWindowMenu())
         mainMenu.addItem(makeHelpMenu())
+        return mainMenu
+    }
 
+    func installMainMenu() {
+        let mainMenu = buildMainMenu()
         NSApp.mainMenu = mainMenu
-        if let windowSub = mainMenu.item(at: 10)?.submenu {
+        if let windowSub = mainMenu.item(at: 8)?.submenu {
             NSApp.windowsMenu = windowSub
         }
-        if let helpSub = mainMenu.item(at: 11)?.submenu {
+        if let helpSub = mainMenu.item(at: 9)?.submenu {
             NSApp.helpMenu = helpSub
+        }
+    }
+
+    /// Serializes the full top-level menu hierarchy for E2E parity inspection (`AgentSocketServer` `getMenus`).
+    static func inspectMenuHierarchy(for workbench: WorkbenchState) -> [[String: Any]] {
+        let controller = AppMenuController(workbench: workbench)
+        let root = controller.buildMainMenu()
+
+        func serializeMenu(_ menu: NSMenu) -> [[String: Any]] {
+            controller.menuNeedsUpdate(menu)
+            return menu.items.map { mi in
+                if mi.isSeparatorItem {
+                    return ["id": "-", "separator": true]
+                }
+                let cmd = (mi.representedObject as? String) ?? ""
+                let enabled = controller.validateMenuItem(mi)
+                var dict: [String: Any] = [
+                    "id": cmd,
+                    "title": mi.title,
+                    "enabled": enabled,
+                    "checked": mi.state == .on,
+                    "mixed": mi.state == .mixed
+                ]
+                if !cmd.isEmpty {
+                    let shortcut = workbench.effectiveShortcut(for: cmd)
+                    if !shortcut.isEmpty {
+                        dict["shortcut"] = shortcut
+                    }
+                }
+                if let sub = mi.submenu {
+                    dict["items"] = serializeMenu(sub)
+                }
+                return dict
+            }
+        }
+
+        return root.items.map { top in
+            var entry: [String: Any] = ["title": top.title]
+            if let sub = top.submenu {
+                entry["items"] = serializeMenu(sub)
+            }
+            return entry
         }
     }
 
@@ -54,10 +274,12 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         switch menu.title {
         case "DYNAMIC_RECENT":
             populateRecentMenu(menu)
+        case "DYNAMIC_TEMPLATES":
+            populateTemplatesMenu(menu)
         case "DYNAMIC_TAGS":
             populateTagsMenu(menu)
         case "DYNAMIC_SCRIPTS":
-            populateProgramAndScriptMenu(menu)
+            populateScriptMenu(menu)
         case "DYNAMIC_WINDOW":
             populateWindowMenu(menu)
         default:
@@ -72,7 +294,6 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return true
         }
 
-        // Checkmark state
         if Self.checkableCommands.contains(cmd)
             || cmd.hasPrefix("ROUND")
             || cmd.hasPrefix("BORD")
@@ -97,9 +318,11 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             menuItem.state = (workbench.activeDocument?.id == tabID) ? .on : .off
         }
 
-        // Enabled state
         guard let doc = workbench.activeDocument else {
-            return ["NEW", "OPEN", "ABOUT", "HELP", "HELP_OP_REF"].contains(cmd) || cmd.hasPrefix("example:") || cmd.hasPrefix("lang:")
+            return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "ABOUT", "HELP", "HELP_OP_REF", "HELP_EXAMPLES", "CUSTKEY"].contains(cmd)
+                || cmd.hasPrefix("example:")
+                || cmd.hasPrefix("template:")
+                || cmd.hasPrefix("lang:")
         }
 
         switch cmd {
@@ -111,14 +334,18 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return !doc.doc.view.isEmpty
         case "SEARCHNEXT", "SEARCHPREV", "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL":
             return !workbench.settings.viewOptions.search.isEmpty
-        case "FILTERCLEAR", "FILTERMATCHNEXT":
+        case "FILTEROFF", "FILTERCLEAR", "FILTERMATCHNEXT":
             return doc.filtered != nil
         case "CLOSESPLIT":
             return (workbench.tabLayout?.groups.count ?? 1) > 1
-        case "HYPERLINK", "EDITNOTE", "OPENLINK", "LINK", "LINKIMG", "GOTOIMAGE":
+        case "DETTEMPLATE":
+            return !workbench.settings.templates.isEmpty
+        case "DETSCRIPT":
+            return !workbench.settings.userScripts.isEmpty
+        case "HYPERLINK", "EDITNOTE", "BROWSE", "BROWSEF", "OPENLINK", "LINK", "LINKREV", "LINKIMG", "LINKIMGREV", "GOTOIMAGE":
             return doc.one != nil
         case "IMGRESIZE":
-            return doc.one?.image ?? -1 >= 0
+            return (doc.one?.image ?? -1) >= 0
         default:
             return true
         }
@@ -144,11 +371,12 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "BOLD", "ITALIC", "UNDERLINE", "STRIKETHROUGH", "TT",
         "ALIGNAUTO", "ALIGNLEFT", "ALIGNCENTER", "ALIGNRIGHT",
         "VALIGNAUTO", "ALIGNTOP", "ALIGNMIDDLE", "ALIGNBOTTOM",
-        "STYLEGRID", "STYLEBUBBLE", "STYLELINE", "ORIENTATION", "TOGGLECHECK",
+        "STYLEGRID", "STYLEBUBBLE", "STYLELINE", "GS", "BS", "LS", "ORIENTATION", "TEXTGRID", "TOGGLECHECK",
         "SHOWTBAR", "SHOWSBAR", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
         "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
-        "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINIMIZEONCLOSE",
+        "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINCLOSE", "MINIMIZEONCLOSE",
+        "STARTMINIMIZED", "GLOBALKEY",
         "HOVERZOOM", "HOVERSHADOW", "ZOOMSCR", "FLATCOPY",
         "FILTERSHOWROWS", "FILTERSHOWSUBGRIDS", "FILTERUNION",
         "DEFAULTIMAGE_PNG", "DEFAULTIMAGE_JPEG", "AGENTSERVER",
@@ -167,11 +395,27 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         verbatimTitle: Bool = false
     ) -> NSMenuItem {
         let title = verbatimTitle ? titleKey : t(titleKey)
-        let mi = NSMenuItem(title: title, action: #selector(handleMenuCommand(_:)), keyEquivalent: key)
+        var resolvedKey = key
+        var resolvedMods = modifiers
+
+        // Apply custom or default shortcut (`R058`, `R100`)
+        let effective = workbench.effectiveShortcut(for: command)
+        if !effective.isEmpty {
+            if let mapped = ShortcutManager.menuKeyEquivalent(for: effective) {
+                resolvedKey = mapped.key
+                resolvedMods = mapped.modifiers
+            }
+        } else if Self.defaultShortcuts[command] != nil {
+            // Shortcut was explicitly cleared or reassigned to a different command (`R100`)
+            resolvedKey = ""
+            resolvedMods = []
+        }
+
+        let mi = NSMenuItem(title: title, action: #selector(handleMenuCommand(_:)), keyEquivalent: resolvedKey)
         mi.target = self
         mi.representedObject = command
-        if !key.isEmpty {
-            mi.keyEquivalentModifierMask = modifiers
+        if !resolvedKey.isEmpty {
+            mi.keyEquivalentModifierMask = resolvedMods
         }
         return mi
     }
@@ -181,21 +425,25 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         let sub = NSMenu(title: dynamicIdentifier ?? t(titleKey))
         if dynamicIdentifier != nil {
             sub.delegate = self
-        }
-        for child in items {
-            sub.addItem(child)
+            menuNeedsUpdate(sub)
+        } else {
+            for child in items {
+                sub.addItem(child)
+            }
         }
         parent.submenu = sub
         return parent
     }
 
-    // MARK: - 1. App Menu
+    // MARK: - 1. macOS `TreeSheets` App Menu
 
     private func makeAppMenu() -> NSMenuItem {
         let root = NSMenuItem(title: "TreeSheets", action: nil, keyEquivalent: "")
         let menu = NSMenu(title: "TreeSheets")
 
         menu.addItem(item("About TreeSheets", command: "ABOUT"))
+        menu.addItem(.separator())
+        menu.addItem(item("Customize Shortcuts…", command: "CUSTKEY"))
         menu.addItem(.separator())
 
         let servicesItem = NSMenuItem(title: t("Services"), action: nil, keyEquivalent: "")
@@ -223,24 +471,24 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         return root
     }
 
-    // MARK: - 2. File Menu (With Open Recent & All 37 Bundled Examples!)
+    // MARK: - 2. `File` Menu (`tsframe.h` lines 159–240)
 
     private func makeFileMenu() -> NSMenuItem {
         let root = NSMenuItem(title: t("File"), action: nil, keyEquivalent: "")
         let menu = NSMenu(title: t("File"))
 
-        menu.addItem(item("New", command: "NEW", key: "n"))
-        menu.addItem(item("Open…", command: "OPEN", key: "o"))
-        menu.addItem(submenuItem("Open Recent", items: [], dynamicIdentifier: "DYNAMIC_RECENT"))
+        menu.addItem(item("New", command: "NEW"))
+        menu.addItem(submenuItem("Templates", items: [], dynamicIdentifier: "DYNAMIC_TEMPLATES"))
         menu.addItem(makeExamplesSubmenu())
+        menu.addItem(item("Open…", command: "OPEN"))
+        menu.addItem(item("Close Tab", command: "CLOSE"))
+        menu.addItem(submenuItem("Open Recent", items: [], dynamicIdentifier: "DYNAMIC_RECENT"))
         menu.addItem(.separator())
 
-        menu.addItem(item("Save", command: "SAVE", key: "s"))
-        menu.addItem(item("Save As…", command: "SAVEAS", key: "S", modifiers: [.command, .shift]))
-        menu.addItem(item("Save All", command: "SAVEALL", key: "s", modifiers: [.command, .option]))
+        menu.addItem(item("Save", command: "SAVE"))
+        menu.addItem(item("Save As…", command: "SAVEAS"))
+        menu.addItem(item("Save All", command: "SAVEALL"))
         menu.addItem(item("Set Password…", command: "SETPASSWORD"))
-        menu.addItem(.separator())
-
         menu.addItem(submenuItem("Auto-Export", items: [
             item("No HTML Auto-Export", command: "AUTOEXPORT_HTML_NONE"),
             item("Auto-Export HTML (With Images)", command: "AUTOEXPORT_HTML_WITH_IMAGES"),
@@ -248,24 +496,22 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             .separator(),
             item("Auto-Export Vector PDF", command: "AUTOEXPORT_PDF")
         ]))
+        menu.addItem(.separator())
 
-        menu.addItem(submenuItem("Import", items: [
-            item("Import XML / OPML…", command: "IMPXML"),
-            item("Import XML (Include Attributes)…", command: "IMPXMLA"),
-            .separator(),
-            item("Import CSV…", command: "IMPTXTC"),
-            item("Import TSV…", command: "IMPTXTT"),
-            item("Import Indented Text…", command: "IMPTXTI")
-        ]))
+        menu.addItem(item("Page Setup…", command: "PAGESETUP"))
+        menu.addItem(item("Set Print Scale…", command: "PRINTSCALE"))
+        menu.addItem(item("Print Preview…", command: "PRINTPREVIEW"))
+        menu.addItem(item("Print…", command: "PRINT"))
+        menu.addItem(.separator())
 
         menu.addItem(submenuItem("Export", items: [
+            item("Export HTML (Tables Only)…", command: "EXPHTMLT"),
             item("Export HTML (Sidecar Images)…", command: "EXPHTMLTE"),
             item("Export HTML (Embedded Images)…", command: "EXPHTMLTI"),
-            item("Export HTML (Tables Only)…", command: "EXPHTMLT"),
             item("Export HTML (Bulleted List)…", command: "EXPHTMLB"),
             item("Export HTML (Headings Outline)…", command: "EXPHTMLO"),
             .separator(),
-            item("Export Vector PDF…", command: "EXPPDF", key: "e", modifiers: [.command, .shift]),
+            item("Export Vector PDF…", command: "EXPPDF"),
             item("Export 2x Retina PNG…", command: "EXPIMAGE"),
             .separator(),
             item("Export XML…", command: "EXPXML"),
@@ -276,14 +522,37 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             item("Export JSON…", command: "EXPJSON")
         ]))
 
-        menu.addItem(.separator())
-        menu.addItem(item("Page Setup…", command: "PAGESETUP", key: "P", modifiers: [.command, .shift]))
-        menu.addItem(item("Print…", command: "PRINT", key: "p"))
-        menu.addItem(.separator())
-        menu.addItem(item("Close Tab", command: "CLOSE", key: "w"))
+        menu.addItem(submenuItem("Import", items: [
+            item("Import XML / OPML…", command: "IMPXML"),
+            item("Import XML (Include Attributes)…", command: "IMPXMLA"),
+            .separator(),
+            item("Import Indented Text…", command: "IMPTXTI"),
+            item("Import CSV…", command: "IMPTXTC"),
+            item("Import Semicolon CSV…", command: "IMPTXTS"),
+            item("Import TSV…", command: "IMPTXTT")
+        ]))
 
         root.submenu = menu
         return root
+    }
+
+    private func populateTemplatesMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(item("Open File as Template…", command: "OPENTEMPLATE"))
+        menu.addItem(item("Add Files as Templates…", command: "ADDTEMPLATE"))
+        menu.addItem(item("Save Current Document as Template…", command: "ADDCURTEMPLATE"))
+        menu.addItem(item("Remove Template…", command: "DETTEMPLATE"))
+
+        let templates = workbench.settings.templates
+        if !templates.isEmpty {
+            menu.addItem(.separator())
+            for path in templates {
+                let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+                let mi = item(name.isEmpty ? path : name, command: "template:\(path)", verbatimTitle: true)
+                mi.toolTip = path
+                menu.addItem(mi)
+            }
+        }
     }
 
     private func populateRecentMenu(_ menu: NSMenu) {
@@ -338,160 +607,39 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             sub.submenu = subMenu
             combined.append(sub)
         }
-        return submenuItem("Open Example", items: combined)
+        return submenuItem("Examples", items: combined)
     }
 
-    // MARK: - 3. Edit Menu
+    // MARK: - 3. `Edit` Menu (`tsframe.h` lines 242–619)
 
     private func makeEditMenu() -> NSMenuItem {
         let root = NSMenuItem(title: t("Edit"), action: nil, keyEquivalent: "")
         let menu = NSMenu(title: t("Edit"))
 
-        menu.addItem(item("Undo", command: "UNDO", key: "z"))
-        menu.addItem(item("Redo", command: "REDO", key: "Z", modifiers: [.command, .shift]))
+        menu.addItem(item("Cut", command: "CUT"))
+        menu.addItem(item("Copy", command: "COPY"))
+        menu.addItem(item("Paste", command: "PASTE"))
+        menu.addItem(submenuItem("Copy Special", items: [
+            item("Copy with Images", command: "COPYWI"),
+            item("Copy Selection as PNG", command: "COPYBM"),
+            item("Copy as Continuous Text", command: "COPYCT")
+        ]))
+        menu.addItem(submenuItem("Paste Special", items: [
+            item("Paste Style Only", command: "PASTESTYLE"),
+            item("Paste as Plain Text", command: "PASTETEXT"),
+            item("Paste as Table (TSV)", command: "PASTETSV")
+        ]))
         menu.addItem(.separator())
-        menu.addItem(item("Cut", command: "CUT", key: "x"))
-        menu.addItem(item("Copy", command: "COPY", key: "c"))
-        menu.addItem(item("Copy with Images", command: "COPYWI"))
-        menu.addItem(item("Copy as Continuous Text", command: "COPYCT"))
-        menu.addItem(item("Copy Selection as PNG", command: "COPYBM"))
-        menu.addItem(item("Paste", command: "PASTE", key: "v"))
-        menu.addItem(item("Paste Style Only", command: "PASTESTYLE", key: "V", modifiers: [.command, .shift]))
-        menu.addItem(item("Paste as Table (TSV)", command: "PASTETSV"))
+
+        menu.addItem(item("Collapse Cells", command: "COLLAPSE"))
         menu.addItem(.separator())
-        menu.addItem(item("Select All", command: "SELECTALL", key: "a"))
-        menu.addItem(item("Edit Cell", command: "ENTERCELL"))
+        menu.addItem(item("Edit Note…", command: "EDITNOTE"))
+        menu.addItem(item("Undo", command: "UNDO"))
+        menu.addItem(item("Redo", command: "REDO"))
+        menu.addItem(.separator())
+
         menu.addItem(item("Delete", command: "DELETE"))
-
-        root.submenu = menu
-        return root
-    }
-
-    // MARK: - 4. Insert Menu
-
-    private func makeInsertMenu() -> NSMenuItem {
-        let root = NSMenuItem(title: t("Insert"), action: nil, keyEquivalent: "")
-        let menu = NSMenu(title: t("Insert"))
-
-        menu.addItem(item("Add Subgrid", command: "ENTERGRID", key: "g", modifiers: [.command, .option]))
-        menu.addItem(item("New Subgrid (Custom Size)…", command: "ENTERGRIDN"))
-        menu.addItem(item("Remove Subgrid", command: "DELGRID"))
-        menu.addItem(.separator())
-        menu.addItem(item("Add Image…", command: "IMAGE"))
-        menu.addItem(item("Repeat Last Image", command: "LASTIMAGE"))
-        menu.addItem(item("Remove Image", command: "IMAGER"))
-        menu.addItem(.separator())
-        menu.addItem(item("Edit Hyperlink…", command: "HYPERLINK", key: "k"))
-        menu.addItem(item("Open Link", command: "OPENLINK", key: "o", modifiers: [.command, .shift]))
-        menu.addItem(item("Jump to Matching Cell", command: "LINK"))
-        menu.addItem(item("Jump to Matching Image", command: "GOTOIMAGE"))
-        menu.addItem(.separator())
-        menu.addItem(item("Edit Note…", command: "EDITNOTE", key: "e"))
-        menu.addItem(item("Toggle Checkbox", command: "TOGGLECHECK", key: "t", modifiers: [.command, .shift]))
-        menu.addItem(.separator())
-        menu.addItem(item("Add Cell as Tag", command: "TAGADD"))
-        menu.addItem(item("Remove Tag", command: "TAGREMOVE"))
-        menu.addItem(submenuItem("Tags", items: [], dynamicIdentifier: "DYNAMIC_TAGS"))
-
-        root.submenu = menu
-        return root
-    }
-
-    private func populateTagsMenu(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let tags = workbench.activeDocument?.doc.tags.map(\.name) ?? []
-        if tags.isEmpty {
-            let empty = NSMenuItem(title: "—", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            menu.addItem(empty)
-            return
-        }
-        for tag in tags {
-            menu.addItem(item(tag, command: "tag:\(tag)", verbatimTitle: true))
-        }
-    }
-
-    // MARK: - 5. Format Menu
-
-    private func makeFormatMenu() -> NSMenuItem {
-        let root = NSMenuItem(title: t("Format"), action: nil, keyEquivalent: "")
-        let menu = NSMenu(title: t("Format"))
-
-        menu.addItem(item("Bold", command: "BOLD", key: "b"))
-        menu.addItem(item("Italic", command: "ITALIC", key: "i"))
-        menu.addItem(item("Underline", command: "UNDERLINE", key: "u"))
-        menu.addItem(item("Strikethrough", command: "STRIKETHROUGH"))
-        menu.addItem(item("Monospace", command: "TT", key: "t", modifiers: [.command, .option]))
-        menu.addItem(.separator())
-        menu.addItem(item("Reset Text Style", command: "RESETSTYLE"))
-        menu.addItem(item("Reset Colors", command: "RESETCOLOR"))
-        menu.addItem(.separator())
-
-        menu.addItem(submenuItem("Relative size", items: [
-            item("Increase Text Size", command: "INCSIZE", key: "+", modifiers: [.command]),
-            item("Decrease Text Size", command: "DECSIZE", key: "-", modifiers: [.command]),
-            item("Reset Text Size", command: "RESETSIZE", key: "0", modifiers: [.command])
-        ]))
-
-        menu.addItem(submenuItem("Column width", items: [
-            item("Increase Column Width", command: "INCWIDTH", key: "]", modifiers: [.command, .option]),
-            item("Decrease Column Width", command: "DECWIDTH", key: "[", modifiers: [.command, .option]),
-            item("Reset Column Width", command: "RESETWIDTH")
-        ]))
-
-        menu.addItem(submenuItem("Horizontal alignment", items: [
-            item("Align Auto", command: "ALIGNAUTO", key: "D", modifiers: [.command, .shift]),
-            item("Align Left", command: "ALIGNLEFT", key: "L", modifiers: [.command, .shift]),
-            item("Align Center", command: "ALIGNCENTER", key: "E", modifiers: [.command, .shift]),
-            item("Align Right", command: "ALIGNRIGHT", key: "R", modifiers: [.command, .shift])
-        ]))
-
-        menu.addItem(submenuItem("Vertical alignment", items: [
-            item("Vertical Align Auto", command: "VALIGNAUTO"),
-            item("Align Top", command: "ALIGNTOP"),
-            item("Align Middle", command: "ALIGNMIDDLE"),
-            item("Align Bottom", command: "ALIGNBOTTOM")
-        ]))
-
-        menu.addItem(submenuItem("Draw style", items: [
-            item("Toggle Child Orientation", command: "ORIENTATION"),
-            .separator(),
-            item("Grid Draw Style", command: "STYLEGRID"),
-            item("Bubble Draw Style", command: "STYLEBUBBLE"),
-            item("Line Draw Style", command: "STYLELINE")
-        ]))
-
-        let borderItems = (0...9).map { d in
-            item("\(d + 1) px", command: "BORD\(d)", verbatimTitle: true)
-        }
-        menu.addItem(submenuItem("Grid spacing", items: borderItems))
-
-        menu.addItem(.separator())
-        menu.addItem(submenuItem("Image Operations", items: [
-            item("Resize Image in Current View…", command: "IMGRESIZE"),
-            item("Scale Image in Current View (%)…", command: "IMAGESCF"),
-            item("Reset Image View Scale", command: "IMGRESET"),
-            .separator(),
-            item("Resample Image Pixels (Width)…", command: "IMGRESAMPLE"),
-            item("Resample Image Pixels (%)…", command: "IMAGESCP"),
-            .separator(),
-            item("Convert Image to PNG", command: "SAVE_AS_PNG"),
-            item("Convert Image to JPEG", command: "SAVE_AS_JPEG"),
-            .separator(),
-            item("Save Selected Image(s) to Disk…", command: "IMAGESVA"),
-            item("Copy Selected Image Bitmap", command: "IMAGECOPY")
-        ]))
-
-        root.submenu = menu
-        return root
-    }
-
-    // MARK: - 6. Grid & Hierarchy Menu
-
-    private func makeGridMenu() -> NSMenuItem {
-        let root = NSMenuItem(title: t("Grid"), action: nil, keyEquivalent: "")
-        let menu = NSMenu(title: t("Grid"))
-
+        menu.addItem(item("Delete Before", command: "BACKSPACE"))
         menu.addItem(item("Insert Row Above", command: "INSROW"))
         menu.addItem(item("Insert Row Below", command: "INSROWBELOW"))
         menu.addItem(item("Insert Column Left", command: "INSCOL"))
@@ -500,152 +648,332 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Delete Column", command: "DELCOL"))
         menu.addItem(.separator())
 
+        menu.addItem(item("Add Subgrid", command: "ENTERGRID"))
+        menu.addItem(item("New Subgrid (Custom Size)…", command: "ENTERGRIDN"))
+        menu.addItem(item("Remove Subgrid", command: "DELGRID"))
         menu.addItem(item("Wrap in Parent", command: "WRAP"))
-        menu.addItem(item("Collapse Cells", command: "COLLAPSE"))
-        menu.addItem(item("Split Cell at Caret", command: "SPLITCELL"))
         menu.addItem(.separator())
 
-        let f8Key = String(UnicodeScalar(NSF8FunctionKey)!)
-        menu.addItem(item("Hierarchy Swap (F8)", command: "HSWAP", key: f8Key, modifiers: []))
-        menu.addItem(item("Flatten Hierarchy", command: "FLATTEN"))
-        menu.addItem(item("Hierarchify", command: "HIERARCHIFY"))
-        menu.addItem(item("Transpose Grid", command: "TRANSPOSE"))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Sort Ascending", command: "SORTASC"))
-        menu.addItem(item("Sort Descending", command: "SORTDESC"))
-        menu.addItem(.separator())
-
-        let f10Key = String(UnicodeScalar(NSF10FunctionKey)!)
-        menu.addItem(item("Fold / Unfold Subgrid", command: "FOLD", key: f10Key, modifiers: []))
+        menu.addItem(item("Fold / Unfold Subgrid", command: "FOLD"))
         menu.addItem(item("Fold All Subgrids", command: "FOLDALL"))
         menu.addItem(item("Unfold All Subgrids", command: "UNFOLDALL"))
+        menu.addItem(.separator())
+
+        menu.addItem(submenuItem("Selection", items: [
+            item("Move to Next Cell", command: "NEXT"),
+            item("Move to Previous Cell", command: "PREV"),
+            .separator(),
+            item("Select All", command: "SELECTALL"),
+            .separator(),
+            item("Select Parent", command: "CANCELEDIT"),
+            .separator(),
+            item("Jump to Matching Cell", command: "LINK"),
+            item("Jump to Matching Cell (Reverse)", command: "LINKREV"),
+            item("Jump to Matching Image", command: "LINKIMG"),
+            item("Jump to Matching Image (Reverse)", command: "LINKIMGREV")
+        ]))
+
+        menu.addItem(submenuItem("Grid Reorganization", items: [
+            item("Transpose Grid", command: "TRANSPOSE"),
+            item("Sort Ascending", command: "SORT"),
+            item("Sort Descending", command: "SORTD"),
+            item("Hierarchy Swap (F8)", command: "HSWAP"),
+            item("Hierarchify", command: "HIFY"),
+            item("Flatten Hierarchy", command: "FLATTEN")
+        ]))
+
+        menu.addItem(submenuItem("Layout & Render Style", items: [
+            item("Vertical + Grid Style", command: "V_GS"),
+            item("Vertical + Bubble Style", command: "V_BS"),
+            item("Vertical + Line Style", command: "V_LS"),
+            .separator(),
+            item("Horizontal + Grid Style", command: "H_GS"),
+            item("Horizontal + Bubble Style", command: "H_BS"),
+            item("Horizontal + Line Style", command: "H_LS"),
+            .separator(),
+            item("Grid Draw Style", command: "GS"),
+            item("Bubble Draw Style", command: "BS"),
+            item("Line Draw Style", command: "LS"),
+            .separator(),
+            item("Toggle Child Orientation", command: "TEXTGRID")
+        ]))
+
+        menu.addItem(submenuItem("Image Operations", items: [
+            item("Add Image…", command: "IMAGE"),
+            item("Save Selected Image(s) to Disk…", command: "IMAGESVA"),
+            item("Copy Selected Image Bitmap", command: "IMAGECOPY"),
+            .separator(),
+            item("Resize Image in Current View…", command: "IMGRESIZE"),
+            item("Resample Image Pixels (%)…", command: "IMAGESCP"),
+            item("Resample Image Pixels (Width)…", command: "IMAGESCW"),
+            item("Scale Image in Current View (%)…", command: "IMAGESCF"),
+            item("Reset Image View Scale", command: "IMAGESCN"),
+            .separator(),
+            item("Convert Image to JPEG", command: "SAVE_AS_JPEG"),
+            item("Convert Image to PNG", command: "SAVE_AS_PNG"),
+            .separator(),
+            item("Repeat Last Image", command: "LASTIMAGE"),
+            item("Remove Image", command: "IMAGER")
+        ]))
+
+        menu.addItem(submenuItem("Browsing", items: [
+            item("Open Link", command: "BROWSE"),
+            item("Open File", command: "BROWSEF"),
+            item("Edit Hyperlink…", command: "HYPERLINK")
+        ]))
+
+        menu.addItem(submenuItem("Text Editing", items: [
+            item("Edit Cell", command: "ENTERCELL"),
+            item("Edit Cell (Jump to End)", command: "ENTERCELL_JUMPTOEND"),
+            item("Split Cell at Caret", command: "SPLITCELL")
+        ]))
+
+        menu.addItem(submenuItem("Text Sizing", items: [
+            item("Increase Text Size", command: "INCSIZE"),
+            item("Decrease Text Size", command: "DECSIZE"),
+            item("Increase Text Size (No Subgrids)", command: "INCSIZENH"),
+            item("Decrease Text Size (No Subgrids)", command: "DECSIZENH"),
+            item("Reset Text Size", command: "RESETSIZE"),
+            item("Shrink Sub-grids", command: "MINISIZE"),
+            .separator(),
+            item("Increase Column Width", command: "INCWIDTH"),
+            item("Decrease Column Width", command: "DECWIDTH"),
+            item("Increase Column Width (No Subgrids)", command: "INCWIDTHNH"),
+            item("Decrease Column Width (No Subgrids)", command: "DECWIDTHNH"),
+            item("Reset Column Width", command: "RESETWIDTH")
+        ]))
+
+        menu.addItem(submenuItem("Text Style", items: [
+            item("Bold", command: "BOLD"),
+            item("Italic", command: "ITALIC"),
+            item("Monospace", command: "TT"),
+            item("Underline", command: "UNDERLINE"),
+            item("Strikethrough", command: "STRIKETHROUGH"),
+            item("Toggle Checkbox", command: "TOGGLECHECK"),
+            .separator(),
+            submenuItem("Alignment", items: [
+                item("Align Auto", command: "ALIGNAUTO"),
+                item("Align Left", command: "ALIGNLEFT"),
+                item("Align Center", command: "ALIGNCENTER"),
+                item("Align Right", command: "ALIGNRIGHT"),
+                .separator(),
+                item("Vertical Align Auto", command: "VALIGNAUTO"),
+                item("Align Top", command: "ALIGNTOP"),
+                item("Align Middle", command: "ALIGNMIDDLE"),
+                item("Align Bottom", command: "ALIGNBOTTOM")
+            ]),
+            .separator(),
+            item("Reset Text Style", command: "RESETSTYLE"),
+            item("Reset Colors", command: "RESETCOLOR"),
+            .separator(),
+            item("Apply Last Cell Color", command: "LASTCELLCOLOR"),
+            item("Apply Last Text Color", command: "LASTTEXTCOLOR"),
+            item("Apply Last Border Color", command: "LASTBORDCOLOR"),
+            item("Open Cell Colors", command: "OPENCELLCOLOR"),
+            item("Open Text Colors", command: "OPENTEXTCOLOR"),
+            item("Open Border Colors", command: "OPENBORDCOLOR"),
+            item("Open Image Dropdown", command: "OPENIMGDROPDOWN")
+        ]))
+
+        let borderItems = (0...5).map { d in
+            item("Border \(d)", command: "BORD\(d)", verbatimTitle: true)
+        }
+        menu.addItem(submenuItem("Grid spacing", items: borderItems))
+
+        menu.addItem(submenuItem("Tags", items: [], dynamicIdentifier: "DYNAMIC_TAGS"))
 
         root.submenu = menu
         return root
     }
 
-    // MARK: - 7. View Menu
+    private func populateTagsMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(item("Add Cell as Tag", command: "TAGADD"))
+        menu.addItem(item("Remove Tag", command: "TAGREMOVE"))
+        let tags = workbench.activeDocument?.doc.tags.map(\.name) ?? []
+        if !tags.isEmpty {
+            menu.addItem(.separator())
+            for tag in tags {
+                menu.addItem(item(tag, command: "tag:\(tag)", verbatimTitle: true))
+            }
+        }
+    }
+
+    // MARK: - 4. `Search` Menu (`tsframe.h` lines 623–643)
+
+    private func makeSearchMenu() -> NSMenuItem {
+        let root = NSMenuItem(title: t("Search"), action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: t("Search"))
+
+        menu.addItem(item("Find…", command: "FIND"))
+        menu.addItem(item("Case Sensitive", command: "CASESENSITIVESEARCH"))
+        menu.addItem(item("Current View Only", command: "RESTRICTVIEW"))
+        menu.addItem(.separator())
+        menu.addItem(item("Find Next", command: "SEARCHNEXT"))
+        menu.addItem(item("Find Previous", command: "SEARCHPREV"))
+        menu.addItem(.separator())
+        menu.addItem(item("Find & Replace…", command: "REPLACE"))
+        menu.addItem(item("Replace in Current Selection", command: "REPLACEONCE"))
+        menu.addItem(item("Replace in Current Selection & Jump Next", command: "REPLACEONCEJ"))
+        menu.addItem(item("Replace all", command: "REPLACEALL"))
+
+        root.submenu = menu
+        return root
+    }
+
+    // MARK: - 5. `View` Menu (`tsframe.h` lines 644–724)
 
     private func makeViewMenu() -> NSMenuItem {
         let root = NSMenuItem(title: t("View"), action: nil, keyEquivalent: "")
         let menu = NSMenu(title: t("View"))
 
-        let pgUp = String(UnicodeScalar(NSPageUpFunctionKey)!)
-        let pgDn = String(UnicodeScalar(NSPageDownFunctionKey)!)
-        menu.addItem(item("Zoom In", command: "ZOOMIN", key: pgUp, modifiers: [.command]))
-        menu.addItem(item("Zoom Out", command: "ZOOMOUT", key: pgDn, modifiers: [.command]))
+        menu.addItem(item("Zoom In", command: "ZOOMIN"))
+        menu.addItem(item("Zoom Out", command: "ZOOMOUT"))
         menu.addItem(.separator())
 
-        menu.addItem(item("Toggle Find Bar", command: "FIND", key: "f"))
-        menu.addItem(item("Toggle Find & Replace", command: "REPLACE", key: "f", modifiers: [.command, .option]))
-        menu.addItem(item("Toggle Format Inspector", command: "FORMAT", key: "i", modifiers: [.command, .option]))
+        menu.addItem(item("Increase Base Font Size", command: "INCFONTSIZE"))
+        menu.addItem(item("Decrease Base Font Size", command: "DECFONTSIZE"))
+        menu.addItem(item("Reset Base Font Size", command: "RESETFONTSIZE"))
+        menu.addItem(.separator())
+
+        menu.addItem(item("Next Tab", command: "NEXTFILE"))
+        menu.addItem(item("Previous Tab", command: "PREVFILE"))
+        menu.addItem(item("Split Pane Right", command: "SPLITHORIZONTAL"))
+        menu.addItem(item("Split Pane Down", command: "SPLITVERTICAL"))
+        menu.addItem(item("Duplicate View in Split Right", command: "CLONESPLITHORIZONTAL"))
+        menu.addItem(item("Close Split Pane", command: "CLOSESPLIT"))
+        menu.addItem(.separator())
+
+        menu.addItem(item("Toggle Format Inspector", command: "FORMAT"))
+        menu.addItem(item("Toggle Full Screen", command: "FULLSCREEN"))
+        menu.addItem(item("Fit Document to Viewport", command: "SCALED"))
+        menu.addItem(.separator())
+
+        menu.addItem(submenuItem("Scroll Sheet", items: [
+            item("Scroll Up", command: "AUP"),
+            item("Scroll Down", command: "ADOWN"),
+            item("Scroll Left", command: "ALEFT"),
+            item("Scroll Right", command: "ARIGHT")
+        ]))
+
+        menu.addItem(submenuItem("Filter", items: [
+            item("Clear Filter", command: "FILTEROFF"),
+            item("Filter by Search Term", command: "FILTERS"),
+            .separator(),
+            item("Filter by Date Range…", command: "FILTERRANGE"),
+            item("Filter Recent Edits (5%)", command: "FILTER5"),
+            item("Filter Recent Edits (10%)", command: "FILTER10"),
+            item("Filter Recent Edits (20%)", command: "FILTER20"),
+            item("Filter Recent Edits (50%)", command: "FILTER50"),
+            item("More Recent Edits (+1%)", command: "FILTERM"),
+            item("Fewer Recent Edits (-1%)", command: "FILTERL"),
+            .separator(),
+            item("Filter Same Background", command: "FILTERBYCELLBG"),
+            item("Filter Same Style", command: "FILTERBYSTYLE"),
+            item("Filter Same Text", command: "FILTERBYTEXT"),
+            item("Filter Cells with Notes", command: "FILTERNOTE"),
+            item("Filter by Tag…", command: "FILTERBYTAGS"),
+            .separator(),
+            item("Next Filtered Cell", command: "FILTERMATCHNEXT"),
+            .separator(),
+            item("Show Matching Full Rows", command: "FILTERSHOWROWS"),
+            item("Show Matching Subgrids", command: "FILTERSHOWSUBGRIDS"),
+            item("Filter Union Mode", command: "FILTERUNION")
+        ]))
+
+        root.submenu = menu
+        return root
+    }
+
+    // MARK: - 6. `Options` Menu (`tsframe.h` lines 740–844)
+
+    private func makeOptionsMenu() -> NSMenuItem {
+        let root = NSMenuItem(title: t("Options"), action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: t("Options"))
+
+        menu.addItem(item("Font…", command: "SELECT_FONT"))
+        menu.addItem(item("Typewriter Font…", command: "SET_FIXED_FONT"))
+        menu.addItem(item("Customize Shortcuts…", command: "CUSTKEY"))
+
+        var langItems: [NSMenuItem] = [
+            item("System Default", command: "lang:"),
+            .separator(),
+            item("English", command: "lang:en"),
+            item("Simplified Chinese", command: "lang:zh-Hans"),
+            item("Traditional Chinese", command: "lang:zh-Hant")
+        ]
+        let extraCatalogs = AppResources.availableTranslationCatalogs().filter { !["zh_CN", "zh_TW"].contains($0) }
+        if !extraCatalogs.isEmpty {
+            langItems.append(.separator())
+            for cat in extraCatalogs {
+                let display = Locale.current.localizedString(forIdentifier: cat) ?? cat
+                langItems.append(item("\(display) (\(cat))", command: "lang:\(cat)", verbatimTitle: true))
+            }
+        }
+        menu.addItem(submenuItem("Language", items: langItems))
+        menu.addItem(item("Default Column Width…", command: "DEFAULTMAXCOLWIDTH"))
+        menu.addItem(.separator())
+
+        menu.addItem(item("Colors…", command: "COLORS"))
+        menu.addItem(item("Set Custom Color from Cell Background", command: "COLCELL"))
+        menu.addItem(item("Document Background Color…", command: "DEFBGCOL"))
+        menu.addItem(.separator())
+
+        menu.addItem(item("Reset Toolbar", command: "RESETPERSPECTIVE"))
         menu.addItem(item("Toggle Toolbar", command: "SHOWTBAR"))
         menu.addItem(item("Toggle Status Bar", command: "SHOWSBAR"))
         menu.addItem(item("Tabs at Bottom", command: "BOTTOMTABS"))
+        menu.addItem(item("Minimize on Close", command: "MINCLOSE"))
+        menu.addItem(item("Start Minimized", command: "STARTMINIMIZED"))
+        menu.addItem(item("Global Shortcut (Ctrl+Alt+Shift+Space)", command: "GLOBALKEY"))
+        menu.addItem(.separator())
+
+        menu.addItem(item("Ctrl/Cmd Wheel Zooms View", command: "ZOOMSCR"))
+        menu.addItem(item("Thin Insertion Selection", command: "THINSELC"))
+        menu.addItem(item("Hover Zoom", command: "HOVERZOOM"))
+        menu.addItem(item("Hover Cell Shadow", command: "HOVERSHADOW"))
+        menu.addItem(.separator())
+
+        menu.addItem(item("Create .bak Backup on Save", command: "MAKEBAKS"))
+        menu.addItem(item("Auto-Save Recovery Copies", command: "AUTOSAVE"))
+        menu.addItem(item("Save on Minimize and Exit", command: "SAVEDISMISS"))
+        menu.addItem(item("Auto-Reload Modified Files", command: "FSWATCH"))
+        menu.addItem(submenuItem("Default Image Format", items: [
+            item("Default Image Format: PNG", command: "DEFAULTIMAGE_PNG"),
+            item("Default Image Format: JPEG", command: "DEFAULTIMAGE_JPEG")
+        ]))
+        menu.addItem(item("Copy Without Tiny Cells and Sub-grids", command: "FLATCOPY"))
         menu.addItem(.separator())
 
         menu.addItem(item("Centered Document", command: "CENTERED"))
         menu.addItem(item("Auto-Shrink Nested Text", command: "SHRINKTEXT"))
         menu.addItem(item("Fast Line Rendering", command: "FASTRENDER"))
         menu.addItem(item("Colored Inner Borders", command: "INNERBORDERCOLOR"))
-        menu.addItem(item("Thin Insertion Selection", command: "THINSELC"))
-        menu.addItem(item("Fit Document to Viewport", command: "SCALED"))
         menu.addItem(item("Invert Dark Appearance", command: "INVERTRENDER"))
-        menu.addItem(item("Hover Cell Shadow", command: "HOVERSHADOW"))
-
-        menu.addItem(submenuItem("Base Font Size", items: [
-            item("Increase Base Font Size", command: "INCFONTSIZE"),
-            item("Decrease Base Font Size", command: "DECFONTSIZE"),
-            item("Reset Base Font Size", command: "RESETFONTSIZE")
-        ]))
-
         let roundItems = (0...6).map { r in
             item("Radius \(r)", command: "ROUND\(r)", verbatimTitle: true)
         }
         menu.addItem(submenuItem("Corner Roundness", items: roundItems))
 
-        menu.addItem(.separator())
-        menu.addItem(item("Split Pane Right", command: "SPLITHORIZONTAL"))
-        menu.addItem(item("Split Pane Down", command: "SPLITVERTICAL"))
-        menu.addItem(item("Close Split Pane", command: "CLOSESPLIT"))
-        menu.addItem(.separator())
-        menu.addItem(item("Toggle Full Screen", command: "FULLSCREEN", key: "f", modifiers: [.command, .control]))
-
         root.submenu = menu
         return root
     }
 
-    // MARK: - 8. Search & Filter Menu
+    // MARK: - 7. `Script` Menu (`tsframe.h` lines 2531–2554)
 
-    private func makeSearchAndFilterMenu() -> NSMenuItem {
-        let root = NSMenuItem(title: t("Filter"), action: nil, keyEquivalent: "")
-        let menu = NSMenu(title: t("Filter"))
-
-        menu.addItem(item("Find…", command: "FIND", key: "f"))
-        menu.addItem(item("Find & Replace…", command: "REPLACE", key: "h", modifiers: [.command, .option]))
-        menu.addItem(item("Find Next", command: "SEARCHNEXT", key: "g"))
-        menu.addItem(item("Find Previous", command: "SEARCHPREV", key: "G", modifiers: [.command, .shift]))
-        menu.addItem(item("Case Sensitive", command: "CASESENSITIVESEARCH"))
-        menu.addItem(item("Current View Only", command: "RESTRICTVIEW"))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Filter by Search Term", command: "FILTERSEARCH"))
-        menu.addItem(item("Filter by Tag…", command: "FILTERTAG"))
-        menu.addItem(item("Filter by Date Range…", command: "FILTERDATE"))
-        menu.addItem(item("Filter Recent Edits (10%)", command: "FILTEREDITED"))
-        menu.addItem(item("Filter Recent Edits (25%)", command: "FILTER25"))
-        menu.addItem(item("Filter Recent Edits (50%)", command: "FILTER50"))
-        menu.addItem(item("More Recent Edits (+1%)", command: "FILTERM"))
-        menu.addItem(item("Fewer Recent Edits (-1%)", command: "FILTERL"))
-        menu.addItem(item("Filter Cells with Notes", command: "FILTERNOTE"))
-        menu.addItem(item("Filter Same Background", command: "FILTERBYCELLBG"))
-        menu.addItem(item("Filter Same Text", command: "FILTERBYTEXT"))
-        menu.addItem(item("Filter Same Style", command: "FILTERBYSTYLE"))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Next Filtered Cell", command: "FILTERMATCHNEXT"))
-        menu.addItem(item("Clear Filter", command: "FILTERCLEAR"))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Filter Union Mode", command: "FILTERUNION"))
-        menu.addItem(item("Show Matching Subgrids", command: "FILTERSHOWSUBGRIDS"))
-        menu.addItem(item("Show Matching Full Rows", command: "FILTERSHOWROWS"))
-
-        root.submenu = menu
-        return root
-    }
-
-    // MARK: - 9. Program & Lobster Script Menu
-
-    private func makeProgramAndScriptMenu() -> NSMenuItem {
+    private func makeScriptMenu() -> NSMenuItem {
         let root = NSMenuItem(title: t("Script"), action: nil, keyEquivalent: "")
         let menu = NSMenu(title: "DYNAMIC_SCRIPTS")
         menu.delegate = self
-        populateProgramAndScriptMenu(menu)
+        populateScriptMenu(menu)
         root.submenu = menu
         return root
     }
 
-    private func populateProgramAndScriptMenu(_ menu: NSMenu) {
+    private func populateScriptMenu(_ menu: NSMenu) {
         menu.removeAllItems()
-
-        menu.addItem(item("Execute Program", command: "EXECUTE", key: "r", modifiers: [.command]))
-        menu.addItem(item("Clear Program Views", command: "CLRVIEW"))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Mark as Data", command: "MARKDATA"))
-        menu.addItem(item("Mark as Operation Code", command: "MARKCODE"))
-        menu.addItem(item("Mark as Variable Assign", command: "MARKVARD"))
-        menu.addItem(item("Mark as Horizontal View", command: "MARKVIEWH"))
-        menu.addItem(item("Mark as Variable Read (Horizontal View)", command: "MARKVARU"))
-        menu.addItem(item("Mark as Vertical View", command: "MARKVIEWV"))
-        menu.addItem(item("Mark as Formula (=)", command: "MARKFORMULA"))
-        menu.addItem(item("Freeze Formula to Data", command: "CONVERTDATA"))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Run Lobster Code…", command: "RUNSCRIPTCODE", key: "L", modifiers: [.command, .option]))
         menu.addItem(item("Run Lobster Script File…", command: "RUNSCRIPT"))
+        menu.addItem(item("Run Lobster Code…", command: "RUNSCRIPTCODE"))
         menu.addItem(item("Add Script to Menu…", command: "ADDSCRIPT"))
         menu.addItem(item("Remove Script from Menu…", command: "DETSCRIPT"))
         menu.addItem(item("Enable Agent Socket Server", command: "AGENTSERVER"))
@@ -665,50 +993,30 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         }
     }
 
-    // MARK: - 10. Options Menu (With Live Bilingual / Multilingual Switcher `R055`, `R056`)
+    // MARK: - 8. `Program` Menu (`tsframe.h` lines 845–858)
 
-    private func makeOptionsMenu() -> NSMenuItem {
-        let root = NSMenuItem(title: t("Options"), action: nil, keyEquivalent: "")
-        let menu = NSMenu(title: t("Options"))
+    private func makeProgramMenu() -> NSMenuItem {
+        let root = NSMenuItem(title: t("Program"), action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: t("Program"))
 
-        var langItems: [NSMenuItem] = [
-            item("System Default", command: "lang:"),
-            .separator(),
-            item("English", command: "lang:en"),
-            item("Simplified Chinese", command: "lang:zh-Hans"),
-            item("Traditional Chinese", command: "lang:zh-Hant")
-        ]
-        let extraCatalogs = AppResources.availableTranslationCatalogs().filter { !["zh_CN", "zh_TW"].contains($0) }
-        if !extraCatalogs.isEmpty {
-            langItems.append(.separator())
-            for cat in extraCatalogs {
-                let display = Locale.current.localizedString(forIdentifier: cat) ?? cat
-                langItems.append(item("\(display) (\(cat))", command: "lang:\(cat)", verbatimTitle: true))
-            }
-        }
-        menu.addItem(submenuItem("Language", items: langItems))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Create .bak Backup on Save", command: "MAKEBAKS"))
-        menu.addItem(item("Auto-Save Recovery Copies", command: "AUTOSAVE"))
-        menu.addItem(item("Auto-Reload Modified Files", command: "FSWATCH"))
-        menu.addItem(item("Auto-Save on Window Deactivate", command: "SAVEDISMISS"))
-        menu.addItem(item("Minimize on Close", command: "MINIMIZEONCLOSE"))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Default Image Format: PNG", command: "DEFAULTIMAGE_PNG"))
-        menu.addItem(item("Default Image Format: JPEG", command: "DEFAULTIMAGE_JPEG"))
-        menu.addItem(item("Ctrl/Cmd Wheel Zooms View", command: "ZOOMSCR"))
-        menu.addItem(.separator())
-
-        menu.addItem(item("Default Column Width…", command: "DEFAULTMAXCOLWIDTH"))
-        menu.addItem(item("Document Background Color…", command: "DEFBGCOL"))
+        menu.addItem(item("Execute Program", command: "EXECUTE"))
+        menu.addItem(submenuItem("Mark as", items: [
+            item("Mark as Data", command: "MARKDATA"),
+            item("Mark as Operation Code", command: "MARKCODE"),
+            item("Mark as Variable Assign", command: "MARKVARD"),
+            item("Mark as Variable Read (Horizontal View)", command: "MARKVARU"),
+            item("Mark as Horizontal View", command: "MARKVIEWH"),
+            item("Mark as Vertical View", command: "MARKVIEWV"),
+            item("Mark as Formula (=)", command: "MARKFORMULA")
+        ]))
+        menu.addItem(item("Freeze Formula to Data", command: "CONVERTDATA"))
+        menu.addItem(item("Clear Program Views", command: "CLRVIEW"))
 
         root.submenu = menu
         return root
     }
 
-    // MARK: - 11. Window Menu
+    // MARK: - 9. `Window` Menu
 
     private func makeWindowMenu() -> NSMenuItem {
         let root = NSMenuItem(title: t("Window"), action: nil, keyEquivalent: "")
@@ -721,13 +1029,13 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
     private func populateWindowMenu(_ menu: NSMenu) {
         menu.removeAllItems()
-        let minItem = NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        let zoomItem = NSMenuItem(title: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        let minItem = NSMenuItem(title: t("Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let zoomItem = NSMenuItem(title: t("Zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         menu.addItem(minItem)
         menu.addItem(zoomItem)
         menu.addItem(.separator())
-        menu.addItem(item("Next Tab", command: "NEXTFILE", key: "}", modifiers: [.command, .shift]))
-        menu.addItem(item("Previous Tab", command: "PREVFILE", key: "{", modifiers: [.command, .shift]))
+        menu.addItem(item("Next Tab", command: "NEXTFILE"))
+        menu.addItem(item("Previous Tab", command: "PREVFILE"))
         menu.addItem(item("Split Pane Right", command: "SPLITHORIZONTAL"))
         menu.addItem(item("Split Pane Down", command: "SPLITVERTICAL"))
         menu.addItem(item("Close Split Pane", command: "CLOSESPLIT"))
@@ -741,17 +1049,18 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         }
     }
 
-    // MARK: - 12. Help Menu
+    // MARK: - 10. `Help` Menu (`tsframe.h` lines 859–877)
 
     private func makeHelpMenu() -> NSMenuItem {
         let root = NSMenuItem(title: t("Help"), action: nil, keyEquivalent: "")
         let menu = NSMenu(title: t("Help"))
 
+        menu.addItem(item("About TreeSheets", command: "ABOUT"))
+        menu.addItem(item("Check for Updates…", command: "CHECKUPDATES"))
+        menu.addItem(.separator())
         menu.addItem(item("Interactive Tutorial", command: "HELP"))
-        menu.addItem(item("Interactive Tutorial (简体中文)", command: "example:tutorial-zh.cts", verbatimTitle: true))
-        menu.addItem(item("Interactive Tutorial (繁體中文)", command: "example:tutorial-zh_TW.cts", verbatimTitle: true))
-        menu.addItem(item("Interactive Tutorial (English)", command: "example:tutorial.cts", verbatimTitle: true))
         menu.addItem(item("Formula & Program Reference", command: "HELP_OP_REF"))
+        menu.addItem(item("Open example...", command: "HELP_EXAMPLES"))
         menu.addItem(.separator())
         menu.addItem(item("Tutorial Webpage", command: "TUTORIALWEBPAGE"))
         menu.addItem(item("Lobster Script Reference", command: "SCRIPTREFERENCE"))

@@ -9,6 +9,7 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
     private var workbench: WorkbenchState!
     private var menuController: AppMenuController?
     private var window: NSWindow?
+    private var localKeyMonitor: Any? = nil
 
     static func main() {
         let app = NSApplication.shared
@@ -31,18 +32,19 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
 
         NSApp.setActivationPolicy(.regular)
 
-        let defaultRect = wb.restoredWindowFrame() ?? NSRect(x: 120, y: 120, width: 1280, height: 820)
+        let placement = wb.restoredWindowPlacement()
+        let defaultRect = placement.frame ?? NSRect(x: 120, y: 120, width: 1280, height: 820)
         let win = NSWindow(
             contentRect: defaultRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        win.minSize = NSSize(width: 680, height: 460)
+        win.minSize = NSSize(width: 380, height: 360)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.contentView = NSHostingView(rootView: MainWindowView(workbench: wb))
-        if wb.restoredWindowFrame() == nil {
+        if placement.frame == nil {
             win.center()
         }
 
@@ -55,13 +57,70 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
 
         wb.bootstrapOnLaunch()
         wb.updateWindowTitle()
+        installCustomShortcutMonitor()
 
-        if config.minimized {
+        if wb.effectiveStartMinimized {
+            wb.restoreZoomedOnDeminiaturize = placement.zoomed
+            wb.isWindowMinimized = true
             win.orderFront(nil)
             win.miniaturize(nil)
         } else {
+            if placement.zoomed && !win.isZoomed {
+                win.zoom(nil)
+            }
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            wb.focusActiveCanvas()
+        }
+    }
+
+    // MARK: - Custom Shortcut & Non-Latin Physical KeyCode Monitor (`R057`, `R058`, `R100`)
+
+    private func installCustomShortcutMonitor() {
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let wb = self.workbench, !wb.isTerminating else {
+                return event
+            }
+            // Do not intercept while a modal dialog or Print Preview sheet is active
+            if wb.activeDialog != nil || wb.showPrintPreview {
+                return event
+            }
+
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let hasCmdOrCtrl = flags.contains(.command) || flags.contains(.control)
+            let hasOpt = flags.contains(.option)
+            let firstResponder = event.window?.firstResponder
+            let inNativeTextField = (firstResponder is NSTextView) && !(firstResponder is MetalCanvasView)
+
+            let comboKey = ShortcutManager.shortcut(from: event)
+            guard !comboKey.isEmpty else { return event }
+
+            // Let focused FindBar / FormulaBar `NSTextView` field editors handle standard text editing keys natively
+            if inNativeTextField {
+                if !hasCmdOrCtrl && !hasOpt {
+                    return event
+                }
+                if ["CTRL+A", "CTRL+C", "CTRL+X", "CTRL+V", "CTRL+Z", "CTRL+SHIFT+Z", "CTRL+Y"].contains(comboKey) {
+                    return event
+                }
+            }
+
+            // Intercept custom user bindings (`R058`, `R100`) AND non-Latin layout Command/Option shortcuts (`R057`)
+            let isCustomBinding = wb.settings.shortcuts.values.contains { !$0.isEmpty && ShortcutManager.combo($0) == comboKey }
+            let isNonASCIIPhysicalCmd: Bool = {
+                guard hasCmdOrCtrl || hasOpt else { return false }
+                guard let raw = event.charactersIgnoringModifiers, let scalar = raw.unicodeScalars.first else { return false }
+                return scalar.value > 127
+            }()
+
+            if isCustomBinding || isNonASCIIPhysicalCmd {
+                if let commandID = wb.resolveCommand(forNormalizedShortcut: comboKey) {
+                    wb.runCommand(commandID)
+                    return nil
+                }
+            }
+
+            return event
         }
     }
 
@@ -77,29 +136,39 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
                 wb.bumpRevision()
             }
         }
-        if !wb.launchConfig.headless, let win = window {
-            if win.isMiniaturized {
-                win.deminiaturize(nil)
-            }
-            win.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+        if !wb.launchConfig.headless {
+            wb.restoreWindowFromMinimized()
+            wb.focusActiveCanvas()
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag, let win = window {
-            if win.isMiniaturized {
-                win.deminiaturize(nil)
-            }
-            win.makeKeyAndOrderFront(nil)
+        if let wb = workbench, (!flag || wb.isWindowMinimized || window?.isMiniaturized == true) {
+            wb.restoreWindowFromMinimized()
+            wb.focusActiveCanvas()
         }
         return true
     }
 
-    // MARK: - Window & Termination Lifecycle
+    // MARK: - Window & Termination Lifecycle (`desktop/window.ts` parity)
 
-    func applicationDidResignActive(_ notification: Notification) {
-        workbench?.saveOnWindowDeactivateIfEnabled()
+    func windowWillMiniaturize(_ notification: Notification) {
+        workbench?.isWindowMinimized = true
+        workbench?.saveOnDismissIfEnabled()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        workbench?.isWindowMinimized = true
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        guard let wb = workbench else { return }
+        wb.isWindowMinimized = false
+        if wb.restoreZoomedOnDeminiaturize, let win = window, !win.isZoomed {
+            wb.restoreZoomedOnDeminiaturize = false
+            win.zoom(nil)
+        }
+        wb.focusActiveCanvas()
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -112,15 +181,7 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let wb = workbench else { return true }
-        if wb.settings.minimizeOnClose {
-            sender.miniaturize(nil)
-            return false
-        }
-        if !wb.confirmCloseAllDirtyDocuments() {
-            return false
-        }
-        NSApp.terminate(nil)
-        return true
+        return wb.handleWindowCloseButton()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -132,6 +193,10 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let mon = localKeyMonitor {
+            NSEvent.removeMonitor(mon)
+            localKeyMonitor = nil
+        }
         workbench?.shutdown()
     }
 }

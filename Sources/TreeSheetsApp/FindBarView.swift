@@ -4,6 +4,8 @@ import SwiftUI
 struct FindBarView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
+    var windowWidth: CGFloat = 1024
+
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -14,175 +16,197 @@ struct FindBarView: View {
     var body: some View {
         let isReplacing = (workbench.findMode == .replace)
         let hasQuery = !workbench.settings.viewOptions.search.isEmpty
+        let rowGap: CGFloat = windowWidth <= 420 ? 3 : 6
 
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        localization.tr("Find in document"),
-                        text: Binding(
-                            get: { workbench.settings.viewOptions.search },
-                            set: { next in
-                                workbench.settings.viewOptions.search = next
-                                workbench.bumpRevision()
-                            }
-                        )
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .focused($focusedField, equals: .search)
-                    .onSubmit {
-                        let reverse = NSEvent.modifierFlags.contains(.shift)
-                        workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
-                    }
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
 
-                    if hasQuery {
-                        Button {
-                            workbench.runCommand("CLEARSEARCH")
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(minWidth: 180, maxWidth: 320)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color(nsColor: .textBackgroundColor))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color.primary.opacity(0.14), lineWidth: 1)
-                )
-
-                HStack(spacing: 2) {
-                    Button {
-                        workbench.runCommand("SEARCHPREV")
-                    } label: {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 24, height: 22)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(!hasQuery)
-                    .help(localization.tr("Previous match"))
-
-                    Button {
-                        workbench.runCommand("SEARCHNEXT")
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 24, height: 22)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(!hasQuery)
-                    .help(localization.tr("Next match"))
-                }
-
-                Toggle(
-                    "Aa",
-                    isOn: Binding(
-                        get: { workbench.settings.viewOptions.caseSensitive },
-                        set: { _ in workbench.runCommand("CASESENSITIVESEARCH") }
-                    )
-                )
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .help(localization.tr("Case Sensitive"))
-
-                Toggle(
-                    localization.tr("Current View Only"),
-                    isOn: Binding(
-                        get: { workbench.settings.restrictSearchToView },
-                        set: { _ in workbench.runCommand("RESTRICTVIEW") }
-                    )
-                )
-                .toggleStyle(.button)
-                .controlSize(.small)
-
-                Button(localization.tr("Replace")) {
-                    workbench.findMode = isReplacing ? .find : .replace
-                    if workbench.findMode == .replace {
-                        focusedField = .replace
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Spacer()
-
-                Button {
-                    dismissFindBar()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
-                .help(localization.tr("Close search"))
-            }
-
-            if isReplacing {
-                HStack(spacing: 8) {
+            VStack(spacing: 5) {
+                // Row 1: Search Input + Prev/Next + Replace Toggle (`aria-expanded`) + Close (`FindBar.tsx` lines 13–32)
+                HStack(spacing: rowGap) {
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        ToolIconView(icon: .find, size: 15)
+                            .foregroundStyle(WorkbenchPalette.secondary)
+
                         TextField(
-                            localization.tr("Replace with"),
-                            text: $workbench.replaceText
+                            localization.tr("Find in document"),
+                            text: Binding(
+                                get: { workbench.settings.viewOptions.search },
+                                set: { next in
+                                    workbench.settings.viewOptions.search = next
+                                    workbench.bumpRevision()
+                                }
+                            )
                         )
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .focused($focusedField, equals: .replace)
+                        .font(.system(size: 13))
+                        .foregroundStyle(WorkbenchPalette.text)
+                        .focused($focusedField, equals: .search)
+                        .onKeyPress(keys: [.return]) { press in
+                            let reverse = press.modifiers.contains(.shift) || NSEvent.modifierFlags.contains(.shift)
+                            workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
+                            return .handled
+                        }
+                        .onKeyPress(.escape) {
+                            workbench.closeFindBar()
+                            return .handled
+                        }
                         .onSubmit {
-                            workbench.runCommand("REPLACEONCEJ")
+                            let reverse = (NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
+                                || NSEvent.modifierFlags.contains(.shift)
+                            workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
+                        }
+
+                        if hasQuery {
+                            Button {
+                                workbench.runCommand("CLEARSEARCH")
+                                focusedField = .search
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(WorkbenchPalette.secondary)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .frame(minWidth: 180, maxWidth: 320)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 28)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(nsColor: .textBackgroundColor))
+                            .fill(WorkbenchPalette.surface)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                            .stroke(
+                                focusedField == .search ? WorkbenchPalette.accent : WorkbenchPalette.line,
+                                lineWidth: focusedField == .search ? 1.5 : 1
+                            )
                     )
 
-                    Button(localization.tr("Replace next")) {
-                        workbench.runCommand("REPLACEONCEJ")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(!hasQuery)
+                    HStack(spacing: 0) {
+                        WorkbenchToolButton(
+                            icon: .prev,
+                            tooltip: localization.tr("Previous match"),
+                            disabled: !hasQuery,
+                            width: 26,
+                            height: 26,
+                            iconSize: 14
+                        ) { _ in
+                            workbench.runCommand("SEARCHPREV")
+                        }
 
-                    Button(localization.tr("Replace all")) {
-                        workbench.runCommand("REPLACEALL")
+                        WorkbenchToolButton(
+                            icon: .next,
+                            tooltip: localization.tr("Next match"),
+                            disabled: !hasQuery,
+                            width: 26,
+                            height: 26,
+                            iconSize: 14
+                        ) { _ in
+                            workbench.runCommand("SEARCHNEXT")
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(!hasQuery)
 
-                    Spacer()
+                    WorkbenchPanelButton(
+                        title: localization.tr("Replace"),
+                        expanded: isReplacing
+                    ) {
+                        workbench.runCommand(isReplacing ? "FIND" : "REPLACE")
+                    }
+
+                    WorkbenchToolButton(
+                        icon: .close,
+                        tooltip: localization.tr("Close search"),
+                        width: 26,
+                        height: 26,
+                        iconSize: 14
+                    ) { _ in
+                        workbench.closeFindBar()
+                    }
+                }
+
+                // Row 2: Replace Input + Replace next + Replace all (`FindBar.tsx` lines 33–41)
+                if isReplacing {
+                    HStack(spacing: rowGap) {
+                        HStack(spacing: 6) {
+                            TextField(
+                                localization.tr("Replace with"),
+                                text: Binding(
+                                    get: { workbench.replaceText },
+                                    set: { next in
+                                        workbench.replaceText = next
+                                    }
+                                )
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundStyle(WorkbenchPalette.text)
+                            .focused($focusedField, equals: .replace)
+                            .onKeyPress(.return) {
+                                workbench.runCommand("REPLACEONCEJ")
+                                return .handled
+                            }
+                            .onKeyPress(.escape) {
+                                workbench.closeFindBar()
+                                return .handled
+                            }
+                            .onSubmit {
+                                workbench.runCommand("REPLACEONCEJ")
+                            }
+
+                            if !workbench.replaceText.isEmpty {
+                                Button {
+                                    workbench.runCommand("CLEARREPLACE")
+                                    focusedField = .replace
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(WorkbenchPalette.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(WorkbenchPalette.surface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(
+                                    focusedField == .replace ? WorkbenchPalette.accent : WorkbenchPalette.line,
+                                    lineWidth: focusedField == .replace ? 1.5 : 1
+                                )
+                        )
+
+                        WorkbenchPanelButton(
+                            title: localization.tr("Replace next"),
+                            disabled: !hasQuery
+                        ) {
+                            workbench.runCommand("REPLACEONCEJ")
+                        }
+
+                        WorkbenchPanelButton(
+                            title: localization.tr("Replace all"),
+                            disabled: !hasQuery
+                        ) {
+                            workbench.runCommand("REPLACEALL")
+                        }
+                    }
                 }
             }
+            .frame(maxWidth: 640)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, windowWidth <= 420 ? 6 : 12)
         .padding(.vertical, 6)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(WorkbenchPalette.surface)
         .overlay(alignment: .bottom) {
-            Divider()
+            Rectangle()
+                .fill(WorkbenchPalette.line)
+                .frame(height: 1)
         }
         .onAppear {
             focusedField = (workbench.findMode == .replace) ? .replace : .search
@@ -194,13 +218,15 @@ struct FindBarView: View {
                 focusedField = .search
             }
         }
-        .onExitCommand {
-            dismissFindBar()
+        .onChange(of: workbench.findFocusToken) { _, _ in
+            focusedField = (workbench.findMode == .replace) ? .replace : .search
         }
-    }
-
-    private func dismissFindBar() {
-        workbench.findMode = nil
-        workbench.bumpRevision()
+        .onKeyPress(.escape) {
+            workbench.closeFindBar()
+            return .handled
+        }
+        .onExitCommand {
+            workbench.closeFindBar()
+        }
     }
 }
