@@ -1038,7 +1038,7 @@ public final class SheetDocument {
             } else {
                 target = s.grid
             }
-        } else if dir < 0 && !previous.isEmpty && doc.cell(at: previous)?.grid?.folded == true {
+        } else if depth < previous.count && !previous.isEmpty && doc.cell(at: previous)?.grid?.folded == true {
             choose(doc.selectionFor(path: previous))
         }
         doc.view = Array(target.prefix(depth))
@@ -1354,6 +1354,127 @@ public final class SheetDocument {
         }
     }
 
+    /// Resamples the underlying bitmap pixel resolution of images in the selection (`IMAGESCW` / `IMAGESCP`) in a single undo step (`image-commands.ts` parity).
+    @discardableResult
+    public func resampleSelectedPictures(targetWidth: Int? = nil, percent: Double? = nil) throws -> Int {
+        guard let s = doc.selection, s.w > 0, s.h > 0, let g = grid else { return 0 }
+        struct ImageDedupKey: Hashable {
+            let name: String
+            let scale: Double
+            let levels: PictureLevels?
+        }
+
+        var targets: [(path: CellPath, key: ImageDedupKey, original: Picture)] = []
+        var originals: [ImageDedupKey: Picture] = [:]
+
+        for y in max(0, s.y)..<min(g.rows, s.y + s.h) {
+            for x in max(0, s.x)..<min(g.cols, s.x + s.w) {
+                let topIdx = y * g.cols + x
+                let topPath = s.grid + [topIdx]
+                g.cells[topIdx].walk(prefix: []) { cell, relPath in
+                    guard cell.image >= 0, cell.image < doc.images.count else { return }
+                    let pic = doc.images[cell.image]
+                    let key = ImageDedupKey(name: TreeSheetsPictures.pictureName(pic), scale: pic.scale, levels: pic.levels)
+                    targets.append((topPath + relPath, key, pic))
+                    originals[key] = pic
+                }
+            }
+        }
+        guard !targets.isEmpty else { return 0 }
+
+        var resampledByKey: [ImageDedupKey: Picture] = [:]
+        for (key, pic) in originals {
+            let updated: Picture
+            if let targetWidth {
+                updated = try TreeSheetsImageResampler.resamplePicture(pic, targetWidth: targetWidth)
+            } else if let percent {
+                updated = try TreeSheetsImageResampler.resamplePicture(pic, percent: percent)
+            } else {
+                continue
+            }
+            if updated.bytes != pic.bytes || updated.format != pic.format {
+                resampledByKey[key] = updated
+            }
+        }
+
+        let changedTargets = targets.filter { resampledByKey[$0.key] != nil }
+        guard !changedTargets.isEmpty else { return 0 }
+
+        change {
+            var indexByKey: [ImageDedupKey: Int] = [:]
+            for item in changedTargets {
+                guard let updatedPic = resampledByKey[item.key] else { continue }
+                let idx: Int
+                if let existing = indexByKey[item.key] {
+                    idx = existing
+                } else {
+                    let created = TreeSheetsPictures.pictureIndex(in: &doc, picture: updatedPic)
+                    indexByKey[item.key] = created
+                    idx = created
+                }
+                doc.root.modifyCell(at: item.path) { $0.image = idx }
+            }
+        }
+        return changedTargets.count
+    }
+
+    /// Converts images in the selection between PNG and JPEG (`SAVE_AS_PNG` / `SAVE_AS_JPEG`) in a single undo step (`image-commands.ts` parity).
+    @discardableResult
+    public func convertSelectedPictures(to format: PictureFormat) throws -> Int {
+        guard let s = doc.selection, s.w > 0, s.h > 0, let g = grid else { return 0 }
+        struct ImageDedupKey: Hashable {
+            let name: String
+            let scale: Double
+            let levels: PictureLevels?
+        }
+
+        var targets: [(path: CellPath, key: ImageDedupKey, original: Picture)] = []
+        var originals: [ImageDedupKey: Picture] = [:]
+
+        for y in max(0, s.y)..<min(g.rows, s.y + s.h) {
+            for x in max(0, s.x)..<min(g.cols, s.x + s.w) {
+                let topIdx = y * g.cols + x
+                let topPath = s.grid + [topIdx]
+                g.cells[topIdx].walk(prefix: []) { cell, relPath in
+                    guard cell.image >= 0, cell.image < doc.images.count else { return }
+                    let pic = doc.images[cell.image]
+                    let key = ImageDedupKey(name: TreeSheetsPictures.pictureName(pic), scale: pic.scale, levels: pic.levels)
+                    targets.append((topPath + relPath, key, pic))
+                    originals[key] = pic
+                }
+            }
+        }
+        guard !targets.isEmpty else { return 0 }
+
+        var convertedByKey: [ImageDedupKey: Picture] = [:]
+        for (key, pic) in originals where pic.format != format {
+            let updated = try TreeSheetsImageResampler.convertPicture(pic, to: format)
+            if updated.format == format {
+                convertedByKey[key] = updated
+            }
+        }
+
+        let changedTargets = targets.filter { convertedByKey[$0.key] != nil }
+        guard !changedTargets.isEmpty else { return 0 }
+
+        change {
+            var indexByKey: [ImageDedupKey: Int] = [:]
+            for item in changedTargets {
+                guard let updatedPic = convertedByKey[item.key] else { continue }
+                let idx: Int
+                if let existing = indexByKey[item.key] {
+                    idx = existing
+                } else {
+                    let created = TreeSheetsPictures.pictureIndex(in: &doc, picture: updatedPic)
+                    indexByKey[item.key] = created
+                    idx = created
+                }
+                doc.root.modifyCell(at: item.path) { $0.image = idx }
+            }
+        }
+        return changedTargets.count
+    }
+
     /// Script-compatible per-cell view display scale adjustment (`SetImageDisplayScale`, `R084`).
     public func setPictureDisplayScale(at path: CellPath, percent: Double) {
         guard percent > 0, percent != 100,
@@ -1651,6 +1772,28 @@ public final class SheetDocument {
             if !zoom(1) { break }
             if !through && onePath == previousPath { break }
         }
+    }
+
+    /// Reconciles an externally or programmatically updated `doc.selection` before rendering (`script-api.ts:74-83` parity):
+    /// clears out-of-bounds selections, unfolds folded ancestors below `doc.view`, and zooms out of `tiny` micro-text cells without recording an undo entry.
+    public func reconcileSelectionVisibility(
+        through: Bool = false,
+        options: ViewOptions = ViewOptions(),
+        evaluated: [CellPath: String]? = nil
+    ) {
+        guard let sel = doc.selection else { return }
+        guard let owner = doc.cell(at: sel.grid)?.grid,
+              sel.x >= 0,
+              sel.y >= 0,
+              sel.w >= 0,
+              sel.h >= 0,
+              sel.x + sel.w <= owner.cols,
+              sel.y + sel.h <= owner.rows else {
+            choose(nil)
+            return
+        }
+        showSelection()
+        zoomTiny(through: through, options: options, evaluated: evaluated)
     }
 
     private func searchableCells(

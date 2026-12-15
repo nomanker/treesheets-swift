@@ -731,10 +731,20 @@ final class CanvasInteractionTests: XCTestCase {
         _ = view.controller.buildRenderScene(caretVisible: true)
         XCTAssertEqual(view.controller.layoutComputationCount, countAfterInitialLayout, "Hover and pan must not recompute CoreText layout")
 
-        // 2. Double-click inside cell [0] ("Alpha Bravo") right at character index 6 ('B')
+        // 2. Double-click inside cell [0] ("Alpha Bravo") at character index 6 ('B') selects word "Bravo" ([6, 11]),
+        // and second single-click on already-selected cell [0] enters inline editing at exact clicked character [6, 6] (`Canvas.tsx` parity).
         let caret6DocRect = TreeSheetsLayout.caretRect(in: cell0Box, scalarIndex: 6, options: config.viewOptions)
         let clickAtB = CGPoint(x: caret6DocRect.minX + 1.0, y: caret6DocRect.midY)
         sendMouseClick(to: view, atDocumentPoint: clickAtB, clickCount: 2)
+        XCTAssertNotNil(doc.editing)
+        XCTAssertEqual(doc.editing?.caret.start, 6)
+        XCTAssertEqual(doc.editing?.caret.end, 11)
+        doc.finish(cancel: true)
+        doc.choose(nil)
+
+        sendMouseClick(to: view, atDocumentPoint: clickAtB, clickCount: 1)
+        XCTAssertNil(doc.editing)
+        sendMouseClick(to: view, atDocumentPoint: clickAtB, clickCount: 1)
         XCTAssertNotNil(doc.editing)
         XCTAssertEqual(doc.editing?.caret.start, 6)
         XCTAssertEqual(doc.editing?.caret.end, 6)

@@ -2,6 +2,10 @@ import AppKit
 import SwiftUI
 import TreeSheetsCore
 
+public extension Notification.Name {
+    static let treeSheetsFocusActiveCanvas = Notification.Name("TreeSheetsFocusActiveCanvas")
+}
+
 @MainActor
 public protocol MetalCanvasDelegate: AnyObject {
     /// Called when the user clicks or focuses this canvas pane in a split layout.
@@ -101,6 +105,8 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
 /// `MetalCanvasView` provides the full `CAMetalLayer` + `NSTextInputClient` + gesture implementation.
 @MainActor
 public struct TreeSheetsMetalCanvas: NSViewRepresentable {
+    public static let focusActiveCanvasNotification = Notification.Name.treeSheetsFocusActiveCanvas
+
     public let document: SheetDocument
     public let configuration: CanvasHostConfiguration
     public let onActivate: ((SheetDocument) -> Void)?
