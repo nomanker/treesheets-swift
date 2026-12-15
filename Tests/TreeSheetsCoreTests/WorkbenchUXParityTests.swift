@@ -702,4 +702,164 @@ final class WorkbenchUXParityTests: XCTestCase {
         let sbChars = try XCTUnwrap(charSelState["statusBarFields"] as? [String])
         XCTAssertEqual(sbChars[4], "7 characters")
     }
+
+    // MARK: - Wave 10: Localized Canvas `Edit` Context Menu, `⌘ + Right-Click` Quick Tag Popup & Find/Formula Keyboard Parity
+
+    func testLocalizedEditContextMenuQuickTagPopupAndFindFormulaKeyboardTransitions() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("treesheets-wave10-context-ux-\(UUID().uuidString)", isDirectory: true)
+        let profileDir = tempDir.appendingPathComponent("profile", isDirectory: true)
+        try FileManager.default.createDirectory(at: profileDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var sheet = Sheet.makeEmpty(cols: 2, rows: 2)
+        sheet.setTag("Urgent", background: 0xffd0d0, foreground: 0x900000)
+        sheet.setTag("Done", background: 0xd0ffd0, foreground: 0x006000)
+        sheet.root.modifyCell(at: [0]) {
+            $0.text = "Urgent"
+            $0.style = TextStyleFlags.bold.rawValue
+        }
+        sheet.root.modifyCell(at: [1]) { $0.text = "match target one" }
+        sheet.root.modifyCell(at: [2]) { $0.text = "match target two" }
+        sheet.root.modifyCell(at: [3]) { $0.text = "Plain cell" }
+
+        let docURL = tempDir.appendingPathComponent("wave10.cts")
+        try TreeSheetsCTS.writeCTS(sheet).write(to: docURL)
+
+        let session = try launchSession(userDataDir: profileDir, isolated: true, files: [docURL])
+        defer { session.terminateAndWait() }
+
+        func flattenItems(_ items: [[String: Any]]) -> [[String: Any]] {
+            var out: [[String: Any]] = []
+            for item in items {
+                out.append(item)
+                if let sub = item["items"] as? [[String: Any]] {
+                    out.append(contentsOf: flattenItems(sub))
+                }
+            }
+            return out
+        }
+
+        // 1. Switch locale to `zh_CN` (`Simplified Chinese`), select bold `"Urgent"` cell `[0]`,
+        //    and verify BOTH plain Right-Click AND macOS `Control + Left-Click` open the full localized `Edit` menu
+        //    with Chinese titles, submenus, and live checkmarks!
+        _ = try session.command("setLanguage", args: ["lang": "zh_CN"])
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+
+        let zhEditReply = try session.command("getCanvasContextMenu", args: [
+            "eventType": "rightMouseDown",
+            "command": false,
+            "control": false,
+            "clickCellPath": "0"
+        ])
+        XCTAssertEqual(zhEditReply["isQuickTagPopup"] as? Bool, false)
+        let zhTopItems = try XCTUnwrap(zhEditReply["contextMenu"] as? [[String: Any]])
+        let zhAllItems = flattenItems(zhTopItems)
+
+        let cutItem = try XCTUnwrap(zhTopItems.first(where: { ($0["id"] as? String) == "CUT" }))
+        let copyItem = try XCTUnwrap(zhTopItems.first(where: { ($0["id"] as? String) == "COPY" }))
+        let pasteItem = try XCTUnwrap(zhTopItems.first(where: { ($0["id"] as? String) == "PASTE" }))
+        XCTAssertEqual(cutItem["title"] as? String, "剪切")
+        XCTAssertEqual(copyItem["title"] as? String, "拷贝")
+        XCTAssertEqual(pasteItem["title"] as? String, "粘贴")
+        XCTAssertEqual(cutItem["enabled"] as? Bool, true)
+
+        let textStyleSubmenu = try XCTUnwrap(zhTopItems.first(where: { ($0["title"] as? String) == "文本样式" }))
+        XCTAssertNotNil(textStyleSubmenu["items"] as? [[String: Any]])
+        let boldItem = try XCTUnwrap(zhAllItems.first(where: { ($0["id"] as? String) == "BOLD" }))
+        let italicItem = try XCTUnwrap(zhAllItems.first(where: { ($0["id"] as? String) == "ITALIC" }))
+        XCTAssertEqual(boldItem["title"] as? String, "粗体")
+        XCTAssertEqual(boldItem["checked"] as? Bool, true)
+        XCTAssertEqual(italicItem["title"] as? String, "斜体")
+        XCTAssertEqual(italicItem["checked"] as? Bool, false)
+
+        let urgentInSubmenu = try XCTUnwrap(zhAllItems.first(where: { ($0["id"] as? String) == "tag:Urgent" }))
+        XCTAssertEqual(urgentInSubmenu["checked"] as? Bool, true)
+
+        // Standard macOS `Control + Left-Click` (`eventType: "leftMouseDown", control: true, command: false`)
+        // must ALSO return the full localized `Edit` menu (`isQuickTagPopup == false`)!
+        let ctrlClickReply = try session.command("getCanvasContextMenu", args: [
+            "eventType": "leftMouseDown",
+            "command": false,
+            "control": true,
+            "clickCellPath": "0"
+        ])
+        XCTAssertEqual(ctrlClickReply["isQuickTagPopup"] as? Bool, false)
+        let ctrlClickTop = try XCTUnwrap(ctrlClickReply["contextMenu"] as? [[String: Any]])
+        XCTAssertEqual(ctrlClickTop.first(where: { ($0["id"] as? String) == "CUT" })?["title"] as? String, "剪切")
+
+        // 2. `⌘ + Right-Click` (`command: true`) opens the localized Quick Tag Popup Menu
+        //    (`[tag:Urgent, tag:Done, separator, TAGADD, TAGREMOVE]`), and clicking `"tag:Done"` applies it with full Undo!
+        let zhTagPopupReply = try session.command("getCanvasContextMenu", args: [
+            "eventType": "rightMouseDown",
+            "command": true,
+            "clickCellPath": "0"
+        ])
+        XCTAssertEqual(zhTagPopupReply["isQuickTagPopup"] as? Bool, true)
+        let zhTagItems = try XCTUnwrap(zhTagPopupReply["contextMenu"] as? [[String: Any]])
+        XCTAssertEqual(zhTagItems.count, 5)
+        XCTAssertEqual(zhTagItems[0]["id"] as? String, "tag:Urgent")
+        XCTAssertEqual(zhTagItems[0]["checked"] as? Bool, true)
+        XCTAssertEqual(zhTagItems[1]["id"] as? String, "tag:Done")
+        XCTAssertEqual(zhTagItems[1]["checked"] as? Bool, false)
+        XCTAssertEqual(zhTagItems[2]["separator"] as? Bool, true)
+        XCTAssertEqual(zhTagItems[3]["id"] as? String, "TAGADD")
+        XCTAssertEqual(zhTagItems[3]["title"] as? String, "将单元格文字设为标签")
+        XCTAssertEqual(zhTagItems[4]["id"] as? String, "TAGREMOVE")
+        XCTAssertEqual(zhTagItems[4]["title"] as? String, "从标签中移除单元格文字")
+
+        // Invoke `"tag:Done"` directly through `AppMenuController`'s real `NSMenuItem` action on cell `[3]`!
+        let afterInvokeTag = try session.command("invokeCanvasContextMenuItem", args: [
+            "eventType": "rightMouseDown",
+            "command": true,
+            "clickCellPath": "3",
+            "itemId": "tag:Done",
+            "path": "3"
+        ])
+        XCTAssertEqual(afterInvokeTag["cellText"] as? String, "Done")
+
+        let afterUndoTag = try session.command("UNDO", args: ["path": "3"])
+        XCTAssertEqual(afterUndoTag["cellText"] as? String, "Plain cell")
+        let afterRedoTag = try session.command("REDO", args: ["path": "3"])
+        XCTAssertEqual(afterRedoTag["cellText"] as? String, "Done")
+
+        // 3. Also verify a GNU gettext `.mo` locale (`de`) localizes the Edit context menu & Quick Tag Popup via `.mo` catalog!
+        _ = try session.command("setLanguage", args: ["lang": "de"])
+        let deEditReply = try session.command("getCanvasContextMenu", args: [
+            "eventType": "rightMouseDown",
+            "command": false,
+            "clickCellPath": "0"
+        ])
+        let deTopItems = try XCTUnwrap(deEditReply["contextMenu"] as? [[String: Any]])
+        let deCutTitle = try XCTUnwrap(deTopItems.first(where: { ($0["id"] as? String) == "CUT" })?["title"] as? String)
+        XCTAssertNotEqual(deCutTitle, "Cut", "Expected localized German title for CUT in de .mo catalog")
+
+        // 4. Exercise `FindBarView` & `FormatInspectorView` keyboard transitions (`Enter`, `Shift+Enter`, `Tab`, `Shift+Tab`, `Escape`)
+        _ = try session.command("setLanguage", args: ["lang": "en"])
+        _ = try session.command("select", args: ["grid": [], "x": 0, "y": 0, "w": 1, "h": 1])
+        let kbReply = try session.command("testFindAndFormulaKeyboard", args: [
+            "searchQuery": "match target",
+            "replaceText": "replaced match",
+            "formulaCommit": "=10+32"
+        ])
+        let report = try XCTUnwrap(kbReply["keyboardReport"] as? [String: Any])
+        XCTAssertEqual(report["replaceFocusedInitially"] as? Bool, true)
+        XCTAssertEqual(report["backtabMovedToSearch"] as? Bool, true)
+        XCTAssertEqual(report["pathAfterSearchEnter"] as? String, "1")
+        XCTAssertEqual(report["pathAfterSecondSearchEnter"] as? String, "2")
+        XCTAssertEqual(report["pathAfterSearchShiftEnter"] as? String, "1", "Shift+Enter in FindBar must step backward via SEARCHPREV")
+        XCTAssertEqual(report["tabMovedToReplace"] as? Bool, true)
+        XCTAssertEqual(report["replacedOnEnter"] as? Bool, true)
+        XCTAssertEqual(report["findClosedOnEscape"] as? Bool, true)
+        XCTAssertEqual(report["canvasFocusedAfterFindEscape"] as? Bool, true)
+
+        XCTAssertEqual(report["textUnchangedAfterFormulaEscape"] as? Bool, true)
+        XCTAssertEqual(report["inspectorStayedOpenAfterFormulaEscape"] as? Bool, true)
+        XCTAssertEqual(report["canvasFocusedAfterFormulaEscape"] as? Bool, true)
+        XCTAssertEqual(report["textUnchangedAfterFormulaTab"] as? Bool, true)
+        XCTAssertEqual(report["canvasFocusedAfterFormulaTab"] as? Bool, true)
+        XCTAssertEqual(report["committedFormulaText"] as? String, "=10+32")
+        XCTAssertEqual(report["committedFormulaType"] as? Int, 6)
+        XCTAssertEqual(report["canvasFocusedAfterFormulaEnter"] as? Bool, true)
+    }
 }

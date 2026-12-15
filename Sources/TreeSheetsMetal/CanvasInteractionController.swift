@@ -162,7 +162,7 @@ public final class CanvasInteractionController {
         case photoResize(PhotoResizeSession)
         case columnDivider(ColumnDividerDragSession)
         case foldPeek(FoldPeekSession)
-        case textSelection(cellPath: CellPath, anchorUTF16: Int)
+        case textSelection(cellPath: CellPath, anchorStartUTF16: Int, anchorEndUTF16: Int, wordSnap: Bool)
         case cellDrag(CellDragSession)
     }
 
@@ -1396,6 +1396,55 @@ public final class CanvasInteractionController {
         return noteRect.contains(docPoint)
     }
 
+    /// Resolves the hit selection at `viewPoint` for context-menu invocation (`Canvas.tsx:686` & `236-248` parity).
+    public func locateSelectionForContextMenu(at viewPoint: CGPoint) -> GridSelection? {
+        if isResizingPhoto {
+            return document.doc.selection
+        }
+        let layoutRoot = currentLayout()
+        let docPoint = presentedCamera.screenToDocument(viewPoint)
+        if hitActivePictureHandle(in: layoutRoot, at: docPoint) != nil {
+            return document.doc.selection
+        }
+        if let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint),
+           hitBox.path != layoutRoot.path,
+           (TreeSheetsLayout.pictureFrame(in: hitBox)?.contains(docPoint) == true
+            || hitFoldBadge(in: hitBox, at: docPoint)
+            || hitCheckbox(in: hitBox, at: docPoint)
+            || hitNoteTriangle(in: hitBox, isRoot: false, at: docPoint)) {
+            return document.doc.selectionFor(path: hitBox.path)
+        }
+        return TreeSheetsLayout.hitTestSelection(
+            in: layoutRoot,
+            sheet: document.doc,
+            at: docPoint,
+            thinEnabled: configuration.viewOptions.thin
+        )
+    }
+
+    private static func wordUTF16Range(in text: String, atScalar scalarIdx: Int) -> (start: Int, end: Int) {
+        let scalars = Array(text.unicodeScalars)
+        let index = max(0, min(scalars.count, scalarIdx))
+        var left = index
+        var right = min(index + 1, scalars.count)
+        let isAlnum: (Unicode.Scalar) -> Bool = { scalar in
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+                 .decimalNumber, .letterNumber, .otherNumber:
+                return true
+            default:
+                return false
+            }
+        }
+        if index < scalars.count && isAlnum(scalars[index]) {
+            while left > 0 && isAlnum(scalars[left - 1]) { left -= 1 }
+            while right < scalars.count && isAlnum(scalars[right]) { right += 1 }
+        }
+        let startUTF16 = TreeSheetsTextNavigation.utf16Offset(in: scalars, fromScalar: left)
+        let endUTF16 = TreeSheetsTextNavigation.utf16Offset(in: scalars, fromScalar: right)
+        return (startUTF16, endUTF16)
+    }
+
     // MARK: - Pointer Down / Drag / Up / Double-Click / Cancel
 
     public func beginMiddlePan(at viewPoint: CGPoint) {
@@ -1427,8 +1476,11 @@ public final class CanvasInteractionController {
         let cam = presentedCamera
         let docPoint = cam.screenToDocument(viewPoint)
 
-        // Double-click handling
-        if clickCount >= 2 {
+        // Triple-click (full-cell text selection) & Double-click (word selection / fold toggle) handling
+        if clickCount >= 3 {
+            return handleTripleClick(at: viewPoint, docPoint: docPoint, layoutRoot: layoutRoot, cmd: cmd, opt: opt)
+        }
+        if clickCount == 2 {
             return handleDoubleClick(at: viewPoint, docPoint: docPoint, layoutRoot: layoutRoot, cmd: cmd, opt: opt, shift: shift)
         }
 
@@ -1491,10 +1543,10 @@ public final class CanvasInteractionController {
                     end: max(anchor, clickedUTF16),
                     backward: clickedUTF16 < anchor
                 )
-                activeDrag = .textSelection(cellPath: editPath, anchorUTF16: anchor)
+                activeDrag = .textSelection(cellPath: editPath, anchorStartUTF16: anchor, anchorEndUTF16: anchor, wordSnap: false)
             } else {
                 document.editing?.caret = Caret(start: clickedUTF16, end: clickedUTF16, backward: false)
-                activeDrag = .textSelection(cellPath: editPath, anchorUTF16: clickedUTF16)
+                activeDrag = .textSelection(cellPath: editPath, anchorStartUTF16: clickedUTF16, anchorEndUTF16: clickedUTF16, wordSnap: false)
             }
             return .updatedInlineCaret
         }
@@ -1771,6 +1823,12 @@ public final class CanvasInteractionController {
 
         guard let pos,
               let g = document.doc.cell(at: pos.grid)?.grid else {
+            if document.doc.selection != nil || document.editing != nil || !document.extraSelections.isEmpty {
+                document.choose(nil)
+                lastObservedSelection = nil
+                lastReconciledSelection = nil
+                return .changedSelection
+            }
             return .none
         }
 
@@ -1809,12 +1867,16 @@ public final class CanvasInteractionController {
             }
         }
 
-        document.choose(pos)
         if pos.w == 0 || pos.h == 0 {
             document.choose(GridSelection(grid: pos.grid, x: 0, y: 0, w: g.cols, h: g.rows))
             lastObservedSelection = document.doc.selection
             lastReconciledSelection = document.doc.selection
             return .changedSelection
+        }
+
+        let alreadyEditingTargetCell = (document.editing != nil && document.doc.selection == pos && document.extraSelections.isEmpty)
+        if !alreadyEditingTargetCell {
+            document.choose(pos)
         }
 
         if let one = document.one,
@@ -1825,27 +1887,100 @@ public final class CanvasInteractionController {
                 at: docPoint,
                 options: configuration.viewOptions
             )
-            let scalars = Array(one.text.unicodeScalars)
-            let index = max(0, min(scalars.count, scalarIdx))
-            var left = index
-            var right = min(index + 1, scalars.count)
-            let isAlnum: (Unicode.Scalar) -> Bool = { scalar in
-                switch scalar.properties.generalCategory {
-                case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
-                     .decimalNumber, .letterNumber, .otherNumber:
-                    return true
-                default:
-                    return false
-                }
+            let (startUTF16, endUTF16) = Self.wordUTF16Range(in: one.text, atScalar: scalarIdx)
+            if alreadyEditingTargetCell {
+                document.editing?.caret = Caret(start: startUTF16, end: endUTF16, backward: false)
+            } else {
+                document.begin(.offset(startUTF16))
+                document.editing?.caret.end = endUTF16
             }
-            if index < scalars.count && isAlnum(scalars[index]) {
-                while left > 0 && isAlnum(scalars[left - 1]) { left -= 1 }
-                while right < scalars.count && isAlnum(scalars[right]) { right += 1 }
+            activeDrag = .textSelection(
+                cellPath: onePath,
+                anchorStartUTF16: startUTF16,
+                anchorEndUTF16: endUTF16,
+                wordSnap: true
+            )
+            lastObservedSelection = document.doc.selection
+            lastReconciledSelection = document.doc.selection
+            return .updatedInlineCaret
+        }
+
+        lastObservedSelection = document.doc.selection
+        lastReconciledSelection = document.doc.selection
+        return .changedSelection
+    }
+
+    private func handleTripleClick(
+        at viewPoint: CGPoint,
+        docPoint: CGPoint,
+        layoutRoot: LayoutBox,
+        cmd: Bool,
+        opt: Bool
+    ) -> CanvasPointerDownOutcome {
+        guard !cmd, !opt else { return .none }
+        if hitSelectionKnob(in: layoutRoot, at: docPoint) {
+            return .none
+        }
+        let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint)
+        if let box = hitBox, box.path != layoutRoot.path {
+            if hitFoldBadge(in: box, at: docPoint)
+                || hitCheckbox(in: box, at: docPoint)
+                || hitNoteTriangle(in: box, isRoot: false, at: docPoint)
+                || TreeSheetsLayout.hitTestLink(in: box, at: docPoint, options: configuration.viewOptions) != nil
+                || TreeSheetsLayout.pictureFrame(in: box)?.contains(docPoint) == true {
+                activeDrag = .none
+                stopEdgeAutoScroll()
+                return .none
             }
-            let startUTF16 = TreeSheetsTextNavigation.utf16Offset(in: scalars, fromScalar: left)
-            let endUTF16 = TreeSheetsTextNavigation.utf16Offset(in: scalars, fromScalar: right)
-            document.begin(.offset(startUTF16))
-            document.editing?.caret.end = endUTF16
+        }
+
+        activeDrag = .none
+        stopEdgeAutoScroll()
+
+        let pos = TreeSheetsLayout.hitTestSelection(
+            in: layoutRoot,
+            sheet: document.doc,
+            at: docPoint,
+            thinEnabled: configuration.viewOptions.thin
+        )
+
+        guard let pos,
+              let g = document.doc.cell(at: pos.grid)?.grid else {
+            if document.doc.selection != nil || document.editing != nil || !document.extraSelections.isEmpty {
+                document.choose(nil)
+                lastObservedSelection = nil
+                lastReconciledSelection = nil
+                return .changedSelection
+            }
+            return .none
+        }
+
+        if pos.w == 0 || pos.h == 0 {
+            document.choose(GridSelection(grid: pos.grid, x: 0, y: 0, w: g.cols, h: g.rows))
+            lastObservedSelection = document.doc.selection
+            lastReconciledSelection = document.doc.selection
+            return .changedSelection
+        }
+
+        let alreadyEditingTargetCell = (document.editing != nil && document.doc.selection == pos && document.extraSelections.isEmpty)
+        if !alreadyEditingTargetCell {
+            document.choose(pos)
+        }
+
+        if let one = document.one,
+           let onePath = document.onePath {
+            let totalUTF16 = one.text.utf16.count
+            if alreadyEditingTargetCell {
+                document.editing?.caret = Caret(start: 0, end: totalUTF16, backward: false)
+            } else {
+                document.begin(.all)
+            }
+            activeDrag = .textSelection(
+                cellPath: onePath,
+                anchorStartUTF16: 0,
+                anchorEndUTF16: totalUTF16,
+                wordSnap: false
+            )
             lastObservedSelection = document.doc.selection
             lastReconciledSelection = document.doc.selection
             return .updatedInlineCaret
@@ -1933,7 +2068,7 @@ public final class CanvasInteractionController {
         case .foldPeek:
             return false
 
-        case .textSelection(let cellPath, let anchorUTF16):
+        case .textSelection(let cellPath, let anchorStartUTF16, let anchorEndUTF16, let wordSnap):
             let layoutRoot = currentLayout()
             guard document.editing != nil,
                   document.onePath == cellPath,
@@ -1947,12 +2082,25 @@ public final class CanvasInteractionController {
                 at: docPoint,
                 options: configuration.viewOptions
             )
-            let focusUTF16 = TreeSheetsTextNavigation.utf16Offset(in: cell.text, fromScalar: scalarIdx)
-            document.editing?.caret = Caret(
-                start: min(anchorUTF16, focusUTF16),
-                end: max(anchorUTF16, focusUTF16),
-                backward: focusUTF16 < anchorUTF16
-            )
+            if wordSnap {
+                // Drag-after-double-click word-snapping (`upstream/src/selection.h:91-101`):
+                // expand the dragged end to its full word boundaries while keeping the anchor word intact.
+                let (hoverStart, hoverEnd) = Self.wordUTF16Range(in: cell.text, atScalar: scalarIdx)
+                let nextStart = min(anchorStartUTF16, hoverStart)
+                let nextEnd = max(anchorEndUTF16, hoverEnd)
+                document.editing?.caret = Caret(
+                    start: nextStart,
+                    end: nextEnd,
+                    backward: hoverStart < anchorStartUTF16
+                )
+            } else {
+                let focusUTF16 = TreeSheetsTextNavigation.utf16Offset(in: cell.text, fromScalar: scalarIdx)
+                document.editing?.caret = Caret(
+                    start: min(anchorStartUTF16, focusUTF16),
+                    end: max(anchorEndUTF16, focusUTF16),
+                    backward: focusUTF16 < anchorStartUTF16
+                )
+            }
             return true
 
         case .cellDrag(var session):

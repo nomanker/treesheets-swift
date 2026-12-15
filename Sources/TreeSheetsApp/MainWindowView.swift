@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TreeSheetsCore
+import TreeSheetsMetal
 
 struct MainWindowView: View {
     @ObservedObject var workbench: WorkbenchState
@@ -184,5 +185,133 @@ private struct StatusBarView: View {
             .foregroundStyle(WorkbenchPalette.secondary)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+extension MainWindowView {
+    @MainActor
+    static func exerciseFindAndFormulaKeyboard(
+        for workbench: WorkbenchState,
+        args: [String: Any]
+    ) async -> [String: Any] {
+        let offWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        offWindow.isReleasedWhenClosed = false
+        let previousMainWindow = workbench.mainWindow
+        workbench.mainWindow = offWindow
+        defer {
+            workbench.mainWindow = previousMainWindow
+            offWindow.close()
+        }
+
+        let hosting = NSHostingView(rootView: MainWindowView(workbench: workbench))
+        hosting.frame = NSRect(x: 0, y: 0, width: 1100, height: 720)
+        offWindow.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        hosting.layoutSubtreeIfNeeded()
+
+        func pumpUI() async {
+            hosting.layoutSubtreeIfNeeded()
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            hosting.layoutSubtreeIfNeeded()
+        }
+
+        func typeIntoField(_ tf: PlainWorkbenchNSTextField, value: String) async {
+            if tf.currentEditor() == nil {
+                _ = offWindow.makeFirstResponder(tf)
+            }
+            tf.stringValue = value
+            if let editor = tf.currentEditor() as? NSTextView {
+                editor.string = value
+            }
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: tf)
+            await pumpUI()
+        }
+
+        func sendFieldCommand(_ tf: PlainWorkbenchNSTextField, selector: Selector) async -> Bool {
+            if tf.currentEditor() == nil {
+                _ = offWindow.makeFirstResponder(tf)
+            }
+            guard let editor = tf.currentEditor() as? NSTextView,
+                  let del = tf.delegate else {
+                return false
+            }
+            let handled = del.control?(tf, textView: editor, doCommandBy: selector) ?? false
+            await pumpUI()
+            return handled
+        }
+
+        var report: [String: Any] = [:]
+
+        // 1. Open Replace bar (`REPLACE`), verify Tab / Shift+Tab between `#search` and `#replace`,
+        // `Enter` (`SEARCHNEXT`), `Shift+Enter` (`insertLineBreak:` -> `SEARCHPREV`), and `Escape` (`closeFindBar` -> `MetalCanvasView` focused).
+        workbench.runCommand("REPLACE")
+        await pumpUI()
+        if let searchTF = WorkbenchFocusHelper.findTextField(withIdentifier: "search", in: offWindow),
+           let replaceTF = WorkbenchFocusHelper.findTextField(withIdentifier: "replace", in: offWindow) {
+            report["replaceFocusedInitially"] = (replaceTF.currentEditor() != nil)
+            _ = await sendFieldCommand(replaceTF, selector: #selector(NSResponder.insertBacktab(_:)))
+            report["backtabMovedToSearch"] = (searchTF.currentEditor() != nil)
+
+            if let query = args["searchQuery"] as? String {
+                await typeIntoField(searchTF, value: query)
+            }
+            _ = await sendFieldCommand(searchTF, selector: #selector(NSResponder.insertNewline(_:)))
+            report["pathAfterSearchEnter"] = workbench.activeDocument?.onePath?.map(String.init).joined(separator: ".") ?? ""
+
+            _ = await sendFieldCommand(searchTF, selector: #selector(NSResponder.insertNewline(_:)))
+            report["pathAfterSecondSearchEnter"] = workbench.activeDocument?.onePath?.map(String.init).joined(separator: ".") ?? ""
+
+            _ = await sendFieldCommand(searchTF, selector: #selector(NSResponder.insertLineBreak(_:)))
+            report["pathAfterSearchShiftEnter"] = workbench.activeDocument?.onePath?.map(String.init).joined(separator: ".") ?? ""
+
+            _ = await sendFieldCommand(searchTF, selector: #selector(NSResponder.insertTab(_:)))
+            report["tabMovedToReplace"] = (replaceTF.currentEditor() != nil)
+
+            if let repText = args["replaceText"] as? String {
+                await typeIntoField(replaceTF, value: repText)
+                _ = await sendFieldCommand(replaceTF, selector: #selector(NSResponder.insertNewline(_:)))
+                report["replacedOnEnter"] = true
+            }
+
+            _ = await sendFieldCommand(replaceTF, selector: #selector(NSResponder.cancelOperation(_:)))
+            report["findClosedOnEscape"] = (workbench.findMode == nil)
+            report["canvasFocusedAfterFindEscape"] = (offWindow.firstResponder is MetalCanvasView)
+        }
+
+        // 2. Open Format Inspector (`FORMAT`), test Formula Bar `Escape` revert (keeps inspector open + focuses canvas),
+        // `Tab` (reverts unsubmitted draft + focuses canvas), and `Enter` (commits formula/text + focuses canvas).
+        if !workbench.inspectorOpen {
+            workbench.runCommand("FORMAT")
+            await pumpUI()
+        }
+        if let formulaTF = WorkbenchFocusHelper.findTextField(withIdentifier: "formula", in: offWindow) {
+            let originalText = workbench.activeDocument?.one?.text ?? ""
+            await typeIntoField(formulaTF, value: "discard-on-escape")
+            _ = await sendFieldCommand(formulaTF, selector: #selector(NSResponder.cancelOperation(_:)))
+            report["textUnchangedAfterFormulaEscape"] = ((workbench.activeDocument?.one?.text ?? "") == originalText)
+            report["inspectorStayedOpenAfterFormulaEscape"] = workbench.inspectorOpen
+            report["canvasFocusedAfterFormulaEscape"] = (offWindow.firstResponder is MetalCanvasView)
+
+            await typeIntoField(formulaTF, value: "discard-on-tab")
+            _ = await sendFieldCommand(formulaTF, selector: #selector(NSResponder.insertTab(_:)))
+            report["textUnchangedAfterFormulaTab"] = ((workbench.activeDocument?.one?.text ?? "") == originalText)
+            report["canvasFocusedAfterFormulaTab"] = (offWindow.firstResponder is MetalCanvasView)
+
+            if let commitVal = args["formulaCommit"] as? String {
+                await typeIntoField(formulaTF, value: commitVal)
+                _ = await sendFieldCommand(formulaTF, selector: #selector(NSResponder.insertNewline(_:)))
+                report["committedFormulaText"] = workbench.activeDocument?.one?.text ?? ""
+                report["committedFormulaType"] = Int(workbench.activeDocument?.one?.type ?? 0)
+                report["canvasFocusedAfterFormulaEnter"] = (offWindow.firstResponder is MetalCanvasView)
+            }
+        }
+
+        return report
     }
 }

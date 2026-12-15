@@ -763,4 +763,191 @@ enum WorkbenchFocusHelper {
             _ = focusCanvasSynchronously(in: explicitWindow, activeDocumentID: activeDocumentID)
         }
     }
+
+    static func findTextField(withIdentifier identifier: String, in explicitWindow: NSWindow? = nil) -> PlainWorkbenchNSTextField? {
+        guard let window = explicitWindow ?? NSApp.keyWindow ?? NSApp.mainWindow,
+              let root = window.contentView else {
+            return nil
+        }
+        func walk(_ view: NSView) -> PlainWorkbenchNSTextField? {
+            if let tf = view as? PlainWorkbenchNSTextField, tf.identifier?.rawValue == identifier {
+                return tf
+            }
+            for sub in view.subviews {
+                if let match = walk(sub) {
+                    return match
+                }
+            }
+            return nil
+        }
+        return walk(root)
+    }
+}
+
+// MARK: - Deterministic Single-Line AppKit `NSTextField` Bridge (`FindBar.tsx` & `FormatInspector.tsx` Parity)
+
+@MainActor
+final class PlainWorkbenchNSTextField: NSTextField {
+    var onFocusChanged: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onFocusChanged?(true)
+        }
+        return accepted
+    }
+}
+
+struct WorkbenchTextField: NSViewRepresentable {
+    let fieldIdentifier: String
+    @Binding var text: String
+    var accessibilityLabelText: String
+    var isDisabled: Bool = false
+    var focusToken: Int = 0
+    var shouldRequestFocus: Bool = false
+    var onFocusChange: ((Bool) -> Void)? = nil
+    var onReturn: ((Bool) -> Void)? = nil
+    var onEscape: (() -> Void)? = nil
+    var onTab: ((Bool) -> Void)? = nil
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: WorkbenchTextField
+        var isUpdatingProgrammatically: Bool = false
+        var lastAppliedFocusToken: Int = -1
+
+        init(parent: WorkbenchTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.onFocusChange?(true)
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard !isUpdatingProgrammatically,
+                  let tf = obj.object as? NSTextField else {
+                return
+            }
+            if parent.text != tf.stringValue {
+                parent.text = tf.stringValue
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onFocusChange?(false)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            // Match `!e.nativeEvent.isComposing` in `FindBar.tsx` & `FormatInspector.tsx`:
+            // never intercept Return/Escape/Tab while macOS IME composition is active!
+            if textView.hasMarkedText() {
+                return false
+            }
+
+            switch commandSelector {
+            case #selector(NSResponder.insertNewline(_:)),
+                 #selector(NSResponder.insertLineBreak(_:)),
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                let isShift = (NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
+                    || (commandSelector == #selector(NSResponder.insertLineBreak(_:)))
+                parent.onReturn?(isShift)
+                return true
+
+            case #selector(NSResponder.cancelOperation(_:)),
+                 #selector(NSTextView.complete(_:)):
+                parent.onEscape?()
+                return true
+
+            case #selector(NSResponder.insertTab(_:)):
+                if let onTab = parent.onTab {
+                    onTab(false)
+                    return true
+                }
+                return false
+
+            case #selector(NSResponder.insertBacktab(_:)):
+                if let onTab = parent.onTab {
+                    onTab(true)
+                    return true
+                }
+                return false
+
+            default:
+                return false
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> PlainWorkbenchNSTextField {
+        let tf = PlainWorkbenchNSTextField(frame: .zero)
+        tf.identifier = NSUserInterfaceItemIdentifier(fieldIdentifier)
+        tf.delegate = context.coordinator
+        tf.isBordered = false
+        tf.isBezeled = false
+        tf.drawsBackground = false
+        tf.focusRingType = .none
+        tf.font = .systemFont(ofSize: 13)
+        tf.textColor = WorkbenchPalette.textNS
+        tf.usesSingleLineMode = true
+        tf.maximumNumberOfLines = 1
+        tf.lineBreakMode = .byClipping
+        tf.isContinuous = true
+        tf.isAutomaticTextCompletionEnabled = false
+        tf.cell?.wraps = false
+        tf.cell?.isScrollable = true
+        tf.stringValue = text
+        tf.isEnabled = !isDisabled
+        tf.setAccessibilityLabel(accessibilityLabelText)
+        tf.onFocusChanged = { [weak coordinator = context.coordinator] focused in
+            coordinator?.parent.onFocusChange?(focused)
+        }
+        return tf
+    }
+
+    func updateNSView(_ nsView: PlainWorkbenchNSTextField, context: Context) {
+        context.coordinator.parent = self
+        nsView.isEnabled = !isDisabled
+        nsView.textColor = WorkbenchPalette.textNS
+        nsView.setAccessibilityLabel(accessibilityLabelText)
+
+        let editor = nsView.currentEditor() as? NSTextView
+        if !(editor?.hasMarkedText() ?? false), nsView.stringValue != text {
+            context.coordinator.isUpdatingProgrammatically = true
+            nsView.stringValue = text
+            if let editor, editor.string != text {
+                editor.string = text
+                let end = (text as NSString).length
+                editor.setSelectedRange(NSRange(location: end, length: 0))
+            }
+            context.coordinator.isUpdatingProgrammatically = false
+        }
+
+        if shouldRequestFocus && !isDisabled && context.coordinator.lastAppliedFocusToken != focusToken {
+            context.coordinator.lastAppliedFocusToken = focusToken
+            focusAndSelect(nsView)
+        }
+    }
+
+    private func focusAndSelect(_ textField: PlainWorkbenchNSTextField) {
+        if let win = textField.window {
+            if textField.currentEditor() == nil {
+                win.makeFirstResponder(textField)
+            }
+            textField.selectText(nil)
+        } else {
+            DispatchQueue.main.async { [weak textField] in
+                guard let tf = textField, !tf.isHidden, tf.isEnabled, let win = tf.window else { return }
+                if tf.currentEditor() == nil {
+                    win.makeFirstResponder(tf)
+                }
+                tf.selectText(nil)
+            }
+        }
+    }
 }

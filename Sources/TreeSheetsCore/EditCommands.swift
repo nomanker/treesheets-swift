@@ -53,6 +53,9 @@ public enum TreeSheetsEditCommands {
             || id == "LASTCELLCOLOR"
             || id == "LASTTEXTCOLOR"
             || id == "LASTBORDCOLOR"
+            || id == "TAGADD"
+            || id == "TAGREMOVE"
+            || id.hasPrefix("tag:")
     }
 
     public static func textRange(in d: SheetDocument) -> (Int, Int)? {
@@ -151,6 +154,24 @@ public enum TreeSheetsEditCommands {
 
         if !keepsMultiSelection(id) && !d.extraSelections.isEmpty {
             d.extraSelections = []
+        }
+
+        // Quick Tag application (`tag:<name>`, `workbench.ts:839` & `upstream/src/document.h:4853-4868`)
+        if id.hasPrefix("tag:") {
+            let tagText = String(id.dropFirst(4))
+            d.finish()
+            let targets = d.multiSelectedCellPaths(recursive: false)
+            guard !targets.isEmpty else {
+                throw TreeSheetsError.missingSelection
+            }
+            d.change {
+                for entry in targets {
+                    d.doc.root.modifyCell(at: entry.path) { cell in
+                        TreeSheetsRichText.updateText(&cell, next: tagText)
+                    }
+                }
+            }
+            return true
         }
 
         // Style toggles (`BOLD`, `ITALIC`, `TT`, `UNDERLINE`, `STRIKETHROUGH`)
@@ -737,12 +758,13 @@ public enum TreeSheetsEditCommands {
             }
 
         case "TAGADD", "TAGREMOVE":
-            guard s.w > 0 && s.h > 0 else {
+            let targetPaths = d.multiSelectedCellPaths(recursive: false)
+            guard !targetPaths.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("No cells selected.")
             }
             d.change {
-                let selectedCells = d.doc.selectedCells(recursive: false)
-                for k in selectedCells where !k.text.isEmpty {
+                for entry in targetPaths {
+                    guard let k = d.doc.cell(at: entry.path), !k.text.isEmpty else { continue }
                     if id == "TAGADD" {
                         let fg: UInt32 = (k.color == 0) ? 0xff0000 : k.color
                         d.doc.setTag(k.text, background: k.background, foreground: fg)

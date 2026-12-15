@@ -540,6 +540,15 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     // MARK: - Mouse & Trackpad Interaction
 
     override public func mouseDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // On macOS, `Control + Left-Click` is the standard secondary-click context-menu gesture (`⌘ + Control + Left-Click`
+        // opens the Quick Tag Popup Menu). Route unmodified / `⌘`-modified `Control + Left-Click` to `super.mouseDown`
+        // so AppKit invokes `menu(for: event)` naturally (`upstream/src/tscanvas.h:239-248` `__WXMAC__` parity).
+        if flags.contains(.control) && !flags.contains(.option) && !flags.contains(.shift) && event.clickCount == 1 {
+            super.mouseDown(with: event)
+            return
+        }
+
         window?.makeFirstResponder(self)
         delegate?.canvasDidActivate(document)
 
@@ -1661,32 +1670,103 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
     // MARK: - Native Context Menu (menu(for:))
 
+    /// Determines whether a context-menu `NSEvent` requests the Quick Tag Popup Menu (`wb.canvasMenu(true)`)
+    /// vs the full `Edit` context menu (`wb.canvasMenu(false)`):
+    /// - `⌘ + Right-Click` (`flags.contains(.command)`) and `⌘ + Control + Left-Click` open the Quick Tag Popup Menu.
+    /// - Physical `⌃ + Right-Click` (`event.type == .rightMouseDown && flags.contains(.control)`) also opens the Quick Tag Popup Menu.
+    /// - Plain `Right-Click` and standard macOS `Control + Left-Click` (`event.type == .leftMouseDown && flags == [.control]`)
+    ///   open the regular `Edit` context menu (`upstream/src/tscanvas.h:244` `me.CmdDown()` on `__WXMAC__` parity).
+    public static func isQuickTagPopupEvent(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.command) {
+            return true
+        }
+        if event.type == .rightMouseDown && flags.contains(.control) {
+            return true
+        }
+        return false
+    }
+
     override public func menu(for event: NSEvent) -> NSMenu? {
         window?.makeFirstResponder(self)
         delegate?.canvasDidActivate(document)
 
         let pt = topLeftViewPoint(for: event)
-        let layoutRoot = controller.currentLayout()
-        let docPoint = controller.presentedCamera.screenToDocument(pt)
-
         if !controller.isResizingPhoto {
-            let pos = TreeSheetsLayout.hitTestSelection(
-                in: layoutRoot,
-                sheet: document.doc,
-                at: docPoint,
-                thinEnabled: configuration.viewOptions.thin
-            )
-            if pos == nil || !document.doc.insideSelection(inner: pos!, outer: document.doc.selection) {
+            let pos = controller.locateSelectionForContextMenu(at: pt)
+            let insidePrimary = pos.map { document.doc.insideSelection(inner: $0, outer: document.doc.selection) } ?? false
+            let insideExtra = pos.map { p in document.extraSelections.contains { document.doc.insideSelection(inner: p, outer: $0) } } ?? false
+            if pos == nil || (!insidePrimary && !insideExtra) {
                 document.choose(pos)
                 delegate?.canvasDidMutateDocument(document)
                 requestRender()
             }
         }
 
+        let tagPopup = Self.isQuickTagPopupEvent(event)
+        if let suppliedMenu = delegate?.canvasContextMenu(for: document, tagPopup: tagPopup) {
+            return suppliedMenu
+        }
+
         let hasSel = (document.doc.selection != nil)
-        let hasCells = (document.doc.selection.map { $0.w > 0 && $0.h > 0 } ?? false)
+        let hasCells = (document.doc.selection.map { $0.w > 0 && $0.h > 0 } ?? false) || !document.extraSelections.isEmpty
         let isSingle = (document.one != nil)
         let hasImage = (document.doc.selectedCells(recursive: true).contains { $0.image >= 0 })
+        let evaluatedForMenu = document.evaluatedFormulas()
+        let selectedPathsForMenu = document.multiSelectedCellPaths(recursive: false).map(\.path)
+
+        func makeTagItems() -> [NSMenuItem] {
+            var items: [NSMenuItem] = []
+            for tagEntry in document.doc.tags {
+                let tagItem = NSMenuItem(title: tagEntry.name, action: #selector(contextMenuTagCommand(_:)), keyEquivalent: "")
+                tagItem.target = self
+                tagItem.isEnabled = hasCells
+                if !selectedPathsForMenu.isEmpty {
+                    let matchCount = selectedPathsForMenu.filter { p in
+                        let disp = evaluatedForMenu[p] ?? (document.doc.cell(at: p)?.text ?? "")
+                        return disp == tagEntry.name
+                    }.count
+                    if matchCount == selectedPathsForMenu.count {
+                        tagItem.state = .on
+                    } else if matchCount > 0 {
+                        tagItem.state = .mixed
+                    } else {
+                        tagItem.state = .off
+                    }
+                }
+                tagItem.representedObject = "tag:\(tagEntry.name)"
+                items.append(tagItem)
+            }
+            return items
+        }
+
+        func makeAddAndRemoveTagItems() -> (add: NSMenuItem, remove: NSMenuItem) {
+            let addTagItem = NSMenuItem(title: "Add Cell Text as Tag", action: #selector(contextMenuCommand(_:)), keyEquivalent: "")
+            addTagItem.target = self
+            addTagItem.isEnabled = hasCells
+            addTagItem.representedObject = "TAGADD"
+            let removeTagItem = NSMenuItem(title: "Remove Cell Text from Tags", action: #selector(contextMenuCommand(_:)), keyEquivalent: "")
+            removeTagItem.target = self
+            removeTagItem.isEnabled = hasCells
+            removeTagItem.representedObject = "TAGREMOVE"
+            return (addTagItem, removeTagItem)
+        }
+
+        if tagPopup {
+            let quickTagMenu = NSMenu(title: "Tags")
+            quickTagMenu.autoenablesItems = false
+            let tagItems = makeTagItems()
+            for item in tagItems {
+                quickTagMenu.addItem(item)
+            }
+            if !tagItems.isEmpty {
+                quickTagMenu.addItem(.separator())
+            }
+            let (addTagItem, removeTagItem) = makeAddAndRemoveTagItems()
+            quickTagMenu.addItem(addTagItem)
+            quickTagMenu.addItem(removeTagItem)
+            return quickTagMenu
+        }
 
         let menu = NSMenu(title: "TreeSheets")
         menu.autoenablesItems = false
@@ -1737,40 +1817,14 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         let tagsMenuItem = NSMenuItem(title: "Tags", action: nil, keyEquivalent: "")
         let tagsSubmenu = NSMenu(title: "Tags")
         tagsSubmenu.autoenablesItems = false
-        let evaluatedForMenu = document.evaluatedFormulas()
-        let selectedPathsForMenu = document.multiSelectedCellPaths(recursive: false).map(\.path)
-        for tagEntry in document.doc.tags {
-            let tagItem = NSMenuItem(title: tagEntry.name, action: #selector(contextMenuDelegateCommand(_:)), keyEquivalent: "")
-            tagItem.target = self
-            tagItem.isEnabled = hasCells
-            if !selectedPathsForMenu.isEmpty {
-                let matchCount = selectedPathsForMenu.filter { p in
-                    let disp = evaluatedForMenu[p] ?? (document.doc.cell(at: p)?.text ?? "")
-                    return disp == tagEntry.name
-                }.count
-                if matchCount == selectedPathsForMenu.count {
-                    tagItem.state = .on
-                } else if matchCount > 0 {
-                    tagItem.state = .mixed
-                } else {
-                    tagItem.state = .off
-                }
-            }
-            tagItem.representedObject = "tag:\(tagEntry.name)"
+        for tagItem in makeTagItems() {
             tagsSubmenu.addItem(tagItem)
         }
         if !document.doc.tags.isEmpty {
             tagsSubmenu.addItem(.separator())
         }
-        let addTagItem = NSMenuItem(title: "Add Cell as Tag", action: #selector(contextMenuCommand(_:)), keyEquivalent: "")
-        addTagItem.target = self
-        addTagItem.isEnabled = hasCells
-        addTagItem.representedObject = "TAGADD"
+        let (addTagItem, removeTagItem) = makeAddAndRemoveTagItems()
         tagsSubmenu.addItem(addTagItem)
-        let removeTagItem = NSMenuItem(title: "Remove Tag", action: #selector(contextMenuCommand(_:)), keyEquivalent: "")
-        removeTagItem.target = self
-        removeTagItem.isEnabled = hasCells
-        removeTagItem.representedObject = "TAGREMOVE"
         tagsSubmenu.addItem(removeTagItem)
         tagsMenuItem.submenu = tagsSubmenu
         menu.addItem(tagsMenuItem)
@@ -1821,6 +1875,11 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     }
 
     @objc private func contextMenuCommand(_ sender: NSMenuItem) {
+        guard let cmdID = sender.representedObject as? String else { return }
+        executeEditCommand(cmdID)
+    }
+
+    @objc private func contextMenuTagCommand(_ sender: NSMenuItem) {
         guard let cmdID = sender.representedObject as? String else { return }
         executeEditCommand(cmdID)
     }

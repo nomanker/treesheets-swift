@@ -18,6 +18,8 @@ public protocol MetalCanvasDelegate: AnyObject {
     func canvas(_ document: SheetDocument, didOpenExternalLink urlString: String)
     /// Called when external files (`.cts`, images, XML/CSV/OPML) are dropped onto the canvas.
     func canvas(_ document: SheetDocument, didDropFileURLs urls: [URL])
+    /// Optional delegate hook supplying the localized `Edit` context menu (`tagPopup == false`) or Quick Tag popup menu (`tagPopup == true`).
+    func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu?
 }
 
 public extension MetalCanvasDelegate {
@@ -26,6 +28,7 @@ public extension MetalCanvasDelegate {
     func canvas(_ document: SheetDocument, didRequestCommand commandID: String, recursive: Bool) {}
     func canvas(_ document: SheetDocument, didOpenExternalLink urlString: String) {}
     func canvas(_ document: SheetDocument, didDropFileURLs urls: [URL]) {}
+    func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu? { nil }
 }
 
 public struct CanvasHostConfiguration: Equatable {
@@ -64,19 +67,22 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
     public var onCommand: ((SheetDocument, String, Bool) -> Void)?
     public var onOpenExternalLink: ((SheetDocument, String) -> Void)?
     public var onDropFiles: ((SheetDocument, [URL]) -> Void)?
+    public var onContextMenu: ((SheetDocument, Bool) -> NSMenu?)?
 
     public init(
         onActivate: ((SheetDocument) -> Void)? = nil,
         onMutate: ((SheetDocument) -> Void)? = nil,
         onCommand: ((SheetDocument, String, Bool) -> Void)? = nil,
         onOpenExternalLink: ((SheetDocument, String) -> Void)? = nil,
-        onDropFiles: ((SheetDocument, [URL]) -> Void)? = nil
+        onDropFiles: ((SheetDocument, [URL]) -> Void)? = nil,
+        onContextMenu: ((SheetDocument, Bool) -> NSMenu?)? = nil
     ) {
         self.onActivate = onActivate
         self.onMutate = onMutate
         self.onCommand = onCommand
         self.onOpenExternalLink = onOpenExternalLink
         self.onDropFiles = onDropFiles
+        self.onContextMenu = onContextMenu
     }
 
     public func canvasDidActivate(_ document: SheetDocument) {
@@ -98,6 +104,10 @@ public final class ClosureMetalCanvasDelegate: MetalCanvasDelegate {
     public func canvas(_ document: SheetDocument, didDropFileURLs urls: [URL]) {
         onDropFiles?(document, urls)
     }
+
+    public func canvasContextMenu(for document: SheetDocument, tagPopup: Bool) -> NSMenu? {
+        onContextMenu?(document, tagPopup)
+    }
 }
 
 /// SwiftUI bridge hosting the 120Hz Apple Metal 2D interactive TreeSheets canvas (`MetalCanvasView`).
@@ -114,6 +124,7 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
     public let onCommand: ((SheetDocument, String, Bool) -> Void)?
     public let onOpenExternalLink: ((SheetDocument, String) -> Void)?
     public let onDropFiles: ((SheetDocument, [URL]) -> Void)?
+    public let onContextMenu: ((SheetDocument, Bool) -> NSMenu?)?
 
     public init(
         document: SheetDocument,
@@ -122,7 +133,8 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         onMutate: ((SheetDocument) -> Void)? = nil,
         onCommand: ((SheetDocument, String, Bool) -> Void)? = nil,
         onOpenExternalLink: ((SheetDocument, String) -> Void)? = nil,
-        onDropFiles: ((SheetDocument, [URL]) -> Void)? = nil
+        onDropFiles: ((SheetDocument, [URL]) -> Void)? = nil,
+        onContextMenu: ((SheetDocument, Bool) -> NSMenu?)? = nil
     ) {
         self.document = document
         self.configuration = configuration
@@ -131,6 +143,7 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         self.onCommand = onCommand
         self.onOpenExternalLink = onOpenExternalLink
         self.onDropFiles = onDropFiles
+        self.onContextMenu = onContextMenu
     }
 
     @MainActor
@@ -167,5 +180,6 @@ public struct TreeSheetsMetalCanvas: NSViewRepresentable {
         proxy.onCommand = onCommand
         proxy.onOpenExternalLink = onOpenExternalLink
         proxy.onDropFiles = onDropFiles
+        proxy.onContextMenu = onContextMenu
     }
 }

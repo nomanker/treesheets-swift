@@ -70,7 +70,7 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         self.window = win
         wb.mainWindow = win
 
-        let menus = AppMenuController(workbench: wb)
+        let menus = wb.ensureMenuController(managesMainMenuBar: true)
         menus.installMainMenu()
         self.menuController = menus
 
@@ -110,6 +110,19 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
             let hasOpt = flags.contains(.option)
             let firstResponder = event.window?.firstResponder
             let inNativeTextField = (firstResponder is NSTextView) && !(firstResponder is MetalCanvasView)
+
+            // Match `FormatInspector.tsx:41-47`: pressing Escape while an inline inspector swatch picker popup is open
+            // dismisses that picker popup without altering the document selection.
+            if event.keyCode == 53,
+               !inNativeTextField,
+               !hasCmdOrCtrl,
+               !hasOpt,
+               wb.inspectorOpen,
+               wb.activeInspectorPicker != nil {
+                wb.activeInspectorPicker = nil
+                wb.bumpRevision()
+                return nil
+            }
 
             // Match `main.tsx:55-110`: whenever the main window is active and focus is NOT inside a Find/Formula `NSTextView`,
             // guarantee `MetalCanvasView` is `firstResponder` so arrow keys, typing, and Chinese IME NEVER get eaten by SwiftUI chrome!

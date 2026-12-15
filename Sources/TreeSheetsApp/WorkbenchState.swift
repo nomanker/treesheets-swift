@@ -670,6 +670,8 @@ final class WorkbenchState: ObservableObject {
 
     /// Callback set by `AppMenuController` to rebuild native macOS `NSMenu`s when shortcuts, templates, or scripts change.
     var rebuildMenus: (() -> Void)? = nil
+    /// Persistent `AppMenuController` retained so `NSMenuItem.target` weak references remain valid for canvas popup context menus.
+    var menuController: AppMenuController? = nil
 
     /// Tracks companion split-pane views viewing the SAME underlying document (`doc.id -> clusterID`).
     private var linkedDocumentClusters: [String: String] = [:]
@@ -763,8 +765,24 @@ final class WorkbenchState: ObservableObject {
         return localization.windowTitle(documentName: displayName, modifiedMark: doc.modifiedMark)
     }
 
+    func ensureMenuController(managesMainMenuBar: Bool) -> AppMenuController {
+        if let existing = menuController {
+            if managesMainMenuBar {
+                existing.enableMainMenuManagement()
+            }
+            return existing
+        }
+        let created = AppMenuController(workbench: self, managesMainMenuBar: managesMainMenuBar)
+        menuController = created
+        return created
+    }
+
+    func makeCanvasContextMenu(tagPopup: Bool) -> NSMenu {
+        ensureMenuController(managesMainMenuBar: false).buildCanvasContextMenu(tagPopup: tagPopup)
+    }
+
     func focusActiveCanvas() {
-        guard !launchConfig.headless else { return }
+        guard !launchConfig.headless || mainWindow != nil else { return }
         WorkbenchFocusHelper.restoreCanvasFocus(in: mainWindow, activeDocumentID: activeDocument?.id)
     }
 
@@ -1170,6 +1188,7 @@ final class WorkbenchState: ObservableObject {
         saveSession()
         agentServer.stop()
         agentServerRunning = false
+        menuController = nil
     }
 
     func saveSession() {

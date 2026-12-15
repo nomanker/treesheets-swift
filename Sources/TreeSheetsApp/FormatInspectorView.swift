@@ -15,7 +15,9 @@ struct FormatInspectorView: View {
     @ObservedObject var localization: AppLocalization
 
     @State private var formulaDraft: String = ""
-    @FocusState private var formulaFocused: Bool
+    @State private var formulaFocused: Bool = false
+    @State private var formulaRequestToken: Int = 0
+    @State private var shouldFocusFormula: Bool = false
     @FocusState private var focusedSwatch: InspectorAppearancePickerKind?
 
     var body: some View {
@@ -25,6 +27,7 @@ struct FormatInspectorView: View {
         let hasSelection = (sel != nil && (sel?.w ?? 0) > 0 && (sel?.h ?? 0) > 0)
         let one = doc?.one
         let onePath = doc?.onePath
+        let selectionIdentity = "\(doc?.id ?? "")/\(onePath?.map(String.init).joined(separator: ".") ?? "none"):\(one?.text ?? "")"
 
         VStack(spacing: 0) {
             // Header (`43pt` height, `FormatInspector.tsx` lines 151–155 & `style.css` lines 102, 111–115)
@@ -166,13 +169,36 @@ struct FormatInspectorView: View {
 
                     // 5. Formula Bar Section (`FormatInspector.tsx` lines 173–193)
                     formatSection(title: localization.label("Formula bar"), showBottomBorder: false) {
-                        TextField(
-                            "",
-                            text: $formulaDraft
-                        )
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .foregroundStyle(WorkbenchPalette.text)
+                        HStack(spacing: 0) {
+                            WorkbenchTextField(
+                                fieldIdentifier: "formula",
+                                text: $formulaDraft,
+                                accessibilityLabelText: localization.label("Formula bar"),
+                                isDisabled: one == nil,
+                                focusToken: formulaRequestToken,
+                                shouldRequestFocus: shouldFocusFormula,
+                                onFocusChange: { isFocused in
+                                    formulaFocused = isFocused
+                                    if !isFocused {
+                                        shouldFocusFormula = false
+                                        syncDrafts()
+                                    }
+                                },
+                                onReturn: { _ in
+                                    commitFormulaBar()
+                                },
+                                onEscape: {
+                                    handleEscapeKey()
+                                },
+                                onTab: { _ in
+                                    formulaDraft = workbench.activeDocument?.one?.text ?? ""
+                                    formulaFocused = false
+                                    shouldFocusFormula = false
+                                    workbench.focusActiveCanvas()
+                                }
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
                         .padding(.horizontal, 8)
                         .frame(height: 28)
                         .background(
@@ -186,21 +212,7 @@ struct FormatInspectorView: View {
                                     lineWidth: formulaFocused ? 1.5 : 1
                                 )
                         )
-                        .disabled(one == nil)
                         .opacity(one == nil ? 0.5 : 1.0)
-                        .accessibilityLabel(localization.label("Formula bar"))
-                        .focused($formulaFocused)
-                        .onKeyPress(.return) {
-                            commitFormulaBar()
-                            return .handled
-                        }
-                        .onKeyPress(.escape) {
-                            handleEscapeKey()
-                            return .handled
-                        }
-                        .onSubmit {
-                            commitFormulaBar()
-                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -218,6 +230,11 @@ struct FormatInspectorView: View {
         .onAppear {
             syncDrafts()
         }
+        .onChange(of: selectionIdentity) { _, _ in
+            // Match `FormatInspector.tsx:175` `key={d.id + '/' + (c ? selectedPath(d.doc).join('.') + ':' + c.text : '')}`:
+            // whenever the selected cell or its committed text changes, synchronize `formulaDraft` immediately.
+            syncDrafts()
+        }
         .onChange(of: workbench.revisionToken) { _, _ in
             if !formulaFocused {
                 syncDrafts()
@@ -227,7 +244,9 @@ struct FormatInspectorView: View {
             syncDrafts()
         }
         .onChange(of: workbench.formulaFocusToken) { _, _ in
+            shouldFocusFormula = true
             formulaFocused = true
+            formulaRequestToken &+= 1
         }
         .onKeyPress(.escape) {
             handleEscapeKey()
@@ -249,6 +268,7 @@ struct FormatInspectorView: View {
         if formulaFocused {
             formulaDraft = workbench.activeDocument?.one?.text ?? ""
             formulaFocused = false
+            shouldFocusFormula = false
             workbench.focusActiveCanvas()
             return
         }
@@ -262,6 +282,7 @@ struct FormatInspectorView: View {
     private func commitFormulaBar() {
         defer {
             formulaFocused = false
+            shouldFocusFormula = false
             workbench.focusActiveCanvas()
         }
         guard let doc = workbench.activeDocument,

@@ -1724,4 +1724,262 @@ final class DesktopCanvasParityTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Wave 10: Quick Tag Popup Menu (`⌘ + Right-Click` / `⌘ + Control + Click`), Delegate Context Menu & Undo Parity
+
+    func testQuickTagPopupMenuAndMacOSSecondaryClickGestures() throws {
+        var sheet = Sheet.makeEmpty(cols: 2, rows: 2)
+        sheet.root.modifyCell(at: [0]) { $0.text = "Task A" }
+        sheet.root.modifyCell(at: [1]) { $0.text = "Urgent" }
+        sheet.root.modifyCell(at: [2]) { $0.text = "Task C" }
+        sheet.root.modifyCell(at: [3]) { $0.text = "NewTag"; $0.background = 0xffe0c0; $0.color = 0x800000 }
+
+        let doc = SheetDocument(doc: sheet, name: "Wave10Tags.cts")
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+
+        let harness = mountOffscreenCanvas(document: doc)
+        let view = harness.view
+        defer { harness.window.close() }
+
+        func makeMenuEvent(
+            type: NSEvent.EventType,
+            atCell path: CellPath,
+            modifiers: NSEvent.ModifierFlags
+        ) throws -> NSEvent {
+            let box = try XCTUnwrap(TreeSheetsLayout.box(for: path, in: view.controller.currentLayout()))
+            let winPt = view.windowPoint(forDocumentPoint: CGPoint(x: box.frame.midX, y: box.frame.midY))
+            return try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: winPt,
+                    modifierFlags: modifiers,
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: harness.window.windowNumber,
+                    context: nil,
+                    eventNumber: 7,
+                    clickCount: 1,
+                    pressure: 1.0
+                )
+            )
+        }
+
+        // 1. When `doc.tags` is empty, `⌘ + Right-Click` omits the leading separator (`[TAGADD, TAGREMOVE]`)
+        let emptyTagPopupEv = try makeMenuEvent(type: .rightMouseDown, atCell: [3], modifiers: [.command])
+        XCTAssertTrue(MetalCanvasView.isQuickTagPopupEvent(emptyTagPopupEv))
+        let emptyTagMenu = try XCTUnwrap(view.menu(for: emptyTagPopupEv))
+        XCTAssertEqual(doc.onePath, [3], "Right-click outside prior selection must select the clicked cell")
+        XCTAssertEqual(emptyTagMenu.items.count, 2)
+        XCTAssertFalse(emptyTagMenu.items[0].isSeparatorItem)
+        XCTAssertEqual(emptyTagMenu.items[0].title, "Add Cell Text as Tag")
+        XCTAssertEqual(emptyTagMenu.items[0].representedObject as? String, "TAGADD")
+        XCTAssertEqual(emptyTagMenu.items[1].title, "Remove Cell Text from Tags")
+        XCTAssertEqual(emptyTagMenu.items[1].representedObject as? String, "TAGREMOVE")
+
+        // Invoke `TAGADD` directly from the Quick Tag Popup Menu to register `"NewTag"`, plus `"Urgent"` & `"Done"`
+        let addTagItem = emptyTagMenu.items[0]
+        _ = (addTagItem.target as AnyObject?)?.perform(addTagItem.action, with: addTagItem)
+        XCTAssertEqual(doc.doc.tags.map(\.name), ["NewTag"])
+        doc.doc.setTag("Urgent", background: 0xffd0d0, foreground: 0x900000)
+        doc.doc.setTag("Done", background: 0xd0ffd0, foreground: 0x006000)
+
+        // 2. macOS gesture disambiguation:
+        //    - Plain `Right-Click` (`.rightMouseDown`, `[]`) -> NOT tag popup (regular context menu)
+        //    - Standard macOS trackpad/mouse `Control + Left-Click` (`.leftMouseDown`, `[.control]`) -> NOT tag popup!
+        //    - `⌘ + Right-Click` (`.rightMouseDown`, `[.command]`) -> Quick Tag Popup Menu!
+        //    - `⌘ + Control + Left-Click` (`.leftMouseDown`, `[.command, .control]`) -> Quick Tag Popup Menu!
+        //    - Physical `⌃ + Right-Click` (`.rightMouseDown`, `[.control]`) -> Quick Tag Popup Menu!
+        let plainRightEv = try makeMenuEvent(type: .rightMouseDown, atCell: [1], modifiers: [])
+        let ctrlLeftEv = try makeMenuEvent(type: .leftMouseDown, atCell: [1], modifiers: [.control])
+        let cmdRightEv = try makeMenuEvent(type: .rightMouseDown, atCell: [1], modifiers: [.command])
+        let cmdCtrlLeftEv = try makeMenuEvent(type: .leftMouseDown, atCell: [1], modifiers: [.command, .control])
+        let ctrlRightEv = try makeMenuEvent(type: .rightMouseDown, atCell: [1], modifiers: [.control])
+
+        XCTAssertFalse(MetalCanvasView.isQuickTagPopupEvent(plainRightEv))
+        XCTAssertFalse(MetalCanvasView.isQuickTagPopupEvent(ctrlLeftEv), "Standard macOS Control+LeftClick must open regular context menu, not tag popup")
+        XCTAssertTrue(MetalCanvasView.isQuickTagPopupEvent(cmdRightEv))
+        XCTAssertTrue(MetalCanvasView.isQuickTagPopupEvent(cmdCtrlLeftEv))
+        XCTAssertTrue(MetalCanvasView.isQuickTagPopupEvent(ctrlRightEv))
+
+        let ctrlLeftMenu = try XCTUnwrap(view.menu(for: ctrlLeftEv))
+        XCTAssertNotNil(ctrlLeftMenu.items.first(where: { $0.title == "Cut" }))
+        XCTAssertNotNil(ctrlLeftMenu.items.first(where: { $0.title == "Bold" }))
+
+        // 3. `⌘ + Right-Click` on cell `[1]` ("Urgent") lists `[tag:NewTag, tag:Urgent (.on), tag:Done, separator, TAGADD, TAGREMOVE]`
+        let populatedTagMenu = try XCTUnwrap(view.menu(for: cmdRightEv))
+        XCTAssertEqual(populatedTagMenu.items.count, 6)
+        XCTAssertEqual(populatedTagMenu.items[0].representedObject as? String, "tag:NewTag")
+        XCTAssertEqual(populatedTagMenu.items[0].state, .off)
+        XCTAssertEqual(populatedTagMenu.items[1].representedObject as? String, "tag:Urgent")
+        XCTAssertEqual(populatedTagMenu.items[1].state, .on)
+        XCTAssertEqual(populatedTagMenu.items[2].representedObject as? String, "tag:Done")
+        XCTAssertEqual(populatedTagMenu.items[2].state, .off)
+        XCTAssertTrue(populatedTagMenu.items[3].isSeparatorItem)
+        XCTAssertEqual(populatedTagMenu.items[4].representedObject as? String, "TAGADD")
+        XCTAssertEqual(populatedTagMenu.items[5].representedObject as? String, "TAGREMOVE")
+
+        // 4. Multi-select cell `[0]` ("Task A") + cell `[2]` ("Task C") via `⌘`-selection, `⌘ + Control + Click` on `[0]`
+        //    (must preserve multi-selection!), click `"tag:Done"`, and verify Undo / Redo!
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        doc.toggleSelection(GridSelection(grid: [], x: 0, y: 1, w: 1, h: 1))
+        XCTAssertEqual(doc.extraSelections.count, 1)
+
+        let multiTagEv = try makeMenuEvent(type: .leftMouseDown, atCell: [0], modifiers: [.command, .control])
+        let multiTagMenu = try XCTUnwrap(view.menu(for: multiTagEv))
+        XCTAssertEqual(doc.extraSelections.count, 1, "Right-clicking on an extra-selected cell must preserve multi-selection")
+        let doneTagItem = try XCTUnwrap(multiTagMenu.items.first(where: { ($0.representedObject as? String) == "tag:Done" }))
+        _ = (doneTagItem.target as AnyObject?)?.perform(doneTagItem.action, with: doneTagItem)
+
+        XCTAssertEqual(doc.doc.cell(at: [0])?.text, "Done")
+        XCTAssertEqual(doc.doc.cell(at: [2])?.text, "Done")
+
+        doc.undo()
+        XCTAssertEqual(doc.doc.cell(at: [0])?.text, "Task A")
+        XCTAssertEqual(doc.doc.cell(at: [2])?.text, "Task C")
+
+        doc.redo()
+        XCTAssertEqual(doc.doc.cell(at: [0])?.text, "Done")
+        XCTAssertEqual(doc.doc.cell(at: [2])?.text, "Done")
+
+        // 5. Verify `MetalCanvasDelegate.canvasContextMenu(for:tagPopup:)` hook receives exact `tagPopup` flag
+        var recordedTagPopupFlags: [Bool] = []
+        harness.delegate.onContextMenu = { _, isTagPopup in
+            recordedTagPopupFlags.append(isTagPopup)
+            let custom = NSMenu(title: isTagPopup ? "CustomQuickTags" : "CustomLocalizedEdit")
+            custom.addItem(NSMenuItem(title: isTagPopup ? "QuickTagMarker" : "LocalizedEditMarker", action: nil, keyEquivalent: ""))
+            return custom
+        }
+        let customEdit = try XCTUnwrap(view.menu(for: ctrlLeftEv))
+        let customTags = try XCTUnwrap(view.menu(for: cmdRightEv))
+        XCTAssertEqual(recordedTagPopupFlags, [false, true])
+        XCTAssertEqual(customEdit.title, "CustomLocalizedEdit")
+        XCTAssertEqual(customTags.title, "CustomQuickTags")
+    }
+
+    // MARK: - Wave 10: Double-Click Word-Snap Drag, Triple-Click Full-Cell Select & Margin-Click Focus Preservation
+
+    func testDoubleClickWordSnapDragTripleClickSelectAllAndMarginClickFocus() throws {
+        var sheet = Sheet.makeEmpty(cols: 1, rows: 2)
+        sheet.root.modifyCell(at: [0]) { $0.text = "Alpha Bravo Charlie Delta" }
+        sheet.root.modifyCell(at: [1]) { $0.text = "First line\nSecond line" }
+
+        let doc = SheetDocument(doc: sheet, name: "Wave10MouseUX.cts")
+        let harness = mountOffscreenCanvas(document: doc, size: NSSize(width: 960, height: 640))
+        let view = harness.view
+        defer { harness.window.close() }
+
+        let layout = view.controller.currentLayout()
+        let box0 = try XCTUnwrap(TreeSheetsLayout.box(for: [0], in: layout))
+        let box1 = try XCTUnwrap(TreeSheetsLayout.box(for: [1], in: layout))
+
+        func docPointForScalar(_ scalarIdx: Int, in box: LayoutBox) -> CGPoint {
+            let caret = TreeSheetsLayout.caretRect(in: box, scalarIndex: scalarIdx, options: view.configuration.viewOptions)
+            return CGPoint(x: caret.minX + 2.0, y: caret.midY)
+        }
+
+        // 1. Double-click on `"Bravo"` (`[6..<11]`) and drag without releasing:
+        //    - Initially selects `"Bravo"` (`start == 6, end == 11`).
+        //    - Dragging right onto `'h'` of `"Charlie"` (`scalarIdx == 13`) snaps selection end to full `"Charlie"` (`6..<19`)!
+        //    - Dragging left onto `'l'` of `"Alpha"` (`scalarIdx == 1`) snaps selection start to `0` while keeping `"Bravo"` (`0..<11`, `backward == true`)!
+        let bravoPt = docPointForScalar(7, in: box0)   // 'r' in "Bravo"
+        let charliePt = docPointForScalar(13, in: box0) // 'h' in "Charlie"
+        let alphaPt = docPointForScalar(1, in: box0)    // 'l' in "Alpha"
+
+        let winNum = harness.window.windowNumber
+        let ts = ProcessInfo.processInfo.systemUptime
+        let bravoWin = view.windowPoint(forDocumentPoint: bravoPt)
+        let charlieWin = view.windowPoint(forDocumentPoint: charliePt)
+        let alphaWin = view.windowPoint(forDocumentPoint: alphaPt)
+
+        view.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: bravoWin, modifierFlags: [], timestamp: ts,
+            windowNumber: winNum, context: nil, eventNumber: 30, clickCount: 2, pressure: 1.0
+        )))
+        XCTAssertEqual(doc.editing?.caret.start, 6)
+        XCTAssertEqual(doc.editing?.caret.end, 11)
+        XCTAssertEqual(view.accessibilitySelectedText(), "Bravo")
+
+        view.mouseDragged(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: charlieWin, modifierFlags: [], timestamp: ts + 0.02,
+            windowNumber: winNum, context: nil, eventNumber: 30, clickCount: 2, pressure: 1.0
+        )))
+        XCTAssertEqual(doc.editing?.caret.start, 6)
+        XCTAssertEqual(doc.editing?.caret.end, 19, "Drag-after-double-click must snap to full word 'Charlie'")
+        XCTAssertEqual(doc.editing?.caret.backward, false)
+        XCTAssertEqual(view.accessibilitySelectedText(), "Bravo Charlie")
+
+        view.mouseDragged(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: alphaWin, modifierFlags: [], timestamp: ts + 0.04,
+            windowNumber: winNum, context: nil, eventNumber: 30, clickCount: 2, pressure: 1.0
+        )))
+        XCTAssertEqual(doc.editing?.caret.start, 0, "Backward drag-after-double-click must snap to start of 'Alpha'")
+        XCTAssertEqual(doc.editing?.caret.end, 11, "Backward drag-after-double-click must retain anchor word 'Bravo'")
+        XCTAssertEqual(doc.editing?.caret.backward, true)
+        XCTAssertEqual(view.accessibilitySelectedText(), "Alpha Bravo")
+
+        view.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: alphaWin, modifierFlags: [], timestamp: ts + 0.06,
+            windowNumber: winNum, context: nil, eventNumber: 30, clickCount: 2, pressure: 0.0
+        )))
+        XCTAssertEqual(view.accessibilitySelectedText(), "Alpha Bravo")
+
+        // 2. Triple-click (`clickCount == 3`) on multiline cell `[1]` ("First line\nSecond line") selects ALL text in the cell
+        let line1Pt = docPointForScalar(2, in: box1)
+        sendMouseClick(to: view, atDocumentPoint: line1Pt, clickCount: 1)
+        sendMouseClick(to: view, atDocumentPoint: line1Pt, clickCount: 2)
+        XCTAssertEqual(view.accessibilitySelectedText(), "First")
+
+        sendMouseClick(to: view, atDocumentPoint: line1Pt, clickCount: 3)
+        let fullText1 = "First line\nSecond line"
+        XCTAssertEqual(doc.editing?.caret.start, 0)
+        XCTAssertEqual(doc.editing?.caret.end, fullText1.utf16.count)
+        XCTAssertEqual(view.accessibilitySelectedText(), fullText1)
+
+        // 3. Double-clicking / triple-clicking inside an ALREADY-dirty inline edit session preserves `editing.changed`
+        //    so `Escape` still reverts the session's edits cleanly (`R001` parity)!
+        doc.typeText("Edited words here")
+        XCTAssertEqual(doc.one?.text, "Edited words here")
+        XCTAssertEqual(doc.editing?.changed, true)
+        let editedBox1 = try XCTUnwrap(TreeSheetsLayout.box(for: [1], in: view.controller.currentLayout()))
+        let wordsPt = docPointForScalar(8, in: editedBox1) // inside "words"
+        sendMouseClick(to: view, atDocumentPoint: wordsPt, clickCount: 2)
+        XCTAssertEqual(view.accessibilitySelectedText(), "words")
+        XCTAssertEqual(doc.editing?.changed, true, "Double-click inside active edit session must preserve editing.changed")
+        view.handleEscapeCommand()
+        XCTAssertNil(doc.editing)
+        XCTAssertEqual(doc.doc.cell(at: [1])?.text, fullText1, "Escape after double-click inside dirty session must revert to original text")
+
+        // 4. Clicking on empty canvas margin outside the sheet clears selection & inline editing (`d.choose(null)`)
+        //    while keeping `MetalCanvasView` as `window.firstResponder` (even if an auxiliary `NSTextField` held focus!)
+        let container = NSView(frame: harness.window.contentView!.bounds)
+        let auxTextField = NSTextField(frame: NSRect(x: 0, y: 610, width: 200, height: 24))
+        view.frame = NSRect(x: 0, y: 0, width: 960, height: 600)
+        container.addSubview(view)
+        container.addSubview(auxTextField)
+        harness.window.contentView = container
+        harness.window.layoutIfNeeded()
+        view.controller.stopCameraAnimationImmediately()
+
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        doc.begin(.end)
+        XCTAssertNotNil(doc.doc.selection)
+        XCTAssertNotNil(doc.editing)
+
+        _ = harness.window.makeFirstResponder(auxTextField)
+        XCTAssertTrue(harness.window.firstResponder is NSTextView, "Precondition: field editor should hold firstResponder")
+
+        let marginWinPt = view.windowPoint(fromTopLeftViewPoint: CGPoint(x: 920, y: 560))
+        view.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: marginWinPt, modifierFlags: [], timestamp: ts + 0.2,
+            windowNumber: winNum, context: nil, eventNumber: 40, clickCount: 1, pressure: 1.0
+        )))
+        view.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: marginWinPt, modifierFlags: [], timestamp: ts + 0.22,
+            windowNumber: winNum, context: nil, eventNumber: 40, clickCount: 1, pressure: 0.0
+        )))
+
+        XCTAssertNil(doc.doc.selection, "Clicking empty canvas margin must clear selection to nil")
+        XCTAssertNil(doc.editing, "Clicking empty canvas margin must exit inline editing")
+        XCTAssertTrue(doc.extraSelections.isEmpty)
+        XCTAssertTrue(harness.window.firstResponder === view, "Clicking empty canvas margin must focus and preserve MetalCanvasView as firstResponder")
+    }
 }

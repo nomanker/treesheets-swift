@@ -1855,6 +1855,150 @@ final class AgentSocketServer {
             state["menus"] = AppMenuController.inspectMenuHierarchy(for: workbench)
             return state
 
+        case "getCanvasContextMenu", "invokeCanvasContextMenuItem":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let eventKind = (args["eventType"] as? String) ?? "rightMouseDown"
+            let hasCmd = (args["command"] as? Bool) ?? ((args["tagPopup"] as? Bool) ?? false)
+            let hasCtrl = (args["control"] as? Bool) ?? false
+            var mods: NSEvent.ModifierFlags = []
+            if hasCmd { mods.insert(.command) }
+            if hasCtrl { mods.insert(.control) }
+            let evType: NSEvent.EventType = (eventKind == "leftMouseDown") ? .leftMouseDown : .rightMouseDown
+
+            let offWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                styleMask: [.titled, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            offWindow.isReleasedWhenClosed = false
+            defer { offWindow.close() }
+
+            let proxy = ClosureMetalCanvasDelegate(
+                onActivate: { [weak workbench] activated in
+                    if workbench?.activeDocument?.id != activated.id {
+                        workbench?.activateDocument(activated, focusCanvas: false)
+                    }
+                },
+                onMutate: { [weak workbench] mutated in
+                    workbench?.syncLinkedViews(from: mutated)
+                    workbench?.bumpRevision()
+                },
+                onCommand: { [weak workbench] targetDoc, cmdID, recursive in
+                    if workbench?.activeDocument?.id != targetDoc.id {
+                        workbench?.activateDocument(targetDoc, focusCanvas: false)
+                    }
+                    workbench?.runCommand(cmdID, recursive: recursive)
+                },
+                onContextMenu: { [weak workbench] targetDoc, tagPopup in
+                    if workbench?.activeDocument?.id != targetDoc.id {
+                        workbench?.activateDocument(targetDoc, focusCanvas: false)
+                    }
+                    return workbench?.makeCanvasContextMenu(tagPopup: tagPopup)
+                }
+            )
+            let canvasView = MetalCanvasView(
+                frame: NSRect(x: 0, y: 0, width: 900, height: 600),
+                document: doc,
+                configuration: workbench.canvasConfiguration(for: doc),
+                delegate: proxy
+            )
+            offWindow.contentView = canvasView
+            offWindow.layoutIfNeeded()
+            canvasView.controller.stopCameraAnimationImmediately()
+
+            let targetCellPath: CellPath
+            if let rawClickPath = args["clickCellPath"] as? String, !rawClickPath.isEmpty {
+                targetCellPath = rawClickPath.split(separator: ".").compactMap { Int($0) }
+            } else if let onePath = doc.onePath {
+                targetCellPath = onePath
+            } else if let sel = doc.doc.selection, let g = doc.doc.cell(at: sel.grid)?.grid, sel.w > 0, sel.h > 0 {
+                targetCellPath = sel.grid + [sel.y * g.cols + sel.x]
+            } else {
+                targetCellPath = [0]
+            }
+
+            let clickWinPt: NSPoint
+            if (args["clickMargin"] as? Bool) == true {
+                clickWinPt = canvasView.windowPoint(fromTopLeftViewPoint: CGPoint(x: 880, y: 580))
+            } else if let box = TreeSheetsLayout.box(for: targetCellPath, in: canvasView.controller.currentLayout()) {
+                clickWinPt = canvasView.windowPoint(forDocumentPoint: CGPoint(x: box.frame.midX, y: box.frame.midY))
+            } else {
+                clickWinPt = canvasView.windowPoint(fromTopLeftViewPoint: CGPoint(x: 40, y: 40))
+            }
+
+            guard let mouseEv = NSEvent.mouseEvent(
+                with: evType,
+                location: clickWinPt,
+                modifierFlags: mods,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: offWindow.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            ), let builtMenu = canvasView.menu(for: mouseEv) else {
+                throw TreeSheetsError.scriptError("Failed to construct context menu event.")
+            }
+
+            func serializeBuilt(_ m: NSMenu) -> [[String: Any]] {
+                m.items.map { mi in
+                    if mi.isSeparatorItem {
+                        return ["id": "-", "separator": true]
+                    }
+                    let itemCmd = (mi.representedObject as? String) ?? ""
+                    var entry: [String: Any] = [
+                        "id": itemCmd,
+                        "title": mi.title,
+                        "enabled": mi.isEnabled,
+                        "checked": mi.state == .on,
+                        "mixed": mi.state == .mixed
+                    ]
+                    if let sub = mi.submenu {
+                        entry["items"] = serializeBuilt(sub)
+                    }
+                    return entry
+                }
+            }
+
+            func findMenuItem(id targetID: String, in m: NSMenu) -> NSMenuItem? {
+                for mi in m.items where !mi.isSeparatorItem {
+                    if (mi.representedObject as? String) == targetID {
+                        return mi
+                    }
+                    if let sub = mi.submenu, let hit = findMenuItem(id: targetID, in: sub) {
+                        return hit
+                    }
+                }
+                return nil
+            }
+
+            if name == "invokeCanvasContextMenuItem" {
+                guard let invokeID = args["itemId"] as? String, !invokeID.isEmpty else {
+                    throw TreeSheetsError.invalidDimensions("Missing itemId.")
+                }
+                guard let targetItem = findMenuItem(id: invokeID, in: builtMenu) else {
+                    throw TreeSheetsError.invalidDimensions("Menu item '\(invokeID)' not found in context menu.")
+                }
+                guard targetItem.isEnabled, let action = targetItem.action, let target = targetItem.target else {
+                    throw TreeSheetsError.invalidDimensions("Menu item '\(invokeID)' is disabled or missing target/action.")
+                }
+                _ = (target as AnyObject).perform(action, with: targetItem)
+            }
+
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["isQuickTagPopup"] = MetalCanvasView.isQuickTagPopupEvent(mouseEv)
+            state["contextMenu"] = serializeBuilt(builtMenu)
+            return state
+
+        case "testFindAndFormulaKeyboard":
+            let report = await MainWindowView.exerciseFindAndFormulaKeyboard(for: workbench, args: args)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["keyboardReport"] = report
+            return state
+
         case "setPreference":
             guard let prefID = args["id"] as? String, !prefID.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing preference id.")

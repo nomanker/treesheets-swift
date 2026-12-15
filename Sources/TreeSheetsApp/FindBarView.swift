@@ -6,11 +6,19 @@ struct FindBarView: View {
     @ObservedObject var localization: AppLocalization
     var windowWidth: CGFloat = 1024
 
-    @FocusState private var focusedField: Field?
+    @State private var focusedField: Field? = nil
+    @State private var targetField: Field? = nil
+    @State private var localFocusToken: Int = 1
 
     private enum Field: Hashable {
         case search
         case replace
+    }
+
+    private func requestFocus(_ field: Field) {
+        targetField = field
+        focusedField = field
+        localFocusToken &+= 1
     }
 
     var body: some View {
@@ -38,41 +46,48 @@ struct FindBarView: View {
                                     .accessibilityHidden(true)
                             }
 
-                            TextField(
-                                "",
+                            WorkbenchTextField(
+                                fieldIdentifier: "search",
                                 text: Binding(
                                     get: { workbench.settings.viewOptions.search },
                                     set: { next in
                                         workbench.settings.viewOptions.search = next
                                         workbench.bumpRevision()
                                     }
-                                )
+                                ),
+                                accessibilityLabelText: localization.tr("Find in document"),
+                                focusToken: localFocusToken,
+                                shouldRequestFocus: targetField == .search,
+                                onFocusChange: { isFocused in
+                                    if isFocused {
+                                        focusedField = .search
+                                    } else if focusedField == .search {
+                                        focusedField = nil
+                                    }
+                                },
+                                onReturn: { isShift in
+                                    workbench.runCommand(isShift ? "SEARCHPREV" : "SEARCHNEXT")
+                                },
+                                onEscape: {
+                                    workbench.closeFindBar()
+                                },
+                                onTab: { isBacktab in
+                                    if !isBacktab && isReplacing {
+                                        requestFocus(.replace)
+                                    } else {
+                                        focusedField = nil
+                                        targetField = nil
+                                        workbench.focusActiveCanvas()
+                                    }
+                                }
                             )
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13))
-                            .foregroundStyle(WorkbenchPalette.text)
-                            .accessibilityLabel(localization.tr("Find in document"))
-                            .focused($focusedField, equals: .search)
-                            .onKeyPress(keys: [.return]) { press in
-                                let reverse = press.modifiers.contains(.shift) || NSEvent.modifierFlags.contains(.shift)
-                                workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
-                                return .handled
-                            }
-                            .onKeyPress(.escape) {
-                                workbench.closeFindBar()
-                                return .handled
-                            }
-                            .onSubmit {
-                                let reverse = (NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
-                                    || NSEvent.modifierFlags.contains(.shift)
-                                workbench.runCommand(reverse ? "SEARCHPREV" : "SEARCHNEXT")
-                            }
+                            .frame(maxWidth: .infinity)
                         }
 
                         if hasQuery && focusedField == .search {
                             Button {
                                 workbench.runCommand("CLEARSEARCH")
-                                focusedField = .search
+                                requestFocus(.search)
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 12))
@@ -153,37 +168,47 @@ struct FindBarView: View {
                                         .accessibilityHidden(true)
                                 }
 
-                                TextField(
-                                    "",
+                                WorkbenchTextField(
+                                    fieldIdentifier: "replace",
                                     text: Binding(
                                         get: { workbench.replaceText },
                                         set: { next in
                                             workbench.replaceText = next
                                         }
-                                    )
+                                    ),
+                                    accessibilityLabelText: localization.tr("Replace with"),
+                                    focusToken: localFocusToken,
+                                    shouldRequestFocus: targetField == .replace,
+                                    onFocusChange: { isFocused in
+                                        if isFocused {
+                                            focusedField = .replace
+                                        } else if focusedField == .replace {
+                                            focusedField = nil
+                                        }
+                                    },
+                                    onReturn: { _ in
+                                        workbench.runCommand("REPLACEONCEJ")
+                                    },
+                                    onEscape: {
+                                        workbench.closeFindBar()
+                                    },
+                                    onTab: { isBacktab in
+                                        if isBacktab {
+                                            requestFocus(.search)
+                                        } else {
+                                            focusedField = nil
+                                            targetField = nil
+                                            workbench.focusActiveCanvas()
+                                        }
+                                    }
                                 )
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 13))
-                                .foregroundStyle(WorkbenchPalette.text)
-                                .accessibilityLabel(localization.tr("Replace with"))
-                                .focused($focusedField, equals: .replace)
-                                .onKeyPress(.return) {
-                                    workbench.runCommand("REPLACEONCEJ")
-                                    return .handled
-                                }
-                                .onKeyPress(.escape) {
-                                    workbench.closeFindBar()
-                                    return .handled
-                                }
-                                .onSubmit {
-                                    workbench.runCommand("REPLACEONCEJ")
-                                }
+                                .frame(maxWidth: .infinity)
                             }
 
                             if !workbench.replaceText.isEmpty && focusedField == .replace {
                                 Button {
                                     workbench.runCommand("CLEARREPLACE")
-                                    focusedField = .replace
+                                    requestFocus(.replace)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 12))
@@ -237,17 +262,17 @@ struct FindBarView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(localization.tr("Search"))
         .onAppear {
-            focusedField = (workbench.findMode == .replace) ? .replace : .search
+            requestFocus((workbench.findMode == .replace) ? .replace : .search)
         }
         .onChange(of: workbench.findMode) { _, next in
             if next == .replace {
-                focusedField = .replace
+                requestFocus(.replace)
             } else if next == .find {
-                focusedField = .search
+                requestFocus(.search)
             }
         }
         .onChange(of: workbench.findFocusToken) { _, _ in
-            focusedField = (workbench.findMode == .replace) ? .replace : .search
+            requestFocus((workbench.findMode == .replace) ? .replace : .search)
         }
         .onKeyPress(.escape) {
             workbench.closeFindBar()

@@ -288,6 +288,12 @@ private struct NotebookPaneView: View {
                             },
                             onDropFiles: { targetDoc, urls in
                                 workbench.handleDroppedFiles(urls, on: targetDoc)
+                            },
+                            onContextMenu: { targetDoc, tagPopup in
+                                if workbench.activeDocument?.id != targetDoc.id {
+                                    workbench.activateDocument(targetDoc, focusCanvas: false)
+                                }
+                                return workbench.makeCanvasContextMenu(tagPopup: tagPopup)
                             }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

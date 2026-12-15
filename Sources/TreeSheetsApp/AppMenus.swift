@@ -8,6 +8,7 @@ import TreeSheetsCore
 @MainActor
 final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
     private unowned let workbench: WorkbenchState
+    private(set) var managesMainMenuBar: Bool
     private var cancellables = Set<AnyCancellable>()
 
     /// Default shortcuts catalog matching `tsframe.h` / `menus.ts` (`CTRL` = `⌘` on macOS).
@@ -223,10 +224,23 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         return pairs.map { ($0.0, localization.tr($0.1)) }
     }
 
-    init(workbench: WorkbenchState) {
+    init(workbench: WorkbenchState, managesMainMenuBar: Bool = true) {
         self.workbench = workbench
+        self.managesMainMenuBar = managesMainMenuBar
         super.init()
 
+        if managesMainMenuBar {
+            bindMainMenuLifecycle()
+        }
+    }
+
+    func enableMainMenuManagement() {
+        guard !managesMainMenuBar else { return }
+        managesMainMenuBar = true
+        bindMainMenuLifecycle()
+    }
+
+    private func bindMainMenuLifecycle() {
         workbench.rebuildMenus = { [weak self] in
             self?.installMainMenu()
         }
@@ -235,8 +249,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         workbench.localization.$resolvedCatalog
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.installMainMenu()
-                    self?.workbench.updateWindowTitle()
+                    guard let self, self.managesMainMenuBar else { return }
+                    self.installMainMenu()
+                    self.workbench.updateWindowTitle()
                 }
             }
             .store(in: &cancellables)
@@ -268,46 +283,90 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         }
     }
 
-    /// Serializes the full top-level menu hierarchy for E2E parity inspection (`AgentSocketServer` `getMenus`).
-    static func inspectMenuHierarchy(for workbench: WorkbenchState) -> [[String: Any]] {
-        let controller = AppMenuController(workbench: workbench)
-        let root = controller.buildMainMenu()
+    /// Builds the localized canvas right-click context menu (`tagPopup == false` -> full `Edit` menu,
+    /// `tagPopup == true` -> Quick Tag Popup Menu) matching `wb.canvasMenu(tags)` in `workbench.ts:836-849`
+    /// and `TSCanvas::OnContextMenuClick` in `upstream/src/tscanvas.h:380-388`.
+    func buildCanvasContextMenu(tagPopup: Bool) -> NSMenu {
+        let menu: NSMenu
+        if tagPopup {
+            let quickMenu = NSMenu(title: t("Tags"))
+            let tags = workbench.activeDocument?.doc.tags.map(\.name) ?? []
+            for tag in tags {
+                quickMenu.addItem(item(tag, command: "tag:\(tag)", verbatimTitle: true))
+            }
+            if !tags.isEmpty {
+                quickMenu.addItem(.separator())
+            }
+            quickMenu.addItem(item("Add Cell Text as Tag", command: "TAGADD"))
+            quickMenu.addItem(item("Remove Cell Text from Tags", command: "TAGREMOVE"))
+            menu = quickMenu
+        } else {
+            menu = makeEditMenu().submenu ?? NSMenu(title: t("Edit"))
+        }
+        prepareMenuForDisplay(menu)
+        return menu
+    }
 
-        func serializeMenu(_ menu: NSMenu) -> [[String: Any]] {
-            controller.menuNeedsUpdate(menu)
-            return menu.items.map { mi in
-                if mi.isSeparatorItem {
-                    return ["id": "-", "separator": true]
-                }
-                let cmd = (mi.representedObject as? String) ?? ""
-                let enabled = controller.validateMenuItem(mi)
-                var dict: [String: Any] = [
-                    "id": cmd,
-                    "title": mi.title,
-                    "enabled": enabled,
-                    "checked": mi.state == .on,
-                    "mixed": mi.state == .mixed
-                ]
-                if !cmd.isEmpty {
-                    let shortcut = workbench.effectiveShortcut(for: cmd)
-                    if !shortcut.isEmpty {
-                        dict["shortcut"] = shortcut
-                    }
-                }
-                if let sub = mi.submenu {
-                    dict["items"] = serializeMenu(sub)
-                }
-                return dict
+    private func prepareMenuForDisplay(_ menu: NSMenu) {
+        menuNeedsUpdate(menu)
+        for mi in menu.items where !mi.isSeparatorItem {
+            if let sub = mi.submenu {
+                prepareMenuForDisplay(sub)
+            } else {
+                mi.isEnabled = validateMenuItem(mi)
             }
         }
+    }
+
+    /// Serializes a menu's item tree for automated E2E inspection.
+    private static func serializeMenuItems(_ menu: NSMenu, controller: AppMenuController, workbench: WorkbenchState) -> [[String: Any]] {
+        controller.menuNeedsUpdate(menu)
+        return menu.items.map { mi in
+            if mi.isSeparatorItem {
+                return ["id": "-", "separator": true]
+            }
+            let cmd = (mi.representedObject as? String) ?? ""
+            let enabled = controller.validateMenuItem(mi)
+            mi.isEnabled = enabled
+            var dict: [String: Any] = [
+                "id": cmd,
+                "title": mi.title,
+                "enabled": enabled,
+                "checked": mi.state == .on,
+                "mixed": mi.state == .mixed
+            ]
+            if !cmd.isEmpty {
+                let shortcut = workbench.effectiveShortcut(for: cmd)
+                if !shortcut.isEmpty {
+                    dict["shortcut"] = shortcut
+                }
+            }
+            if let sub = mi.submenu {
+                dict["items"] = serializeMenuItems(sub, controller: controller, workbench: workbench)
+            }
+            return dict
+        }
+    }
+
+    /// Serializes the full top-level menu hierarchy for E2E parity inspection (`AgentSocketServer` `getMenus`).
+    static func inspectMenuHierarchy(for workbench: WorkbenchState) -> [[String: Any]] {
+        let controller = workbench.ensureMenuController(managesMainMenuBar: false)
+        let root = controller.buildMainMenu()
 
         return root.items.map { top in
             var entry: [String: Any] = ["title": top.title]
             if let sub = top.submenu {
-                entry["items"] = serializeMenu(sub)
+                entry["items"] = serializeMenuItems(sub, controller: controller, workbench: workbench)
             }
             return entry
         }
+    }
+
+    /// Serializes the canvas context menu (`tagPopup: false` or `true`) built by `AppMenuController`.
+    static func inspectCanvasContextMenu(for workbench: WorkbenchState, tagPopup: Bool) -> [[String: Any]] {
+        let controller = workbench.ensureMenuController(managesMainMenuBar: false)
+        let menu = controller.buildCanvasContextMenu(tagPopup: tagPopup)
+        return serializeMenuItems(menu, controller: controller, workbench: workbench)
     }
 
     // MARK: - NSMenuDelegate (Refresh Dynamic Submenus Before Opening)
@@ -389,11 +448,41 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                 || cmd.hasPrefix("lang:")
         }
 
+        let inNativeTextField = ((NSApp.keyWindow ?? workbench.mainWindow)?.firstResponder is NSTextView)
+        let hasSel = (doc.doc.selection != nil)
+        let hasCells = (doc.doc.selection.map { $0.w > 0 && $0.h > 0 } ?? false) || !doc.extraSelections.isEmpty
+
+        if cmd.hasPrefix("tag:") {
+            return hasCells
+        }
+
         switch cmd {
         case "UNDO":
-            return doc.canUndo
+            return inNativeTextField || doc.canUndo
         case "REDO":
-            return doc.canRedo
+            return inNativeTextField || doc.canRedo
+        case "CUT", "COPY":
+            return inNativeTextField || hasCells
+        case "PASTE":
+            return inNativeTextField || hasSel
+        case "SELECTALL":
+            return inNativeTextField || hasSel
+        case "COPYWI", "COPYBM", "COPYSVG", "COPYCT", "PASTESTYLE",
+             "TAGADD", "TAGREMOVE",
+             "BOLD", "ITALIC", "UNDERLINE", "STRIKETHROUGH", "TT", "TOGGLECHECK",
+             "ALIGNAUTO", "ALIGNLEFT", "ALIGNCENTER", "ALIGNRIGHT",
+             "VALIGNAUTO", "ALIGNTOP", "ALIGNMIDDLE", "ALIGNBOTTOM",
+             "RESETSTYLE", "RESETCOLOR", "LASTCELLCOLOR", "LASTTEXTCOLOR", "LASTBORDCOLOR",
+             "FOLD", "FOLDALL", "UNFOLDALL", "DELGRID", "WRAP", "TRANSPOSE":
+            return hasCells
+        case "PASTETEXT", "PASTETSV", "DELETE", "BACKSPACE",
+             "INSROW", "INSROWBELOW", "INSCOL", "INSCOLR", "DELROW", "DELCOL",
+             "ENTERGRID", "ENTERGRIDN", "IMAGE", "LASTIMAGE":
+            return hasSel
+        case "COLLAPSE":
+            return (doc.doc.selection.map { $0.w * $0.h >= 2 } ?? false)
+        case "SORT", "SORTD":
+            return (doc.doc.selection?.h ?? 0) > 1
         case "ZOOMOUT":
             return !doc.doc.view.isEmpty
         case "SEARCHNEXT", "SEARCHPREV", "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL":
@@ -406,10 +495,12 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return !workbench.settings.templates.isEmpty
         case "DETSCRIPT":
             return !workbench.settings.userScripts.isEmpty
-        case "HYPERLINK", "EDITNOTE", "BROWSE", "BROWSEF", "OPENLINK", "LINK", "LINKREV", "LINKIMG", "LINKIMGREV", "GOTOIMAGE":
+        case "HYPERLINK", "EDITNOTE", "BROWSE", "BROWSEF", "OPENLINK", "LINK", "LINKREV", "LINKIMG", "LINKIMGREV", "GOTOIMAGE", "HSWAP":
             return doc.one != nil
         case "IMGRESIZE":
             return (doc.one?.image ?? -1) >= 0
+        case "IMAGESVA", "IMAGECOPY", "IMAGESCP", "IMAGESCW", "IMAGESCF", "IMAGESCN", "SAVE_AS_JPEG", "SAVE_AS_PNG", "IMAGER":
+            return doc.doc.selectedCells(recursive: true).contains { $0.image >= 0 }
         default:
             return true
         }
@@ -908,7 +999,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         ]))
 
         let borderItems = (0...5).map { d in
-            item("Border \(d)", command: "BORD\(d)", verbatimTitle: true)
+            item("Border \(d)", command: "BORD\(d)")
         }
         menu.addItem(submenuItem("Grid spacing", items: borderItems))
 
@@ -920,8 +1011,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
     private func populateTagsMenu(_ menu: NSMenu) {
         menu.removeAllItems()
-        menu.addItem(item("Add Cell as Tag", command: "TAGADD"))
-        menu.addItem(item("Remove Tag", command: "TAGREMOVE"))
+        menu.addItem(item("Add Cell Text as Tag", command: "TAGADD"))
+        menu.addItem(item("Remove Cell Text from Tags", command: "TAGREMOVE"))
         let tags = workbench.activeDocument?.doc.tags.map(\.name) ?? []
         if !tags.isEmpty {
             menu.addItem(.separator())
