@@ -776,14 +776,19 @@ public final class SheetDocument {
         extraSelections = extra
     }
 
-    /// `Shift`-click range selection merge matching `merge` in `document.ts`.
+    /// `Shift`-click range selection merge matching `Selection::Merge` (`upstream/src/selection.h:87-125`).
+    /// Safely merges cells across arbitrary nesting depths via their lowest common ancestor grid and ignores thin endpoints.
     public func merge(_ a: GridSelection, _ b: GridSelection) {
+        guard !a.isThin, !b.isThin else {
+            return
+        }
         var from = a
         var to = b
         if a.grid != b.grid {
-            guard a.w > 0, a.h > 0, b.w > 0, b.h > 0,
-                  let ga = doc.cell(at: a.grid)?.grid,
-                  let gb = doc.cell(at: b.grid)?.grid else {
+            guard let ga = doc.cell(at: a.grid)?.grid,
+                  let gb = doc.cell(at: b.grid)?.grid,
+                  a.x >= 0, a.y >= 0, a.x < ga.cols, a.y < ga.rows,
+                  b.x >= 0, b.y >= 0, b.x < gb.cols, b.y < gb.rows else {
                 return
             }
             let ap = a.grid + [a.y * ga.cols + a.x]
@@ -795,6 +800,12 @@ public final class SheetDocument {
             }
             from = doc.selectionFor(path: Array(ap.prefix(i + 1)))
             to = doc.selectionFor(path: Array(bp.prefix(i + 1)))
+        }
+        guard from.grid == to.grid,
+              let targetGrid = doc.cell(at: from.grid)?.grid,
+              from.x >= 0, from.y >= 0, from.x < targetGrid.cols, from.y < targetGrid.rows,
+              to.x >= 0, to.y >= 0, to.x < targetGrid.cols, to.y < targetGrid.rows else {
+            return
         }
         doc.selection = GridSelection(
             grid: from.grid,

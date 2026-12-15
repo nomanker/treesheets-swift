@@ -50,10 +50,39 @@ private final class DisplayLinkTargetProxy: NSObject {
     }
 }
 
+public struct ExternalDragPayload: Equatable, Sendable {
+    public var plainText: String?
+    public var htmlFragment: String?
+    public var ctsData: Data?
+    public var imageData: Data?
+    public var imageFormat: PictureFormat?
+
+    public init(
+        plainText: String? = nil,
+        htmlFragment: String? = nil,
+        ctsData: Data? = nil,
+        imageData: Data? = nil,
+        imageFormat: PictureFormat? = nil
+    ) {
+        self.plainText = plainText
+        self.htmlFragment = htmlFragment
+        self.ctsData = ctsData
+        self.imageData = imageData
+        self.imageFormat = imageFormat
+    }
+
+    public var isEmpty: Bool {
+        (plainText?.isEmpty ?? true)
+            && (htmlFragment?.isEmpty ?? true)
+            && (ctsData?.isEmpty ?? true)
+            && (imageData?.isEmpty ?? true)
+    }
+}
+
 // MARK: - MetalCanvasView
 
 @MainActor
-public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
+public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, NSDraggingSource {
 
     public static let focusActiveCanvasNotification = Notification.Name.treeSheetsFocusActiveCanvas
     public static let structuredPasteboardType = NSPasteboard.PasteboardType("com.treesheets.cts")
@@ -115,6 +144,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
     private var didInvokeInputClientCallback: Bool = false
     private var currentKeyEvent: NSEvent? = nil
+    private var pendingExternalDragOrigin: CGPoint? = nil
     private var lastAppliedRevisionToken: Int = -1
     private var lastAppliedDocumentRevision: Int = -1
     private var lastNotifiedHoverSelection: GridSelection? = nil
@@ -148,7 +178,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
         self.wantsLayer = true
         self.layerContentsRedrawPolicy = .duringViewResize
-        registerForDraggedTypes([.fileURL, .png, .tiff, .string])
+        registerForDraggedTypes([Self.structuredPasteboardType, .fileURL, .png, .tiff, .string])
         syncBackingLayerMetrics()
         primeInitialAccessibilitySnapshot()
 
@@ -216,6 +246,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func handleWindowOrAppDeactivation() {
+        pendingExternalDragOrigin = nil
         var needsRender = false
         if document.endResize() {
             needsRender = true
@@ -531,6 +562,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override public func resignFirstResponder() -> Bool {
+        pendingExternalDragOrigin = nil
         _ = document.endResize()
         if hasMarkedText() {
             inputContext?.discardMarkedText()
@@ -634,6 +666,16 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         }
 
         let pt = topLeftViewPoint(for: event)
+        // `upstream/src/tscanvas.h:88-90, 207-218`: `⌥⇧+Drag` (`Alt+Shift+Drag`) initiates external drag-out
+        // (`A_DRAGANDDROP`) of the current selection without altering it.
+        if flags.contains(.option) && flags.contains(.shift) && !flags.contains(.command) && event.clickCount == 1 {
+            pendingExternalDragOrigin = pt
+            refreshCursor(at: pt, modifiers: event.modifierFlags)
+            requestRender()
+            return
+        }
+        pendingExternalDragOrigin = nil
+
         let outcome = controller.handlePointerDown(
             at: pt,
             modifiers: event.modifierFlags,
@@ -662,6 +704,21 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
     override public func mouseDragged(with event: NSEvent) {
         let pt = topLeftViewPoint(for: event)
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.option) && flags.contains(.shift) && !flags.contains(.command) {
+            let origin = pendingExternalDragOrigin ?? pt
+            let dist = hypot(Double(pt.x - origin.x), Double(pt.y - origin.y))
+            if pendingExternalDragOrigin == nil || dist >= 3.0 {
+                pendingExternalDragOrigin = nil
+                _ = controller.cancelActiveDrag(restoreSelection: true)
+                if beginExternalDragOutSession(with: event) {
+                    requestRender()
+                    return
+                }
+            }
+            return
+        }
+        pendingExternalDragOrigin = nil
         let changed = controller.handlePointerDragged(at: pt)
         refreshCursor(at: pt)
         updateDisplayLinkState()
@@ -671,6 +728,11 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override public func mouseUp(with event: NSEvent) {
+        if pendingExternalDragOrigin != nil {
+            pendingExternalDragOrigin = nil
+            requestRender()
+            return
+        }
         let pt = topLeftViewPoint(for: event)
         let outcome = controller.handlePointerUp(at: pt, timestamp: event.timestamp)
         refreshCursor(at: pt)
@@ -1974,7 +2036,170 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         requestRender()
     }
 
-    // MARK: - Clipboard (Cut / Copy / Paste / Paste Style)
+    // MARK: - Clipboard (Cut / Copy / Paste / Paste Style) & External Drag-Out (`A_DRAGANDDROP`)
+
+    private func flatCopyHiddenPredicate() -> ((Cell, CellPath) -> Bool)? {
+        guard configuration.flatCopy else { return nil }
+        let layoutRoot = controller.currentLayout()
+        return { _, path in
+            guard let b = TreeSheetsLayout.box(for: path, in: layoutRoot) else { return true }
+            return b.tiny || b.filtered
+        }
+    }
+
+    /// Builds the external macOS drag-out payload for `⌥⇧+Drag` (`upstream/src/tscanvas.h:88-90`, `document.h:1159-1180`):
+    /// - While inline-editing text with a non-empty text selection: drags plain selected text only.
+    /// - For a single image-only cell (empty text + image): drags PNG/TIFF image data plus structured `.cts` data.
+    /// - For any non-thin cell selection: drags plain text, HTML table fragment, and structured `.cts` data
+    ///   (respecting `configuration.flatCopy`), and refreshes `lastInProcessClipboard` (`CopyToCellClipboard`).
+    public func buildExternalDragPayload() -> ExternalDragPayload? {
+        guard let sel = document.doc.selection, !sel.isThin else {
+            return nil
+        }
+
+        if let edit = document.editing {
+            guard let cell = document.one, edit.caret.start < edit.caret.end else {
+                return nil
+            }
+            let ns = cell.text as NSString
+            let loc = max(0, min(ns.length, edit.caret.start))
+            let len = max(0, min(ns.length - loc, edit.caret.end - loc))
+            guard len > 0 else { return nil }
+            let slice = ns.substring(with: NSRange(location: loc, length: len))
+            return ExternalDragPayload(plainText: slice)
+        }
+
+        guard let clip = try? document.copySelection(
+            mode: .normal,
+            viewOptions: configuration.viewOptions,
+            flatHidden: flatCopyHiddenPredicate()
+        ) else {
+            return nil
+        }
+        Self.lastInProcessClipboard = clip
+        let ctsData = try? TreeSheetsCTS.writeCTS(clip.sheet)
+
+        if let single = document.one,
+           single.text.isEmpty,
+           single.image >= 0,
+           single.image < document.doc.images.count {
+            let pic = document.doc.images[single.image]
+            if !pic.bytes.isEmpty {
+                return ExternalDragPayload(
+                    plainText: nil,
+                    htmlFragment: nil,
+                    ctsData: ctsData,
+                    imageData: pic.bytes,
+                    imageFormat: pic.format
+                )
+            }
+        }
+
+        return ExternalDragPayload(
+            plainText: clip.text,
+            htmlFragment: clip.htmlFragment.isEmpty ? nil : clip.htmlFragment,
+            ctsData: ctsData
+        )
+    }
+
+    /// Converts an `ExternalDragPayload` into `NSDraggingItem`s ready for `NSView.beginDraggingSession`.
+    public func makeExternalDraggingItems(for payload: ExternalDragPayload, origin: NSPoint) -> [NSDraggingItem] {
+        guard !payload.isEmpty else { return [] }
+
+        let pbItem = NSPasteboardItem()
+        var wroteAny = false
+
+        if let ctsData = payload.ctsData, !ctsData.isEmpty {
+            pbItem.setData(ctsData, forType: Self.structuredPasteboardType)
+            wroteAny = true
+        }
+        if let imageData = payload.imageData, !imageData.isEmpty {
+            if payload.imageFormat == .png {
+                pbItem.setData(imageData, forType: .png)
+                wroteAny = true
+            }
+            if let nsImg = NSImage(data: imageData), let tiff = nsImg.tiffRepresentation {
+                pbItem.setData(tiff, forType: .tiff)
+                wroteAny = true
+            } else if payload.imageFormat != .png {
+                pbItem.setData(imageData, forType: .png)
+                wroteAny = true
+            }
+        }
+        if let html = payload.htmlFragment, !html.isEmpty {
+            pbItem.setString(html, forType: .html)
+            wroteAny = true
+        }
+        if let text = payload.plainText {
+            pbItem.setString(text, forType: .string)
+            wroteAny = true
+        }
+        guard wroteAny else { return [] }
+
+        let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+        let previewImage: NSImage
+        let previewSize: NSSize
+        if let imageData = payload.imageData, let nsImg = NSImage(data: imageData) {
+            let maxDim: CGFloat = 128.0
+            let scale = min(1.0, maxDim / max(1.0, max(nsImg.size.width, nsImg.size.height)))
+            previewSize = NSSize(
+                width: max(24.0, round(nsImg.size.width * scale)),
+                height: max(24.0, round(nsImg.size.height * scale))
+            )
+            previewImage = nsImg
+        } else {
+            let labelText = (payload.plainText ?? "TreeSheets")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .prefix(48)
+            let badgeText = labelText.isEmpty ? "TreeSheets" : String(labelText)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12.0, weight: .medium),
+                .foregroundColor: NSColor.labelColor
+            ]
+            let measured = (badgeText as NSString).size(withAttributes: attrs)
+            previewSize = NSSize(
+                width: min(240.0, max(48.0, ceil(measured.width) + 16.0)),
+                height: max(24.0, ceil(measured.height) + 10.0)
+            )
+            previewImage = NSImage(size: previewSize, flipped: false) { rect in
+                NSColor.controlBackgroundColor.withAlphaComponent(0.92).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 5.0, yRadius: 5.0).fill()
+                NSColor.separatorColor.setStroke()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5.0, yRadius: 5.0).stroke()
+                (badgeText as NSString).draw(
+                    in: rect.insetBy(dx: 8.0, dy: 5.0),
+                    withAttributes: attrs
+                )
+                return true
+            }
+        }
+        let frame = NSRect(
+            x: origin.x - previewSize.width * 0.5,
+            y: origin.y - previewSize.height * 0.5,
+            width: previewSize.width,
+            height: previewSize.height
+        )
+        draggingItem.setDraggingFrame(frame, contents: previewImage)
+        return [draggingItem]
+    }
+
+    @discardableResult
+    public func beginExternalDragOutSession(with event: NSEvent) -> Bool {
+        guard let payload = buildExternalDragPayload() else { return false }
+        let localOrigin = convert(event.locationInWindow, from: nil)
+        let items = makeExternalDraggingItems(for: payload, origin: localOrigin)
+        guard !items.isEmpty else { return false }
+        _ = beginDraggingSession(with: items, event: event, source: self)
+        return true
+    }
+
+    public func draggingSession(
+        _ session: NSDraggingSession,
+        sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation {
+        // `upstream/src/document.h:1178`: `dragsource.DoDragDrop(wxDrag_CopyOnly)`.
+        .copy
+    }
 
     public func copyToPasteboard(mode: CopyMode = .normal) {
         let pb = NSPasteboard.general
@@ -1992,9 +2217,22 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             return
         }
 
-        guard let clip = try? document.copySelection(mode: mode, viewOptions: configuration.viewOptions) else {
+        guard let clip = try? document.copySelection(
+            mode: mode,
+            viewOptions: configuration.viewOptions,
+            flatHidden: flatCopyHiddenPredicate()
+        ) else {
             return
         }
+
+        // `upstream/src/document.h:1181-1196`: `A_COPYCT` clears the cell clipboard and writes plain text only.
+        if mode == .continuousText {
+            Self.lastInProcessClipboard = nil
+            pb.clearContents()
+            pb.setString(clip.text, forType: .string)
+            return
+        }
+
         Self.lastInProcessClipboard = clip
         pb.clearContents()
         if let ctsBytes = try? TreeSheetsCTS.writeCTS(clip.sheet) {
@@ -2004,6 +2242,19 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
             pb.setString(clip.htmlFragment, forType: .html)
         }
         pb.setString(clip.text, forType: .string)
+        // `upstream/src/document.h:1210-1216`: image-only single cell also populates bitmap clipboard data.
+        if let single = document.one,
+           single.text.isEmpty,
+           single.image >= 0,
+           single.image < document.doc.images.count {
+            let pic = document.doc.images[single.image]
+            if pic.format == .png {
+                pb.setData(pic.bytes, forType: .png)
+            }
+            if let nsImg = NSImage(data: pic.bytes), let tiff = nsImg.tiffRepresentation {
+                pb.setData(tiff, forType: .tiff)
+            }
+        }
     }
 
     public func cutToPasteboard() {
@@ -2403,6 +2654,15 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
         }
 
         let pb = sender.draggingPasteboard
+
+        // 0. Dropped structured TreeSheets CTS tile (e.g. from `⌥⇧+Drag` out of another tab/window)
+        if let ctsData = pb.data(forType: Self.structuredPasteboardType),
+           let tileSheet = try? TreeSheetsCTS.readCTS(ctsData),
+           hitPos != nil {
+            try? document.pasteSheet(tileSheet)
+            notifyDocumentMutatedAndRender()
+            return true
+        }
 
         // 1. Dropped file URLs
         if let urls = pb.readObjects(

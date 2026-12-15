@@ -249,20 +249,48 @@ public enum TreeSheetsEditCommands {
         }
 
         // Render style (`GS`, `BS`, `LS`, `V_GS`, `H_BS`, `TEXTGRID`, ...)
+        // `upstream/src/document.h:3505-3515, 4084-4096` (`layrender`):
+        // - Rejects thin selections.
+        // - Recursive by default; Shift (`options.recursive == true`) applies only to directly selected cells.
+        // - When selecting all cells of a grid (`selected.IsAll()`) and setting a draw style (`ds >= 0`),
+        //   also updates the containing owner cell's `draw` style (`document.h:4090`).
         if id == "TEXTGRID" || ["GS", "BS", "LS", "V_GS", "V_BS", "V_LS", "H_GS", "H_BS", "H_LS"].contains(id) {
+            guard !s.isThin else {
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
+            }
             let firstSelected = c ?? d.doc.selectedCells().first
             let nextVertical = !(firstSelected?.vertical ?? true)
             let drawModes = ["GS", "BS", "LS"]
-            try d.apply(recursive: true) { k in
-                if id == "TEXTGRID" {
-                    k.vertical = nextVertical
-                } else {
-                    let suffix = String(id.suffix(2))
-                    if let drawIdx = drawModes.firstIndex(of: suffix) {
-                        k.draw = UInt8(drawIdx)
+            let drawStyleIdx: UInt8? = (id == "TEXTGRID") ? nil : drawModes.firstIndex(of: String(id.suffix(2))).map { UInt8($0) }
+            let setVertical: Bool? = (id == "TEXTGRID") ? nextVertical : (id.count > 2 ? id.hasPrefix("V") : nil)
+            let applyRecursive = !options.recursive
+            let isAll = (s.w == g.cols && s.h == g.rows)
+            d.change {
+                if let ds = drawStyleIdx, isAll {
+                    d.doc.root.modifyCell(at: s.grid) { $0.draw = ds }
+                }
+                func visit(_ cell: inout Cell) {
+                    if let ds = drawStyleIdx {
+                        cell.draw = ds
                     }
-                    if id.count > 2 {
-                        k.vertical = id.hasPrefix("V")
+                    if let v = setVertical {
+                        cell.vertical = v
+                    }
+                    if applyRecursive, cell.grid != nil {
+                        for idx in cell.grid!.cells.indices {
+                            visit(&cell.grid!.cells[idx])
+                        }
+                    }
+                }
+                d.doc.root.modifyCell(at: s.grid) { owner in
+                    guard owner.grid != nil else { return }
+                    let cols = owner.grid!.cols
+                    let maxY = min(owner.grid!.rows, s.y + s.h)
+                    let maxX = min(cols, s.x + s.w)
+                    for y in max(0, s.y)..<maxY {
+                        for x in max(0, s.x)..<maxX {
+                            visit(&owner.grid!.cells[y * cols + x])
+                        }
                     }
                 }
             }
@@ -797,19 +825,38 @@ public enum TreeSheetsEditCommands {
             }
 
         case "TAGADD", "TAGREMOVE":
+            // `upstream/src/document.h:3774-3787`: ignore empty cells and avoid recording no-op undo snapshots.
             let targetPaths = d.multiSelectedCellPaths(recursive: false)
             guard !targetPaths.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("No cells selected.")
             }
-            d.change {
-                for entry in targetPaths {
-                    guard let k = d.doc.cell(at: entry.path), !k.text.isEmpty else { continue }
-                    if id == "TAGADD" {
-                        let fg: UInt32 = (k.color == 0) ? 0xff0000 : k.color
-                        d.doc.setTag(k.text, background: k.background, foreground: fg)
+            var nextTags = d.doc.tags
+            var mutated = false
+            for entry in targetPaths {
+                guard let k = d.doc.cell(at: entry.path), !k.text.isEmpty else { continue }
+                if id == "TAGADD" {
+                    let fg: UInt32 = (k.color == 0) ? 0xff0000 : k.color
+                    if let idx = nextTags.firstIndex(where: { $0.name == k.text }) {
+                        if nextTags[idx].background != k.background || nextTags[idx].foreground != fg {
+                            nextTags[idx].background = k.background
+                            nextTags[idx].foreground = fg
+                            mutated = true
+                        }
                     } else {
-                        d.doc.tags.removeAll { $0.name == k.text }
+                        nextTags.append(TagEntry(name: k.text, background: k.background, foreground: fg))
+                        mutated = true
                     }
+                } else {
+                    let beforeCount = nextTags.count
+                    nextTags.removeAll { $0.name == k.text }
+                    if nextTags.count != beforeCount {
+                        mutated = true
+                    }
+                }
+            }
+            if mutated {
+                d.change {
+                    d.doc.tags = nextTags
                 }
             }
 

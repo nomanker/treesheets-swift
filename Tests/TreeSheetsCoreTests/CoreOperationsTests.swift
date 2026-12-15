@@ -1344,5 +1344,177 @@ final class CoreOperationsTests: XCTestCase {
         let ctFlat = try ctDoc.copySelection(mode: .continuousText, flatHidden: { _, _ in false })
         XCTAssertEqual(ctFlat.text, "One Two ", "COPYCT with FLATCOPY must skip nested subgrid cells")
     }
+
+    func testWave16UpstreamCppCommandsUndoCapDirtyLifecycleAndLCAMerge() throws {
+        // 1. Shift+Click LCA merge across arbitrary nesting depths & thin-endpoint safety (`upstream/src/selection.h:106-125`)
+        var lcaSheet = Sheet.makeEmpty(cols: 3, rows: 1)
+        var sub0 = try Grid(cols: 2, rows: 1)
+        var grand01 = try Grid(cols: 1, rows: 2)
+        grand01.cells[0].text = "G0"
+        grand01.cells[1].text = "G1"
+        sub0.cells[0].text = "S00"
+        sub0.cells[1].text = "S01"
+        sub0.cells[1].grid = grand01
+        lcaSheet.root.grid![0, 0].text = "Top0"
+        lcaSheet.root.grid![0, 0].grid = sub0
+        lcaSheet.root.grid![1, 0].text = "Top1"
+        var sub2 = try Grid(cols: 1, rows: 1)
+        sub2.cells[0].text = "S20"
+        lcaSheet.root.grid![2, 0].text = "Top2"
+        lcaSheet.root.grid![2, 0].grid = sub2
+
+        let lcaDoc = SheetDocument(doc: lcaSheet)
+        // Ancestor [0] merged with grandchild [0, 1, 1] -> resolves to [0] in root grid
+        lcaDoc.merge(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), GridSelection(grid: [0, 1], x: 0, y: 1, w: 1, h: 1))
+        XCTAssertEqual(lcaDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        // Reverse order: grandchild [0, 1, 1] merged with ancestor [0] -> resolves to [0]
+        lcaDoc.merge(GridSelection(grid: [0, 1], x: 0, y: 1, w: 1, h: 1), GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        XCTAssertEqual(lcaDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        // Cousins across different depths: [0, 1, 0] (depth 3) and [2, 0] (depth 2) -> spans [0..2] in root grid
+        lcaDoc.merge(GridSelection(grid: [0, 1], x: 0, y: 0, w: 1, h: 1), GridSelection(grid: [2], x: 0, y: 0, w: 1, h: 1))
+        XCTAssertEqual(lcaDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 3, h: 1))
+        // Same-subtree different depths: [0, 0] (depth 2) and [0, 1, 1] (depth 3) -> spans [0..1] inside grid [0]
+        lcaDoc.merge(GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1), GridSelection(grid: [0, 1], x: 0, y: 1, w: 1, h: 1))
+        XCTAssertEqual(lcaDoc.doc.selection, GridSelection(grid: [0], x: 0, y: 0, w: 2, h: 1))
+        // Thin right-edge selection must NOT produce an out-of-bounds merge
+        let prevSel = lcaDoc.doc.selection
+        lcaDoc.merge(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), GridSelection(grid: [], x: 3, y: 0, w: 0, h: 1))
+        XCTAssertEqual(lcaDoc.doc.selection, prevSel, "Thin endpoint in merge must be ignored")
+
+        // 2. `V_GS..H_LS` & `TEXTGRID` (`upstream/src/document.h:3505-3515, 4084-4096`)
+        var laySheet = Sheet.makeEmpty(cols: 2, rows: 1)
+        var laySub = try Grid(cols: 1, rows: 1)
+        laySub.cells[0].text = "Nested"
+        laySheet.root.grid![0, 0].text = "A"
+        laySheet.root.grid![0, 0].grid = laySub
+        laySheet.root.grid![1, 0].text = "B"
+        let layDoc = SheetDocument(doc: laySheet)
+        // Selecting all cells in root and running H_LS sets owner.draw = 2 (`document.h:4090`) and recurses into subgrid
+        layDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1))
+        try runCommand("H_LS", on: layDoc)
+        XCTAssertEqual(layDoc.doc.root.draw, 2, "selected.IsAll() must update owner drawstyle (upstream/src/document.h:4090)")
+        XCTAssertEqual(layDoc.doc.root.grid![0, 0].draw, 2)
+        XCTAssertEqual(layDoc.doc.root.grid![0, 0].vertical, false)
+        XCTAssertEqual(layDoc.doc.root.grid![0, 0].grid!.cells[0].draw, 2, "layrender defaults to recursive (upstream/src/document.h:4087)")
+        // Shift (`options.recursive == true`) applies non-recursively to direct selection only (`document.h:4087`)
+        layDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        var shiftOpts = EditCommandOptions(recursive: true)
+        _ = try TreeSheetsEditCommands.execute("V_BS", on: layDoc, options: &shiftOpts)
+        XCTAssertEqual(layDoc.doc.root.grid![0, 0].draw, 1)
+        XCTAssertEqual(layDoc.doc.root.grid![0, 0].vertical, true)
+        XCTAssertEqual(layDoc.doc.root.grid![0, 0].grid!.cells[0].draw, 2, "Shift+layrender must NOT recurse into nested subgrids")
+        // TEXTGRID toggles vertical orientation cleanly and rejects thin selections (`document.h:4085`)
+        try runCommand("TEXTGRID", on: layDoc)
+        XCTAssertEqual(layDoc.doc.root.grid![0, 0].vertical, false)
+        layDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 0, h: 1))
+        XCTAssertThrowsError(try runCommand("TEXTGRID", on: layDoc))
+
+        // 3. `BORD0..BORD5` (`upstream/src/document.h:3493-3503`, `grid.h:859`)
+        layDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        try runCommand("BORD0", on: layDoc)
+        XCTAssertEqual(layDoc.doc.root.grid?.spacing, 1)
+        try runCommand("BORD5", on: layDoc)
+        XCTAssertEqual(layDoc.doc.root.grid?.spacing, 6)
+        layDoc.undo()
+        XCTAssertEqual(layDoc.doc.root.grid?.spacing, 1)
+
+        // 4. `TAGADD` / `TAGREMOVE` empty/duplicate/no-op undo hygiene (`upstream/src/document.h:3774-3787`)
+        let tagDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 2, rows: 1))
+        tagDoc.doc.root.grid![0, 0].text = ""
+        tagDoc.doc.root.grid![1, 0].text = "Important"
+        tagDoc.markWritten(tagDoc.saveVersion, recovery: false)
+        XCTAssertFalse(tagDoc.dirty)
+        tagDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        try runCommand("TAGADD", on: tagDoc)
+        XCTAssertFalse(tagDoc.dirty, "TAGADD on empty cell must not mark document dirty or push no-op undo")
+        XCTAssertFalse(tagDoc.canUndo)
+        tagDoc.choose(GridSelection(grid: [], x: 1, y: 0, w: 1, h: 1))
+        try runCommand("TAGADD", on: tagDoc)
+        XCTAssertTrue(tagDoc.dirty)
+        XCTAssertEqual(tagDoc.doc.tags.map(\.name), ["Important"])
+        let revAfterAdd = tagDoc.revision
+        try runCommand("TAGADD", on: tagDoc)
+        XCTAssertEqual(tagDoc.revision, revAfterAdd, "Duplicate identical TAGADD must not push redundant undo snapshot")
+        tagDoc.undo()
+        XCTAssertTrue(tagDoc.doc.tags.isEmpty)
+        XCTAssertFalse(tagDoc.dirty, "Undoing TAGADD back to saved state must clear dirty")
+        try runCommand("TAGREMOVE", on: tagDoc)
+        XCTAssertFalse(tagDoc.dirty, "TAGREMOVE when tag is absent must be a clean no-op")
+
+        // 5. `IMAGER` clears direct selected images with undo (`upstream/src/document.h:3469-3476`, `grid.h:1559`)
+        let imgDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 1, rows: 1))
+        imgDoc.doc.images = [makeMockPNG(width: 8, height: 8)]
+        var imgSub = try Grid(cols: 1, rows: 1)
+        imgSub.cells[0].image = 0
+        imgDoc.doc.root.grid![0, 0].image = 0
+        imgDoc.doc.root.grid![0, 0].grid = imgSub
+        imgDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        try runCommand("IMAGER", on: imgDoc)
+        XCTAssertEqual(imgDoc.doc.root.grid![0, 0].image, -1)
+        XCTAssertEqual(imgDoc.doc.root.grid![0, 0].grid!.cells[0].image, 0, "IMAGER clears direct selection non-recursively (grid.h:1559)")
+        imgDoc.undo()
+        XCTAssertEqual(imgDoc.doc.root.grid![0, 0].image, 0)
+
+        // 6. `HSWAP` edge cases: empty cell, 2D grid, same-name parent infinite-loop guard (`upstream/src/document.h:3931-3950`, `grid.h:1318`)
+        var hswapSheet = Sheet.makeEmpty(cols: 1, rows: 1)
+        var loopChild = try Grid(cols: 1, rows: 1)
+        loopChild.cells[0].text = "Echo"
+        hswapSheet.root.grid![0, 0].text = "Echo"
+        hswapSheet.root.grid![0, 0].grid = loopChild
+        hswapSheet.selection = GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1)
+        let swappedSel = try TreeSheetsHierarchy.hierarchySwap(in: &hswapSheet)
+        XCTAssertEqual(swappedSel, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        XCTAssertEqual(hswapSheet.root.grid?[0, 0].text, "Echo", "Same-name ancestor HSWAP must terminate cleanly (grid.h:1318)")
+
+        var emptyHswapSheet = Sheet.makeEmpty(cols: 1, rows: 1)
+        emptyHswapSheet.root.grid![0, 0].grid = try Grid(cols: 1, rows: 1)
+        emptyHswapSheet.selection = GridSelection(grid: [0], x: 0, y: 0, w: 1, h: 1)
+        XCTAssertThrowsError(try TreeSheetsHierarchy.hierarchySwap(in: &emptyHswapSheet))
+
+        // 7. Undo stack cap (100), saved-state dirty clearing, and redo clearing on new mutation (`upstream/src/document.h:4405, 4460-4471, 4637-4640`)
+        let undoDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 1, rows: 1))
+        undoDoc.markWritten(undoDoc.saveVersion, recovery: false)
+        XCTAssertEqual(undoDoc.modifiedMark, "")
+
+        // Edit 1, save, Edit 2 -> undo returns to Edit 1 (clean!), undo to 0 (dirty!), redo to Edit 1 (clean!)
+        undoDoc.change { undoDoc.doc.root.grid![0, 0].text = "v1" }
+        XCTAssertEqual(undoDoc.modifiedMark, "*")
+        undoDoc.markWritten(undoDoc.saveVersion, recovery: false)
+        XCTAssertFalse(undoDoc.dirty)
+        XCTAssertEqual(undoDoc.modifiedMark, "")
+
+        undoDoc.change { undoDoc.doc.root.grid![0, 0].text = "v2" }
+        XCTAssertTrue(undoDoc.dirty)
+        undoDoc.undo()
+        XCTAssertEqual(undoDoc.doc.root.grid![0, 0].text, "v1")
+        XCTAssertFalse(undoDoc.dirty, "Undoing back to exact saved revision must clear dirty")
+        XCTAssertEqual(undoDoc.modifiedMark, "")
+        XCTAssertTrue(undoDoc.canRedo)
+
+        undoDoc.undo()
+        XCTAssertEqual(undoDoc.doc.root.grid![0, 0].text, "")
+        XCTAssertTrue(undoDoc.dirty, "Undoing past saved state must be dirty again")
+
+        undoDoc.redo()
+        XCTAssertEqual(undoDoc.doc.root.grid![0, 0].text, "v1")
+        XCTAssertFalse(undoDoc.dirty, "Redoing back to exact saved revision must clear dirty")
+
+        // New mutation clears redo stack (`document.h:4405`)
+        XCTAssertTrue(undoDoc.canRedo)
+        undoDoc.change { undoDoc.doc.root.grid![0, 0].text = "v2-branch" }
+        XCTAssertFalse(undoDoc.canRedo, "New mutation must clear redo stack")
+
+        // Undo cap at 100 entries (`SheetDocument.swift:389`)
+        for i in 1...115 {
+            undoDoc.change { undoDoc.doc.root.grid![0, 0].text = "step-\(i)" }
+        }
+        var undoSteps = 0
+        while undoDoc.canUndo {
+            undoDoc.undo()
+            undoSteps += 1
+        }
+        XCTAssertEqual(undoSteps, 100, "Undo stack must cap at exactly 100 entries")
+        XCTAssertTrue(undoDoc.dirty, "Once saved state is evicted past the 100-step undo cap, document remains dirty")
+    }
 }
 

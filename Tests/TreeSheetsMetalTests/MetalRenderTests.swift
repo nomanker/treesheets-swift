@@ -748,4 +748,100 @@ final class MetalRenderTests: XCTestCase {
         }
         XCTAssertTrue(hasRedSearchGlyphs, "Search match text must render in bright red")
     }
+
+    func testWave16MultiPageVectorPDFTilingAndPerSideMargins() throws {
+        // Build a tall 2x40 sheet so `scaleWidthPixels` overflows vertically across multiple pages (`upstream/src/document.h:1768-1786`)
+        var tallSheet = Sheet.makeEmpty(cols: 2, rows: 40, defaultWidth: 28)
+        for r in 0..<40 {
+            tallSheet.root.grid![0, r].text = "Row \(r + 1) Primary Column"
+            tallSheet.root.grid![1, r].text = "Row \(r + 1) Details"
+        }
+        tallSheet.root.grid![0, 0].links = [TextLink(start: 0, length: 5, internalLink: false, target: "https://example.org/top")]
+        tallSheet.root.grid![0, 39].links = [TextLink(start: 0, length: 6, internalLink: false, target: "https://example.org/bottom")]
+
+        var pdfOpts = ViewOptions()
+        pdfOpts.pdf = true
+        let layoutRoot = TreeSheetsLayout.layout(sheet: tallSheet, options: pdfOpts)
+        let docSize = TreeSheetsLayout.documentSize(for: layoutRoot)
+
+        // 1. Per-side margins validation & printable rect computation
+        let perSide = PrintSettings(
+            paper: .a4,
+            landscape: false,
+            marginMM: 5.0,
+            marginTopMM: 20.0,
+            marginBottomMM: 10.0,
+            marginLeftMM: 15.0,
+            marginRightMM: 25.0,
+            scaleWidthPixels: 0.0
+        )
+        let perSidePlan = try TreeSheetsVectorPDFRenderer.computeTilingPlan(documentSize: docSize, settings: perSide)
+        XCTAssertEqual(perSidePlan.totalPages, 1)
+        XCTAssertEqual(Double(perSidePlan.printableRect.minX), 15.0 * 72.0 / 25.4, accuracy: 0.05)
+        XCTAssertEqual(Double(perSidePlan.printableRect.minY), 20.0 * 72.0 / 25.4, accuracy: 0.05)
+        XCTAssertEqual(Double(perSidePlan.printableRect.width), 595.28 - (15.0 + 25.0) * 72.0 / 25.4, accuracy: 0.05)
+        XCTAssertEqual(Double(perSidePlan.printableRect.height), 841.89 - (20.0 + 10.0) * 72.0 / 25.4, accuracy: 0.05)
+
+        // Invalid asymmetric margins exceeding page width throw cleanly
+        let badPerSide = PrintSettings(paper: .a5, landscape: false, marginLeftMM: 100.0, marginRightMM: 100.0)
+        XCTAssertThrowsError(try TreeSheetsVectorPDFRenderer.computeTilingPlan(documentSize: docSize, settings: badPerSide))
+
+        // 2. `scaleWidthPixels` automatic multi-page tiling emits multiple vector PDF pages
+        let tiledScaleSettings = PrintSettings(
+            paper: .a4,
+            landscape: false,
+            marginMM: 10.0,
+            scaleWidthPixels: max(120.0, Double(docSize.width) * 0.9)
+        )
+        let scalePlan = try TreeSheetsVectorPDFRenderer.computeTilingPlan(documentSize: docSize, settings: tiledScaleSettings)
+        XCTAssertGreaterThan(scalePlan.verticalPages, 1, "Tall document with fixed scaleWidthPixels must tile across multiple vertical pages")
+        let scaledPDF = try TreeSheetsVectorPDFRenderer.renderPDF(
+            sheet: tallSheet,
+            layoutRoot: layoutRoot,
+            options: pdfOpts,
+            settings: tiledScaleSettings
+        )
+        let scaledProvider = try XCTUnwrap(CGDataProvider(data: scaledPDF as CFData))
+        let scaledDoc = try XCTUnwrap(CGPDFDocument(scaledProvider))
+        XCTAssertEqual(scaledDoc.numberOfPages, scalePlan.totalPages)
+        for p in 1...scaledDoc.numberOfPages {
+            let page = try XCTUnwrap(scaledDoc.page(at: p))
+            let box = page.getBoxRect(.mediaBox)
+            XCTAssertEqual(Double(box.width), 595.28, accuracy: 0.05)
+            XCTAssertEqual(Double(box.height), 841.89, accuracy: 0.05)
+        }
+
+        // 3. Explicit 2×2 poster tiling (`printHorizontalPages: 2, printVerticalPages: 2`) emits 4 pages
+        let posterSettings = PrintSettings(
+            paper: .letter,
+            landscape: true,
+            marginMM: 8.0,
+            scaleWidthPixels: 0.0,
+            printHorizontalPages: 2,
+            printVerticalPages: 2
+        )
+        let posterPlan = try TreeSheetsVectorPDFRenderer.computeTilingPlan(documentSize: docSize, settings: posterSettings)
+        XCTAssertEqual(posterPlan.horizontalPages, 2)
+        XCTAssertEqual(posterPlan.verticalPages, 2)
+        XCTAssertEqual(posterPlan.totalPages, 4)
+        let posterPDF = try TreeSheetsVectorPDFRenderer.renderPDF(
+            sheet: tallSheet,
+            layoutRoot: layoutRoot,
+            options: pdfOpts,
+            settings: posterSettings
+        )
+        let posterProvider = try XCTUnwrap(CGDataProvider(data: posterPDF as CFData))
+        let posterDoc = try XCTUnwrap(CGPDFDocument(posterProvider))
+        XCTAssertEqual(posterDoc.numberOfPages, 4)
+
+        // 4. Legacy PrintSettings JSON decodes cleanly with defaults (`printHorizontalPages = 1`, `printVerticalPages = 1`, per-side margins nil)
+        let legacyJSON = Data("{\"paper\":\"A4\",\"landscape\":true,\"marginMM\":12,\"scaleWidthPixels\":500}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(PrintSettings.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.paper, .a4)
+        XCTAssertEqual(decodedLegacy.landscape, true)
+        XCTAssertEqual(decodedLegacy.marginMM, 12.0)
+        XCTAssertEqual(decodedLegacy.effectiveMarginTopMM, 12.0)
+        XCTAssertEqual(decodedLegacy.effectiveHorizontalPages, 1)
+        XCTAssertEqual(decodedLegacy.effectiveVerticalPages, 1)
+    }
 }

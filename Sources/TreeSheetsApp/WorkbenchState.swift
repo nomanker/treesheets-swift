@@ -863,6 +863,7 @@ final class WorkbenchState: ObservableObject {
             zoomWheel: settings.zoomWheel,
             hoverZoom: settings.hoverZoom,
             inverted: settings.inverted,
+            flatCopy: settings.flatCopy,
             defaultColumnWidth: settings.defaultColumnWidth,
             isFocusedPane: doc.id == activeDocument?.id,
             revisionToken: revisionToken
@@ -2910,11 +2911,13 @@ final class WorkbenchState: ObservableObject {
             let pdfData = try renderVectorPDFData(for: doc, usePrintSettings: true)
             guard let provider = CGDataProvider(data: pdfData as CFData),
                   let cgPDF = CGPDFDocument(provider),
-                  let page = cgPDF.page(at: 1) else {
+                  let firstPage = cgPDF.page(at: 1) else {
                 return
             }
-            let box = page.getBoxRect(.mediaBox)
-            let printView = VectorPDFPrintView(frame: box, pdfPage: page)
+            let box = firstPage.getBoxRect(.mediaBox)
+            let pageCount = max(1, cgPDF.numberOfPages)
+            let totalFrame = NSRect(x: 0, y: 0, width: box.width, height: box.height * CGFloat(pageCount))
+            let printView = VectorPDFPrintView(frame: totalFrame, pdfDocument: cgPDF, pageSize: box.size)
             let printInfo = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
             printInfo.paperSize = box.size
             printInfo.orientation = doc.printing.landscape ? .landscape : .portrait
@@ -2923,7 +2926,7 @@ final class WorkbenchState: ObservableObject {
             printInfo.topMargin = 0
             printInfo.bottomMargin = 0
             printInfo.horizontalPagination = .fit
-            printInfo.verticalPagination = .fit
+            printInfo.verticalPagination = (pageCount > 1) ? .automatic : .fit
 
             let op = NSPrintOperation(view: printView, printInfo: printInfo)
             op.showsPrintPanel = true
@@ -3777,24 +3780,34 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "SAVEALL":
-            // Order active tab first, followed by background tabs (`workbench.ts:1284`), saving even clean tabs
-            // so view zoom changes (`ts.zoom(-1)` -> `SAVEALL` in `desktop-export.ts:128-132`) persist `.cts` & companions!
+            // Order active tab first, followed by background tabs (`upstream/src/system.h:641-646`, `workbench.ts:1284`),
+            // saving file-backed tabs even when clean so view zoom changes (`ts.zoom(-1)` -> `SAVEALL`) persist `.cts` & companions,
+            // while skipping untouched clean untitled tabs and aggregating companion export warnings across all tabs.
             let activeIdx = documents.firstIndex(where: { $0.id == doc.id }) ?? 0
             let orderedTabs = Array(documents[activeIdx...]) + Array(documents[..<activeIdx])
             var savedClusters = Set<String>()
+            var savedNames: [String] = []
             var errors: [String] = []
             for tab in orderedTabs {
                 let cluster = linkedClusterID(for: tab.id)
                 guard savedClusters.insert(cluster).inserted else { continue }
-                if tab.fileURL == nil && launchConfig.headless {
+                if tab.fileURL == nil && (launchConfig.headless || !tab.dirty) {
                     continue
                 }
                 if !saveDocument(tab, saveAs: false) {
                     errors.append("\(tab.name) · Save failed")
+                } else {
+                    savedNames.append(tab.name)
+                    let exportFailToken = localization.tr("Export failed")
+                    if statusMessage.contains(exportFailToken) {
+                        errors.append(statusMessage)
+                    }
                 }
             }
             if !errors.isEmpty {
                 statusMessage = errors.joined(separator: "\n")
+            } else if savedNames.count > 1 {
+                statusMessage = "\(localization.tr("Saved")) \(savedNames.joined(separator: ", "))"
             }
             return
         case "CLOSE":
@@ -4082,12 +4095,21 @@ final class WorkbenchState: ObservableObject {
             activeDialog = .resizeImageInView(currentWidth: metrics.shownWidth, minWidth: minW, maxWidth: maxW)
             return
         case "IMAGESCF":
+            // `upstream/src/document.h:3638`: `if (!AnyImagesInSelection()) { return wxEmptyString; }`
+            guard doc.doc.selectedCells(recursive: true).contains(where: { $0.image >= 0 && $0.image < doc.doc.images.count }) else {
+                statusMessage = localization.tr("There are no images in the selection.")
+                return
+            }
             activeDialog = .scaleOrResampleImage(mode: .viewScalePercent, initialValue: 50)
             return
         case "IMAGESCN":
             doc.scaleSelectedPicturesInView(percent: nil)
             return
         case "IMGRESAMPLE", "IMAGESCW":
+            guard doc.doc.selectedCells(recursive: true).contains(where: { $0.image >= 0 && $0.image < doc.doc.images.count }) else {
+                statusMessage = localization.tr("There are no images in the selection.")
+                return
+            }
             let defaultW: Int = {
                 if let path = doc.onePath, let m = photoMetrics(in: doc, at: path) { return max(16, m.pixelWidth / 2) }
                 return 400
@@ -4095,6 +4117,10 @@ final class WorkbenchState: ObservableObject {
             activeDialog = .scaleOrResampleImage(mode: .resampleWidth, initialValue: defaultW)
             return
         case "IMAGESCP":
+            guard doc.doc.selectedCells(recursive: true).contains(where: { $0.image >= 0 && $0.image < doc.doc.images.count }) else {
+                statusMessage = localization.tr("There are no images in the selection.")
+                return
+            }
             activeDialog = .scaleOrResampleImage(mode: .resamplePercent, initialValue: 50)
             return
         case "SAVE_AS_PNG", "SAVE_AS_JPEG":
@@ -4593,13 +4619,15 @@ final class WorkbenchState: ObservableObject {
     }
 }
 
-// MARK: - Native Vector PDF Print View (`NSPrintOperation`)
+// MARK: - Native Vector PDF Print View (`NSPrintOperation`, single- & multi-page)
 
 private final class VectorPDFPrintView: NSView {
-    private let pdfPage: CGPDFPage
+    private let pdfDocument: CGPDFDocument
+    private let pageSize: CGSize
 
-    init(frame frameRect: NSRect, pdfPage: CGPDFPage) {
-        self.pdfPage = pdfPage
+    init(frame frameRect: NSRect, pdfDocument: CGPDFDocument, pageSize: CGSize) {
+        self.pdfDocument = pdfDocument
+        self.pageSize = pageSize
         super.init(frame: frameRect)
     }
 
@@ -4608,10 +4636,36 @@ private final class VectorPDFPrintView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override var isFlipped: Bool { true }
+
+    override func knowsPageRange(_ range: NSRangePointer) -> Bool {
+        range.pointee = NSRange(location: 1, length: max(1, pdfDocument.numberOfPages))
+        return true
+    }
+
+    override func rectForPage(_ page: Int) -> NSRect {
+        let zeroBased = max(0, page - 1)
+        return NSRect(
+            x: 0.0,
+            y: CGFloat(zeroBased) * pageSize.height,
+            width: pageSize.width,
+            height: pageSize.height
+        )
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.saveGState()
-        ctx.drawPDFPage(pdfPage)
-        ctx.restoreGState()
+        let pageCount = max(1, pdfDocument.numberOfPages)
+        for pageNum in 1...pageCount {
+            let pageRect = rectForPage(pageNum)
+            guard dirtyRect.intersects(pageRect), let pdfPage = pdfDocument.page(at: pageNum) else {
+                continue
+            }
+            ctx.saveGState()
+            ctx.translateBy(x: pageRect.minX, y: pageRect.maxY)
+            ctx.scaleBy(x: 1.0, y: -1.0)
+            ctx.drawPDFPage(pdfPage)
+            ctx.restoreGState()
+        }
     }
 }

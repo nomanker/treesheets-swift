@@ -46,6 +46,7 @@ public struct CanvasHostConfiguration: Equatable {
     public var zoomWheel: Bool
     public var hoverZoom: Bool
     public var inverted: Bool
+    public var flatCopy: Bool
     public var defaultColumnWidth: Int
     public var isFocusedPane: Bool
     public var revisionToken: Int
@@ -55,6 +56,7 @@ public struct CanvasHostConfiguration: Equatable {
         zoomWheel: Bool = false,
         hoverZoom: Bool = false,
         inverted: Bool = false,
+        flatCopy: Bool = false,
         defaultColumnWidth: Int = 80,
         isFocusedPane: Bool = true,
         revisionToken: Int = 0
@@ -63,6 +65,7 @@ public struct CanvasHostConfiguration: Equatable {
         self.zoomWheel = zoomWheel
         self.hoverZoom = hoverZoom
         self.inverted = inverted
+        self.flatCopy = flatCopy
         self.defaultColumnWidth = defaultColumnWidth
         self.isFocusedPane = isFocusedPane
         self.revisionToken = revisionToken

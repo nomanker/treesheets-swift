@@ -2330,8 +2330,26 @@ final class AgentSocketServer {
             if let margin = (args["marginMM"] as? NSNumber)?.doubleValue {
                 doc.printing.marginMM = max(0.0, margin)
             }
+            if let marginTop = (args["marginTopMM"] as? NSNumber)?.doubleValue {
+                doc.printing.marginTopMM = max(0.0, marginTop)
+            }
+            if let marginBottom = (args["marginBottomMM"] as? NSNumber)?.doubleValue {
+                doc.printing.marginBottomMM = max(0.0, marginBottom)
+            }
+            if let marginLeft = (args["marginLeftMM"] as? NSNumber)?.doubleValue {
+                doc.printing.marginLeftMM = max(0.0, marginLeft)
+            }
+            if let marginRight = (args["marginRightMM"] as? NSNumber)?.doubleValue {
+                doc.printing.marginRightMM = max(0.0, marginRight)
+            }
             if let scalePx = (args["scaleWidthPixels"] as? NSNumber)?.doubleValue {
                 doc.printing.scaleWidthPixels = max(0.0, scalePx)
+            }
+            if let hPages = (args["printHorizontalPages"] as? NSNumber)?.intValue {
+                doc.printing.printHorizontalPages = max(1, hPages)
+            }
+            if let vPages = (args["printVerticalPages"] as? NSNumber)?.intValue {
+                doc.printing.printVerticalPages = max(1, vPages)
             }
             workbench.showPrintPreview = true
             let pdfData = try workbench.renderVectorPDFData(for: doc, usePrintSettings: true)

@@ -2637,4 +2637,179 @@ final class DesktopCanvasParityTests: XCTestCase {
         XCTAssertEqual(recordedHovers.count, 5)
         XCTAssertNil(recordedHovers.last!, "mouseDown must clear hover status preview so selection status is restored")
     }
+
+    func testWave16ExternalDragOutRightClickCmdDoubleClickAndShiftClickLCA() throws {
+        // 1. `⌥⇧+Drag` (`A_DRAGANDDROP`) payload builder, `NSDraggingSource`, `A_COPYCT` plain-only clipboard (`upstream/src/tscanvas.h:88-90`, `document.h:1159-1196`)
+        var sheet = Sheet.makeEmpty(cols: 2, rows: 2, defaultWidth: 40)
+        var nested = try Grid(cols: 1, rows: 1)
+        nested.cells[0].text = "InnerLeaf"
+        sheet.root.grid![0, 0].text = "Alpha Beta"
+        sheet.root.grid![0, 0].grid = nested
+        sheet.root.grid![1, 0].text = "Second"
+
+        let imgBytes = try makeSolidImageData(width: 24, height: 18, format: .png)
+        let imgIdx = TreeSheetsPictures.pictureIndex(in: &sheet, picture: Picture(format: .png, scale: 1.0, bytes: imgBytes))
+        sheet.root.grid![0, 1].text = ""
+        sheet.root.grid![0, 1].image = imgIdx
+        sheet.root.grid![1, 1].text = "Fourth"
+
+        let doc = SheetDocument(doc: sheet)
+        let harness = mountOffscreenCanvas(document: doc)
+        let view = harness.view
+        let layout = view.controller.currentLayout()
+
+        // 1a. Multi-cell selection drag-out payload includes text, HTML, and structured CTS
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1))
+        let multiPayload = try XCTUnwrap(view.buildExternalDragPayload())
+        XCTAssertTrue(multiPayload.plainText?.contains("Alpha Beta") == true)
+        XCTAssertTrue(multiPayload.plainText?.contains("InnerLeaf") == true)
+        XCTAssertTrue(multiPayload.htmlFragment?.contains("<table") == true)
+        XCTAssertNotNil(multiPayload.ctsData)
+        XCTAssertNil(multiPayload.imageData)
+        let dragItems = view.makeExternalDraggingItems(for: multiPayload, origin: NSPoint(x: 40, y: 40))
+        XCTAssertEqual(dragItems.count, 1)
+
+        // 1b. With `flatCopy == true`, external drag-out skips nested subgrids (`upstream/src/document.h:1113, 1121`)
+        var flatConfig = view.configuration
+        flatConfig.flatCopy = true
+        view.configuration = flatConfig
+        let flatPayload = try XCTUnwrap(view.buildExternalDragPayload())
+        XCTAssertEqual(flatPayload.plainText, "Alpha Beta\tSecond\n")
+        XCTAssertFalse(flatPayload.plainText?.contains("InnerLeaf") == true)
+
+        // 1c. Single image-only cell drag-out payload carries image bytes + CTS (no plain text) (`upstream/src/document.h:1162-1168`)
+        doc.choose(GridSelection(grid: [], x: 0, y: 1, w: 1, h: 1))
+        let imgPayload = try XCTUnwrap(view.buildExternalDragPayload())
+        XCTAssertNil(imgPayload.plainText)
+        XCTAssertNil(imgPayload.htmlFragment)
+        XCTAssertEqual(imgPayload.imageData, imgBytes)
+        XCTAssertEqual(imgPayload.imageFormat, .png)
+        XCTAssertNotNil(imgPayload.ctsData)
+        XCTAssertEqual(view.makeExternalDraggingItems(for: imgPayload, origin: NSPoint(x: 20, y: 20)).count, 1)
+
+        // 1d. Inline text edit selection drag-out carries ONLY the selected text slice (`upstream/src/document.h:1170-1175`)
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        doc.begin(.offset(0))
+        doc.editing?.caret = Caret(start: 6, end: 10, backward: false) // "Beta"
+        let editPayload = try XCTUnwrap(view.buildExternalDragPayload())
+        XCTAssertEqual(editPayload.plainText, "Beta")
+        XCTAssertNil(editPayload.htmlFragment)
+        XCTAssertNil(editPayload.ctsData)
+        doc.finish()
+
+        // 1e. `⌥⇧+mouseDown` preserves the existing selection without altering it (`upstream/src/tscanvas.h:88-90, 207-218`)
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1))
+        let boxFourth = try XCTUnwrap(TreeSheetsLayout.box(for: [3], in: layout))
+        let fourthPt = CGPoint(x: boxFourth.x + boxFourth.w * 0.5, y: boxFourth.y + boxFourth.h * 0.5)
+        let fourthWin = view.windowPoint(forDocumentPoint: fourthPt)
+        view.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: fourthWin,
+            modifierFlags: [.option, .shift],
+            timestamp: 1.0,
+            windowNumber: harness.window.windowNumber,
+            context: nil,
+            eventNumber: 101,
+            clickCount: 1,
+            pressure: 1.0
+        )))
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1), "Alt+Shift+Click must preserve existing selection for A_DRAGANDDROP")
+        view.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: fourthWin,
+            modifierFlags: [.option, .shift],
+            timestamp: 1.05,
+            windowNumber: harness.window.windowNumber,
+            context: nil,
+            eventNumber: 101,
+            clickCount: 1,
+            pressure: 0.0
+        )))
+
+        // 1f. `A_COPYCT` via `MetalCanvasView.copyToPasteboard(mode: .continuousText)` writes plain text only (no CTS) (`document.h:1181-1196`)
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 2, h: 1))
+        view.copyToPasteboard(mode: .continuousText)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Alpha Beta Second ")
+        XCTAssertNil(NSPasteboard.general.data(forType: MetalCanvasView.structuredPasteboardType), "COPYCT must not place structured CTS data on pasteboard")
+
+        // 2. Right-click inside primary selection, inside nested subgrid of primary, inside extraSelection, and outside (`upstream/src/tscanvas.h:243`, `document.h:1565`)
+        doc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        doc.extraSelections = [GridSelection(grid: [], x: 1, y: 1, w: 1, h: 1)]
+        let freshLayout = view.controller.currentLayout()
+        let nestedBox = try XCTUnwrap(TreeSheetsLayout.box(for: [0, 0], in: freshLayout))
+        let nestedPt = CGPoint(x: nestedBox.x + nestedBox.w * 0.5, y: nestedBox.y + nestedBox.h * 0.5)
+        let extraBox = try XCTUnwrap(TreeSheetsLayout.box(for: [3], in: freshLayout))
+        let extraPt = CGPoint(x: extraBox.x + extraBox.w * 0.5, y: extraBox.y + extraBox.h * 0.5)
+        let outsideBox = try XCTUnwrap(TreeSheetsLayout.box(for: [1], in: freshLayout))
+        let outsidePt = CGPoint(x: outsideBox.x + outsideBox.w * 0.5, y: outsideBox.y + outsideBox.h * 0.5)
+
+        func rightClick(at docPt: CGPoint) throws {
+            let winPt = view.windowPoint(forDocumentPoint: docPt)
+            let ev = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .rightMouseDown,
+                location: winPt,
+                modifierFlags: [],
+                timestamp: 2.0,
+                windowNumber: harness.window.windowNumber,
+                context: nil,
+                eventNumber: 102,
+                clickCount: 1,
+                pressure: 1.0
+            ))
+            _ = view.menu(for: ev)
+        }
+        try rightClick(at: nestedPt)
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "Right-click inside subgrid of primary selection must preserve selection")
+        XCTAssertEqual(doc.extraSelections, [GridSelection(grid: [], x: 1, y: 1, w: 1, h: 1)])
+
+        try rightClick(at: extraPt)
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "Right-click inside extraSelection must preserve multi-selection")
+        XCTAssertEqual(doc.extraSelections, [GridSelection(grid: [], x: 1, y: 1, w: 1, h: 1)])
+
+        try rightClick(at: outsidePt)
+        XCTAssertEqual(doc.doc.selection, GridSelection(grid: [], x: 1, y: 0, w: 1, h: 1), "Right-click outside selection must select clicked cell")
+        XCTAssertTrue(doc.extraSelections.isEmpty)
+
+        // 3. `Cmd+DoubleClick` & `Cmd+Shift+DoubleClick` (`upstream/src/tscanvas.h:250-256`, `document.h:1057-1096`)
+        var foldSheet = Sheet.makeEmpty(cols: 1, rows: 3, defaultWidth: 40)
+        for r in 0..<3 {
+            var inner = try Grid(cols: 1, rows: 1)
+            inner.cells[0].text = "Leaf\(r)"
+            var mid = try Grid(cols: 1, rows: 1)
+            mid.cells[0].text = "Mid\(r)"
+            mid.cells[0].grid = inner
+            foldSheet.root.grid![0, r].text = "Row\(r)"
+            foldSheet.root.grid![0, r].grid = mid
+        }
+        let foldDoc = SheetDocument(doc: foldSheet)
+        let foldHarness = mountOffscreenCanvas(document: foldDoc)
+        let foldView = foldHarness.view
+        let foldCtrl = foldView.controller
+
+        // 3a. Cmd+DoubleClick folds Row0, then Cmd+DoubleClick directly on Row0's fold badge unfolds it!
+        let row0Box = try XCTUnwrap(TreeSheetsLayout.box(for: [0], in: foldCtrl.currentLayout()))
+        let row0HeaderPt = foldCtrl.presentedCamera.documentToScreen(CGPoint(x: row0Box.x + 12, y: row0Box.y + 8))
+        _ = foldCtrl.handlePointerDown(at: row0HeaderPt, modifiers: [.command], clickCount: 1)
+        _ = foldCtrl.handlePointerUp(at: row0HeaderPt)
+        _ = foldCtrl.handlePointerDown(at: row0HeaderPt, modifiers: [.command], clickCount: 2)
+        XCTAssertEqual(foldDoc.doc.cell(at: [0])?.grid?.folded, true, "Cmd+DoubleClick must fold target subgrid")
+
+        let foldedRow0Box = try XCTUnwrap(TreeSheetsLayout.box(for: [0], in: foldCtrl.currentLayout()))
+        let badgeFrame = try XCTUnwrap(TreeSheetsLayout.imageOrBadgeFrame(in: foldedRow0Box))
+        let badgeScreenPt = foldCtrl.presentedCamera.documentToScreen(CGPoint(x: badgeFrame.midX, y: badgeFrame.midY))
+        _ = foldCtrl.handlePointerDown(at: badgeScreenPt, modifiers: [.command], clickCount: 2)
+        XCTAssertEqual(foldDoc.doc.cell(at: [0])?.grid?.folded, false, "Cmd+DoubleClick on fold badge must unfold (upstream/src/document.h:1077-1086)")
+
+        // 3b. Cmd+Shift+DoubleClick on Row2 while Row0 (1x1) was selected must fold ONLY Row2 recursively (NOT Row0/Row1!)
+        foldDoc.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        let row2Box = try XCTUnwrap(TreeSheetsLayout.box(for: [2], in: foldCtrl.currentLayout()))
+        let row2Pt = foldCtrl.presentedCamera.documentToScreen(CGPoint(x: row2Box.x + 12, y: row2Box.y + 8))
+        _ = foldCtrl.handlePointerDown(at: row2Pt, modifiers: [.command, .shift], clickCount: 1)
+        _ = foldCtrl.handlePointerUp(at: row2Pt)
+        _ = foldCtrl.handlePointerDown(at: row2Pt, modifiers: [.command, .shift], clickCount: 2)
+        XCTAssertEqual(foldDoc.doc.cell(at: [0])?.grid?.folded, false, "Cmd+Shift+DoubleClick on Row2 must not fold unrelated Row0")
+        XCTAssertEqual(foldDoc.doc.cell(at: [1])?.grid?.folded, false, "Cmd+Shift+DoubleClick on Row2 must not fold unrelated Row1")
+        XCTAssertEqual(foldDoc.doc.cell(at: [2])?.grid?.folded, true, "Cmd+Shift+DoubleClick must fold Row2")
+        XCTAssertEqual(foldDoc.doc.cell(at: [2, 0])?.grid?.folded, true, "Cmd+Shift+DoubleClick must fold Row2 recursively")
+    }
 }

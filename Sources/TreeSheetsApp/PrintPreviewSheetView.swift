@@ -11,6 +11,8 @@ struct PrintPreviewSheetView: View {
 
     @State private var renderedPDFData: Data? = nil
     @State private var pageDimensionsPoints: CGSize = PrintPaperSize.a4.sizeInPoints
+    @State private var currentPageIndex: Int = 1
+    @State private var totalPages: Int = 1
     @State private var errorMessage: String = ""
 
     var body: some View {
@@ -31,6 +33,30 @@ struct PrintPreviewSheetView: View {
                     .accessibilityAddTraits(.isHeader)
 
                 Spacer()
+
+                if totalPages > 1 {
+                    HStack(spacing: 4) {
+                        WorkbenchPanelButton(
+                            title: "◀",
+                            disabled: currentPageIndex <= 1,
+                            horizontalPadding: 8
+                        ) {
+                            currentPageIndex = max(1, currentPageIndex - 1)
+                        }
+                        Text("\(currentPageIndex) / \(totalPages)")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(WorkbenchPalette.text)
+                            .frame(minWidth: 44)
+                        WorkbenchPanelButton(
+                            title: "▶",
+                            disabled: currentPageIndex >= totalPages,
+                            horizontalPadding: 8
+                        ) {
+                            currentPageIndex = min(totalPages, currentPageIndex + 1)
+                        }
+                    }
+                    .padding(.trailing, 6)
+                }
 
                 WorkbenchPanelButton(
                     title: localization.tr("Print"),
@@ -69,7 +95,7 @@ struct PrintPreviewSheetView: View {
                         .padding(16)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.85)))
                 } else if let pdfData = renderedPDFData {
-                    SynchronousVectorPDFPageRepresentable(pdfData: pdfData)
+                    SynchronousVectorPDFPageRepresentable(pdfData: pdfData, pageIndex: currentPageIndex)
                         .frame(width: paperWidth, height: paperHeight)
                         .background(Color.white)
                         .shadow(color: Color.black.opacity(0.33), radius: 2.5, x: 0, y: 1)
@@ -97,6 +123,16 @@ struct PrintPreviewSheetView: View {
         .onChange(of: workbench.revisionToken) { _, _ in
             regeneratePreview()
         }
+        .onKeyPress(.leftArrow) {
+            guard totalPages > 1 else { return .ignored }
+            currentPageIndex = max(1, currentPageIndex - 1)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            guard totalPages > 1 else { return .ignored }
+            currentPageIndex = min(totalPages, currentPageIndex + 1)
+            return .handled
+        }
         .onKeyPress(.escape) {
             workbench.closePrintPreview()
             return .handled
@@ -113,11 +149,15 @@ struct PrintPreviewSheetView: View {
             if let provider = CGDataProvider(data: pdfData as CFData),
                let cgPDF = CGPDFDocument(provider),
                let firstPage = cgPDF.page(at: 1) {
+                totalPages = max(1, cgPDF.numberOfPages)
+                currentPageIndex = max(1, min(totalPages, currentPageIndex))
                 let box = firstPage.getBoxRect(.mediaBox)
                 if box.width > 1 && box.height > 1 {
                     pageDimensionsPoints = box.size
                 }
             } else {
+                totalPages = 1
+                currentPageIndex = 1
                 let metrics = try TreeSheetsVectorPDFRenderer.computePageMetrics(
                     documentSize: CGSize(width: 400, height: 400),
                     settings: doc.printing
@@ -136,14 +176,19 @@ struct PrintPreviewSheetView: View {
 
 private struct SynchronousVectorPDFPageRepresentable: NSViewRepresentable {
     let pdfData: Data
+    let pageIndex: Int
 
     func makeNSView(context: Context) -> SynchronousVectorPDFPageNSView {
         let view = SynchronousVectorPDFPageNSView()
+        view.pageIndex = pageIndex
         view.pdfData = pdfData
         return view
     }
 
     func updateNSView(_ nsView: SynchronousVectorPDFPageNSView, context: Context) {
+        if nsView.pageIndex != pageIndex {
+            nsView.pageIndex = pageIndex
+        }
         if nsView.pdfData != pdfData {
             nsView.pdfData = pdfData
         }
@@ -151,6 +196,14 @@ private struct SynchronousVectorPDFPageRepresentable: NSViewRepresentable {
 }
 
 private final class SynchronousVectorPDFPageNSView: NSView {
+    var pageIndex: Int = 1 {
+        didSet {
+            if oldValue != pageIndex {
+                needsDisplay = true
+            }
+        }
+    }
+
     var pdfData: Data = Data() {
         didSet {
             if let provider = CGDataProvider(data: pdfData as CFData) {
@@ -177,7 +230,7 @@ private final class SynchronousVectorPDFPageNSView: NSView {
     }
 
     override func accessibilityLabel() -> String? {
-        "Print Preview Page"
+        "Print Preview Page \(pageIndex)"
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -185,8 +238,11 @@ private final class SynchronousVectorPDFPageNSView: NSView {
         bounds.fill()
 
         guard let ctx = NSGraphicsContext.current?.cgContext,
-              let doc = cgPDFDocument,
-              let page = doc.page(at: 1) else {
+              let doc = cgPDFDocument else {
+            return
+        }
+        let clampedPage = max(1, min(doc.numberOfPages, pageIndex))
+        guard let page = doc.page(at: clampedPage) else {
             return
         }
 

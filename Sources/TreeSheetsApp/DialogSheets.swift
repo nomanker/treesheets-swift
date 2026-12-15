@@ -69,6 +69,8 @@ struct WorkbenchDialogSheetView: View {
     @State private var landscapeToggle: Bool = false
     @State private var marginText: String = "0"
     @State private var printScaleText: String = "0"
+    @State private var printHorizontalPagesValue: Int = 1
+    @State private var printVerticalPagesValue: Int = 1
     @State private var selectedTag: String = ""
     @State private var selectedFilterTags: Set<String> = []
     @State private var selectedListValue: String = ""
@@ -198,6 +200,8 @@ struct WorkbenchDialogSheetView: View {
             landscapeToggle = settings.landscape
             marginText = String(format: "%.0f", settings.marginMM)
             printScaleText = String(format: "%.0f", settings.scaleWidthPixels)
+            printHorizontalPagesValue = settings.effectiveHorizontalPages
+            printVerticalPagesValue = settings.effectiveVerticalPages
         case .numberPrompt(_, let val):
             textFieldInput = "\(val)"
         case .backgroundColorPrompt(let current):
@@ -535,6 +539,18 @@ struct WorkbenchDialogSheetView: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focusedField, equals: .secondary)
                 .onSubmit { submitPageSetup() }
+            HStack(spacing: 12) {
+                Stepper(
+                    "\(localization.tr("Pages wide")): \(printHorizontalPagesValue)",
+                    value: $printHorizontalPagesValue,
+                    in: 1...10
+                )
+                Stepper(
+                    "\(localization.tr("Pages tall")): \(printVerticalPagesValue)",
+                    value: $printVerticalPagesValue,
+                    in: 1...10
+                )
+            }
             dialogButtons(primaryTitle: localization.tr("Apply")) {
                 submitPageSetup()
             }
@@ -843,10 +859,12 @@ struct WorkbenchDialogSheetView: View {
             paper: selectedPaper,
             landscape: landscapeToggle,
             marginMM: max(0.0, marginVal),
-            scaleWidthPixels: max(0.0, scaleVal)
+            scaleWidthPixels: max(0.0, scaleVal),
+            printHorizontalPages: max(1, printHorizontalPagesValue),
+            printVerticalPages: max(1, printVerticalPagesValue)
         )
         do {
-            _ = try TreeSheetsVectorPDFRenderer.computePageMetrics(
+            _ = try TreeSheetsVectorPDFRenderer.computeTilingPlan(
                 documentSize: CGSize(width: 400, height: 400),
                 settings: candidate
             )

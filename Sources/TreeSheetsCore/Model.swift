@@ -406,13 +406,25 @@ public struct PrintSettings: Hashable, Codable, Sendable {
     public var paper: PrintPaperSize
     public var landscape: Bool
     public var marginMM: Double
+    public var marginTopMM: Double?
+    public var marginBottomMM: Double?
+    public var marginLeftMM: Double?
+    public var marginRightMM: Double?
     public var scaleWidthPixels: Double
+    public var printHorizontalPages: Int
+    public var printVerticalPages: Int
 
     public init(
         paper: PrintPaperSize? = nil,
         landscape: Bool = false,
         marginMM: Double = 0,
-        scaleWidthPixels: Double = 0
+        marginTopMM: Double? = nil,
+        marginBottomMM: Double? = nil,
+        marginLeftMM: Double? = nil,
+        marginRightMM: Double? = nil,
+        scaleWidthPixels: Double = 0,
+        printHorizontalPages: Int = 1,
+        printVerticalPages: Int = 1
     ) {
         if let paper {
             self.paper = paper
@@ -422,7 +434,47 @@ public struct PrintSettings: Hashable, Codable, Sendable {
         }
         self.landscape = landscape
         self.marginMM = marginMM
+        self.marginTopMM = marginTopMM
+        self.marginBottomMM = marginBottomMM
+        self.marginLeftMM = marginLeftMM
+        self.marginRightMM = marginRightMM
         self.scaleWidthPixels = scaleWidthPixels
+        self.printHorizontalPages = max(1, printHorizontalPages)
+        self.printVerticalPages = max(1, printVerticalPages)
+    }
+
+    public var effectiveMarginTopMM: Double { marginTopMM ?? marginMM }
+    public var effectiveMarginBottomMM: Double { marginBottomMM ?? marginMM }
+    public var effectiveMarginLeftMM: Double { marginLeftMM ?? marginMM }
+    public var effectiveMarginRightMM: Double { marginRightMM ?? marginMM }
+    public var effectiveHorizontalPages: Int { max(1, printHorizontalPages) }
+    public var effectiveVerticalPages: Int { max(1, printVerticalPages) }
+
+    private enum CodingKeys: String, CodingKey {
+        case paper
+        case landscape
+        case marginMM
+        case marginTopMM
+        case marginBottomMM
+        case marginLeftMM
+        case marginRightMM
+        case scaleWidthPixels
+        case printHorizontalPages
+        case printVerticalPages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.paper = try c.decodeIfPresent(PrintPaperSize.self, forKey: .paper) ?? .a4
+        self.landscape = try c.decodeIfPresent(Bool.self, forKey: .landscape) ?? false
+        self.marginMM = try c.decodeIfPresent(Double.self, forKey: .marginMM) ?? 0
+        self.marginTopMM = try c.decodeIfPresent(Double.self, forKey: .marginTopMM)
+        self.marginBottomMM = try c.decodeIfPresent(Double.self, forKey: .marginBottomMM)
+        self.marginLeftMM = try c.decodeIfPresent(Double.self, forKey: .marginLeftMM)
+        self.marginRightMM = try c.decodeIfPresent(Double.self, forKey: .marginRightMM)
+        self.scaleWidthPixels = try c.decodeIfPresent(Double.self, forKey: .scaleWidthPixels) ?? 0
+        self.printHorizontalPages = max(1, try c.decodeIfPresent(Int.self, forKey: .printHorizontalPages) ?? 1)
+        self.printVerticalPages = max(1, try c.decodeIfPresent(Int.self, forKey: .printVerticalPages) ?? 1)
     }
 }
 
@@ -456,21 +508,33 @@ public enum TreeSheetsPrinting {
         var width = w
         var height = h
         var scale = 1.0
+        var offsetX = 0.0
+        var offsetY = 0.0
         if let settings {
             let paper = settings.paper.sizeInPoints
             width = settings.landscape ? Double(paper.height) : Double(paper.width)
             height = settings.landscape ? Double(paper.width) : Double(paper.height)
-            let margin = (settings.marginMM * 72.0) / 25.4
-            if !margin.isFinite || margin < 0 || 2.0 * margin >= min(width, height) {
+            let mTop = (settings.effectiveMarginTopMM * 72.0) / 25.4
+            let mBottom = (settings.effectiveMarginBottomMM * 72.0) / 25.4
+            let mLeft = (settings.effectiveMarginLeftMM * 72.0) / 25.4
+            let mRight = (settings.effectiveMarginRightMM * 72.0) / 25.4
+            guard mTop.isFinite, mBottom.isFinite, mLeft.isFinite, mRight.isFinite,
+                  mTop >= 0, mBottom >= 0, mLeft >= 0, mRight >= 0,
+                  mLeft + mRight < width, mTop + mBottom < height else {
                 throw TreeSheetsError.invalidDimensions("The margins must leave space on the page.")
             }
+            let printableW = width - mLeft - mRight
+            let printableH = height - mTop - mBottom
             scale = settings.scaleWidthPixels != 0
-                ? (width - 2.0 * margin) / settings.scaleWidthPixels
-                : min((width - 2.0 * margin) / w, (height - 2.0 * margin) / h)
+                ? printableW / settings.scaleWidthPixels
+                : min(printableW / w, printableH / h)
+            offsetX = mLeft + (printableW - scale * w) / 2.0
+            offsetY = mTop + (printableH - scale * h) / 2.0
+        } else {
+            offsetX = (width - scale * w) / 2.0
+            offsetY = (height - scale * h) / 2.0
         }
-        let x = (width - scale * w) / 2.0
-        let y = (height - scale * h) / 2.0
-        let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \(formatNumber(width)) \(formatNumber(height))\"><g transform=\"translate(\(formatNumber(x)) \(formatNumber(y))) scale(\(formatNumber(scale)))\">\(svg)</g></svg>"
+        let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \(formatNumber(width)) \(formatNumber(height))\"><g transform=\"translate(\(formatNumber(offsetX)) \(formatNumber(offsetY))) scale(\(formatNumber(scale)))\">\(svg)</g></svg>"
         return PrintPage(width: width, height: height, svg: drawing)
     }
 

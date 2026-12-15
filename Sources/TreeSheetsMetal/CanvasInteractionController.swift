@@ -226,6 +226,7 @@ public final class CanvasInteractionController {
     private var edgeAutoScrollPoint: CGPoint? = nil
     private var lastEdgeScrollTimestamp: CFTimeInterval = 0.0
     private var foldSelectionHistory: [GridSelection?] = []
+    private var lastClick1ExpandedRangeWithCmdShift: Bool = false
 
     // MARK: - Initialization
 
@@ -1794,6 +1795,12 @@ public final class CanvasInteractionController {
             }
         }
 
+        // `upstream/src/tscanvas.h:88-90, 207-218`: Alt+Shift+Drag (`A_DRAGANDDROP`) drags the current selection
+        // to external apps without altering the active selection.
+        if opt && shift && !cmd {
+            return .none
+        }
+
         let pos: GridSelection?
         if let box = hitBox,
            box.path != layoutRoot.path,
@@ -1823,6 +1830,7 @@ public final class CanvasInteractionController {
                 ? prevPrimary
                 : nil
         ]
+        lastClick1ExpandedRangeWithCmdShift = (cmd && shift && (prevPrimary == nil || prevPrimary!.w * prevPrimary!.h <= 1))
 
         let kind: CellDragKind
         if shift {
@@ -1840,11 +1848,20 @@ public final class CanvasInteractionController {
         if shift, let prevPrimary {
             document.finish()
             document.extraSelections = []
-            if document.anchor == nil {
-                document.anchor = prevPrimary
-            }
-            if let anchor = document.anchor {
-                document.merge(anchor, pos)
+            // `upstream/src/tscanvas.h:114-128`: ignore thin hover targets on Shift+Click, and replace a thin
+            // anchor with the clicked cell rather than merging out-of-bounds thin coordinates.
+            if !pos.isThin {
+                if prevPrimary.isThin || (document.anchor?.isThin == true) {
+                    document.choose(pos)
+                    document.anchor = pos
+                } else {
+                    if document.anchor == nil {
+                        document.anchor = prevPrimary
+                    }
+                    if let anchor = document.anchor {
+                        document.merge(anchor, pos)
+                    }
+                }
             }
         } else {
             document.choose(pos)
@@ -1896,14 +1913,13 @@ public final class CanvasInteractionController {
             return .none
         }
         let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint)
-        if let box = hitBox, box.path != layoutRoot.path {
+        if !cmd, let box = hitBox, box.path != layoutRoot.path {
             if hitFoldBadge(in: box, at: docPoint)
                 || hitCheckbox(in: box, at: docPoint)
-                || hitNoteTriangle(in: box, isRoot: false, at: docPoint)
-                || TreeSheetsLayout.hitTestLink(in: box, at: docPoint, options: configuration.viewOptions) != nil {
+                || hitNoteTriangle(in: box, isRoot: false, at: docPoint) {
                 return .none
             }
-            if !cmd && TreeSheetsLayout.pictureFrame(in: box)?.contains(docPoint) == true {
+            if TreeSheetsLayout.pictureFrame(in: box)?.contains(docPoint) == true {
                 activeDrag = .none
                 stopEdgeAutoScroll()
                 return .none
@@ -1916,7 +1932,8 @@ public final class CanvasInteractionController {
         let pos: GridSelection?
         if let box = hitBox,
            box.path != layoutRoot.path,
-           TreeSheetsLayout.pictureFrame(in: box)?.contains(docPoint) == true {
+           (TreeSheetsLayout.pictureFrame(in: box)?.contains(docPoint) == true
+            || hitFoldBadge(in: box, at: docPoint)) {
             pos = document.doc.selectionFor(path: box.path)
         } else {
             pos = TreeSheetsLayout.hitTestSelection(
@@ -1929,6 +1946,7 @@ public final class CanvasInteractionController {
 
         guard let pos,
               let g = document.doc.cell(at: pos.grid)?.grid else {
+            lastClick1ExpandedRangeWithCmdShift = false
             if document.doc.selection != nil || document.editing != nil || !document.extraSelections.isEmpty {
                 document.choose(nil)
                 lastObservedSelection = nil
@@ -1939,10 +1957,13 @@ public final class CanvasInteractionController {
         }
 
         if cmd {
+            let expandedByClick1CmdShift = lastClick1ExpandedRangeWithCmdShift
+            lastClick1ExpandedRangeWithCmdShift = false
             var group = foldSelectionHistory.compactMap { $0 }.first {
                 document.doc.insideSelection(inner: pos, outer: $0)
             }
             if group == nil,
+               !expandedByClick1CmdShift,
                let currentSel = document.doc.selection,
                currentSel.w * currentSel.h > 1,
                document.doc.insideSelection(inner: pos, outer: currentSel) {

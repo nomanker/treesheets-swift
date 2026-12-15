@@ -1640,4 +1640,67 @@ final class DesktopExportReloadAndR100Tests: XCTestCase {
         let zoomedViewAfterFind = (foundDeep["view"] as? [Int]) ?? []
         XCTAssertFalse(zoomedViewAfterFind.isEmpty, "R099: Finding a deep tiny cell must zoom view into a readable ancestor")
     }
+
+    func testWave16BackupLifecycleMakeBaksSaveAllAndImagescGuards() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("treesheets-wave16-bak-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sheetAURL = tempDir.appendingPathComponent("alpha.cts")
+        let bakAURL = tempDir.appendingPathComponent("alpha.bak")
+        let sheetBURL = tempDir.appendingPathComponent("beta.cts")
+
+        var sheetA = Sheet.makeEmpty(cols: 1, rows: 1)
+        sheetA.root.grid![0, 0].text = "Alpha v1"
+        sheetA.autoExport = 2 // HTML without images
+        let v1Bytes = try TreeSheetsCTS.writeCTS(sheetA)
+        try v1Bytes.write(to: sheetAURL)
+
+        var sheetB = Sheet.makeEmpty(cols: 1, rows: 1)
+        sheetB.root.grid![0, 0].text = "Beta v1"
+        try TreeSheetsCTS.writeCTS(sheetB).write(to: sheetBURL)
+
+        let profileDir = tempDir.appendingPathComponent("profile", isDirectory: true)
+        let session = try launchSession(userDataDir: profileDir, isolated: true, minimizedCLI: true, files: [sheetAURL])
+        defer { session.terminateAndWait() }
+
+        // 1. `.bak` backup lifecycle (`upstream/src/document.h:425-439`, `system.h:286`)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bakAURL.path))
+        _ = try session.command("setPreference", args: ["id": "MAKEBAKS", "value": true])
+        _ = try session.command("setCellText", args: ["path": [0], "text": "Alpha v2"])
+        _ = try session.command("SAVE")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bakAURL.path), "MAKEBAKS=true must create .bak before overwriting existing .cts")
+        let bakAfterV2 = try Data(contentsOf: bakAURL)
+        XCTAssertEqual(bakAfterV2, v1Bytes, ".bak must contain exact previous file bytes before overwrite")
+
+        // Toggling MAKEBAKS off prevents overwriting `.bak` on subsequent save
+        _ = try session.command("setPreference", args: ["id": "MAKEBAKS", "value": false])
+        _ = try session.command("setCellText", args: ["path": [0], "text": "Alpha v3"])
+        _ = try session.command("SAVE")
+        let bakAfterV3 = try Data(contentsOf: bakAURL)
+        XCTAssertEqual(bakAfterV3, v1Bytes, "MAKEBAKS=false must not overwrite existing .bak")
+        XCTAssertEqual(try TreeSheetsCTS.readCTS(Data(contentsOf: sheetAURL)).root.grid?.cells[0].text, "Alpha v3")
+
+        // 2. `SAVEALL` aggregates earlier tab's companion export error even when a later tab saves cleanly (`upstream/src/system.h:641-646`)
+        let alphaHTMLDir = tempDir.appendingPathComponent("alpha.html")
+        try? FileManager.default.removeItem(at: alphaHTMLDir)
+        try FileManager.default.createDirectory(at: alphaHTMLDir, withIntermediateDirectories: true)
+        _ = try session.command("openFile", args: ["path": sheetBURL.path])
+        _ = try session.command("activateTab", args: ["path": sheetAURL.path])
+        _ = try session.command("setCellText", args: ["path": [0], "text": "Alpha v4"])
+        let afterSaveAll = try session.command("SAVEALL")
+        let saveAllStatus = (afterSaveAll["statusMessage"] as? String) ?? ""
+        XCTAssertTrue(
+            saveAllStatus.contains("alpha.html") || saveAllStatus.contains("Export failed"),
+            "SAVEALL must preserve alpha.html companion export error instead of letting beta.cts overwrite statusMessage; got: \(saveAllStatus)"
+        )
+        try? FileManager.default.removeItem(at: alphaHTMLDir)
+
+        // 3. `IMAGESCF` / `IMAGESCW` / `IMAGESCP` when no images exist in selection (`upstream/src/document.h:3638`)
+        for cmd in ["IMAGESCF", "IMAGESCW", "IMAGESCP"] {
+            let res = try session.command(cmd)
+            XCTAssertEqual(res["activeDialog"] as? String ?? "", "", "\(cmd) must not open dialog when selection contains no images (upstream/src/document.h:3638)")
+        }
+    }
 }
