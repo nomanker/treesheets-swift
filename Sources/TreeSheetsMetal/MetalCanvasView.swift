@@ -1,5 +1,14 @@
 import AppKit
+import CoreGraphics
+import CoreImage
+import Foundation
+import Metal
+import QuartzCore
 import TreeSheetsCore
+
+private typealias Picture = TreeSheetsCore.Picture
+
+// MARK: - Internal SwiftUI Bridge Entrypoints (Matched to CanvasBridge.swift)
 
 @MainActor
 func makeMetalCanvasNSView(
@@ -7,9 +16,12 @@ func makeMetalCanvasNSView(
     configuration: CanvasHostConfiguration,
     delegate: MetalCanvasDelegate?
 ) -> NSView {
-    let view = NSView(frame: .zero)
-    view.wantsLayer = true
-    return view
+    MetalCanvasView(
+        frame: NSRect(x: 0, y: 0, width: 800, height: 600),
+        document: document,
+        configuration: configuration,
+        delegate: delegate
+    )
 }
 
 @MainActor
@@ -19,5 +31,1679 @@ func updateMetalCanvasNSView(
     configuration: CanvasHostConfiguration,
     delegate: MetalCanvasDelegate?
 ) {
-    _ = (view, document, configuration, delegate)
+    guard let canvasView = view as? MetalCanvasView else { return }
+    canvasView.applyHostUpdate(document: document, configuration: configuration, delegate: delegate)
+}
+
+// MARK: - Weak DisplayLink Target Proxy (Prevents CADisplayLink Retain Cycle)
+
+private final class DisplayLinkTargetProxy: NSObject {
+    weak var owner: MetalCanvasView?
+
+    init(owner: MetalCanvasView) {
+        self.owner = owner
+    }
+
+    @MainActor
+    @objc func handleDisplayLink(_ link: CADisplayLink) {
+        let ts = link.targetTimestamp > 0 ? link.targetTimestamp : CACurrentMediaTime()
+        owner?.stepDisplayLink(at: ts)
+    }
+}
+
+// MARK: - MetalCanvasView
+
+@MainActor
+public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
+
+    public static let structuredPasteboardType = NSPasteboard.PasteboardType("com.treesheets.cts")
+    private static var lastInProcessClipboard: StructuredClipboard? = nil
+
+    private static let caretBlinkInterval: CFTimeInterval = 0.500
+    private static let caretSolidAfterTypingDuration: CFTimeInterval = 0.520
+
+    public let controller: CanvasInteractionController
+    public let renderer: TreeSheetsMetalRenderer?
+    public weak var delegate: MetalCanvasDelegate?
+
+    public var document: SheetDocument {
+        get { controller.document }
+        set {
+            controller.syncDocumentAndConfiguration(document: newValue, configuration: controller.configuration)
+            resetCaretBlinkSolid()
+            requestRender()
+        }
+    }
+
+    public var configuration: CanvasHostConfiguration {
+        get { controller.configuration }
+        set {
+            let oldInverted = controller.configuration.inverted
+            controller.syncDocumentAndConfiguration(document: controller.document, configuration: newValue)
+            if oldInverted != newValue.inverted {
+                applyInvertFilter()
+            }
+            updateDisplayLinkState()
+            requestRender()
+        }
+    }
+
+    public private(set) var renderedFrameCount: Int = 0
+    public private(set) var caretVisible: Bool = true
+
+    private var trackingAreaRef: NSTrackingArea? = nil
+    private var activeDisplayLink: CADisplayLink? = nil
+    private lazy var displayLinkProxy = DisplayLinkTargetProxy(owner: self)
+
+    private var lastCaretBlinkToggleTime: CFTimeInterval = CACurrentMediaTime()
+    private var caretSolidUntilTime: CFTimeInterval = 0.0
+
+    private var isSpaceKeyHeld: Bool = false
+    private var didInvokeInputClientCallback: Bool = false
+    private var currentKeyEvent: NSEvent? = nil
+    private var lastAppliedRevisionToken: Int = -1
+    private var lastAppliedDocumentRevision: Int = -1
+
+    // MARK: - Initialization & Deinit
+
+    public init(
+        frame frameRect: NSRect = NSRect(x: 0, y: 0, width: 800, height: 600),
+        document: SheetDocument = SheetDocument(),
+        configuration: CanvasHostConfiguration = CanvasHostConfiguration(),
+        delegate: MetalCanvasDelegate? = nil,
+        renderer explicitRenderer: TreeSheetsMetalRenderer? = nil
+    ) {
+        let resolvedRenderer = explicitRenderer ?? (try? TreeSheetsMetalRenderer())
+        let initialScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        self.renderer = resolvedRenderer
+        self.controller = CanvasInteractionController(
+            document: document,
+            configuration: configuration,
+            viewportSize: frameRect.size,
+            contentsScale: initialScale
+        )
+        self.delegate = delegate
+        self.lastAppliedRevisionToken = configuration.revisionToken
+        self.lastAppliedDocumentRevision = document.revision
+
+        super.init(frame: frameRect)
+
+        self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .duringViewResize
+        registerForDraggedTypes([.fileURL, .png, .tiff, .string])
+        syncBackingLayerMetrics()
+        applyInvertFilter()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported; use MetalCanvasView(frame:document:configuration:delegate:)")
+    }
+
+    deinit {
+        activeDisplayLink?.isPaused = true
+        activeDisplayLink?.invalidate()
+    }
+
+    // MARK: - Host Update Entrypoint
+
+    public func applyHostUpdate(
+        document nextDocument: SheetDocument,
+        configuration nextConfiguration: CanvasHostConfiguration,
+        delegate nextDelegate: MetalCanvasDelegate?
+    ) {
+        self.delegate = nextDelegate
+        let prevDoc = controller.document
+        let prevConfig = controller.configuration
+        let needsUpdate = (prevDoc !== nextDocument)
+            || (prevDoc.id != nextDocument.id)
+            || (prevConfig != nextConfiguration)
+            || (lastAppliedDocumentRevision != nextDocument.revision)
+            || (lastAppliedRevisionToken != nextConfiguration.revisionToken)
+
+        guard needsUpdate else { return }
+
+        let oldInverted = prevConfig.inverted
+        controller.syncDocumentAndConfiguration(document: nextDocument, configuration: nextConfiguration)
+        lastAppliedRevisionToken = nextConfiguration.revisionToken
+        lastAppliedDocumentRevision = nextDocument.revision
+
+        if oldInverted != nextConfiguration.inverted {
+            applyInvertFilter()
+        }
+        updateDisplayLinkState()
+        requestRender()
+    }
+
+    // MARK: - CAMetalLayer & Backing Properties
+
+    override public func makeBackingLayer() -> CALayer {
+        let metalLayer = CAMetalLayer()
+        metalLayer.device = renderer?.device ?? MTLCreateSystemDefaultDevice()
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        metalLayer.isOpaque = true
+        metalLayer.presentsWithTransaction = false
+        let scale = effectiveBackingScale
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(
+            width: max(1.0, round(bounds.width * scale)),
+            height: max(1.0, round(bounds.height * scale))
+        )
+        return metalLayer
+    }
+
+    public var metalLayer: CAMetalLayer? {
+        layer as? CAMetalLayer
+    }
+
+    public var effectiveBackingScale: CGFloat {
+        max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+    }
+
+    private func syncBackingLayerMetrics() {
+        let scale = effectiveBackingScale
+        controller.contentsScale = scale
+        if bounds.width >= 1.0 && bounds.height >= 1.0 {
+            controller.updateViewportSize(bounds.size)
+        }
+        if let mLayer = layer as? CAMetalLayer {
+            if mLayer.device == nil {
+                mLayer.device = renderer?.device ?? MTLCreateSystemDefaultDevice()
+            }
+            mLayer.pixelFormat = .bgra8Unorm
+            mLayer.framebufferOnly = true
+            mLayer.contentsScale = scale
+            let pixelW = max(1.0, round(max(1.0, bounds.width) * scale))
+            let pixelH = max(1.0, round(max(1.0, bounds.height) * scale))
+            let nextDrawableSize = CGSize(width: pixelW, height: pixelH)
+            if mLayer.drawableSize != nextDrawableSize {
+                mLayer.drawableSize = nextDrawableSize
+            }
+        }
+    }
+
+    private func applyInvertFilter() {
+        if configuration.inverted, let filter = CIFilter(name: "CIColorInvert") {
+            layerUsesCoreImageFilters = true
+            layer?.filters = [filter]
+        } else {
+            layer?.filters = nil
+        }
+    }
+
+    override public func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stopDisplayLink()
+            _ = controller.cancelActiveDrag(restoreSelection: false)
+        } else {
+            syncBackingLayerMetrics()
+            updateDisplayLinkState()
+            requestRender()
+        }
+    }
+
+    override public func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncBackingLayerMetrics()
+        requestRender()
+    }
+
+    override public func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncBackingLayerMetrics()
+        requestRender()
+    }
+
+    override public func layout() {
+        super.layout()
+        syncBackingLayerMetrics()
+    }
+
+    // MARK: - 120Hz ProMotion On-Demand Rendering & 0% Idle DisplayLink
+
+    public var isDisplayLinkActive: Bool {
+        guard let link = activeDisplayLink else { return false }
+        return !link.isPaused
+    }
+
+    private var shouldBlinkCaret: Bool {
+        window != nil && configuration.isFocusedPane && document.editing != nil
+    }
+
+    private var shouldRunDisplayLink: Bool {
+        guard window != nil else { return false }
+        return controller.isAnimatingCamera || controller.isEdgeAutoScrolling || shouldBlinkCaret
+    }
+
+    private func updateDisplayLinkState() {
+        if shouldRunDisplayLink {
+            if activeDisplayLink == nil {
+                let link = self.displayLink(
+                    target: displayLinkProxy,
+                    selector: #selector(DisplayLinkTargetProxy.handleDisplayLink(_:))
+                )
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                link.add(to: .main, forMode: .common)
+                link.isPaused = false
+                activeDisplayLink = link
+            } else if activeDisplayLink?.isPaused == true {
+                activeDisplayLink?.isPaused = false
+            }
+        } else {
+            stopDisplayLink()
+        }
+    }
+
+    private func stopDisplayLink() {
+        guard let link = activeDisplayLink else { return }
+        link.isPaused = true
+        link.invalidate()
+        activeDisplayLink = nil
+    }
+
+    private func resetCaretBlinkSolid(now: CFTimeInterval = CACurrentMediaTime()) {
+        caretVisible = true
+        lastCaretBlinkToggleTime = now
+        caretSolidUntilTime = now + Self.caretSolidAfterTypingDuration
+    }
+
+    /// Advances active ProMotion animations and caret blink at `timestamp`.
+    public func stepDisplayLink(at timestamp: CFTimeInterval) {
+        var needsRender = controller.tickAnimation(at: timestamp)
+
+        if shouldBlinkCaret {
+            if timestamp < caretSolidUntilTime {
+                if !caretVisible {
+                    caretVisible = true
+                    needsRender = true
+                }
+            } else if timestamp - lastCaretBlinkToggleTime >= Self.caretBlinkInterval {
+                lastCaretBlinkToggleTime = timestamp
+                caretVisible.toggle()
+                needsRender = true
+            }
+        } else if !caretVisible {
+            caretVisible = true
+        }
+
+        updateDisplayLinkState()
+        if needsRender {
+            renderNow()
+        }
+    }
+
+    public func requestRender() {
+        updateDisplayLinkState()
+        renderNow()
+    }
+
+    public func renderNow() {
+        syncBackingLayerMetrics()
+        guard bounds.width >= 1.0,
+              bounds.height >= 1.0,
+              let renderer,
+              let mLayer = layer as? CAMetalLayer else {
+            return
+        }
+        let effectiveCaretVisible = shouldBlinkCaret ? caretVisible : true
+        let scene = controller.buildRenderScene(caretVisible: effectiveCaretVisible)
+        guard let drawable = mLayer.nextDrawable() else {
+            return
+        }
+        renderer.render(scene: scene, to: drawable)
+        renderedFrameCount += 1
+        lastAppliedDocumentRevision = document.revision
+    }
+
+    /// Renders the exact current interactive scene (including active IME composition underline, caret,
+    /// stationary photo resize preview, or drag drop indicator) to an offscreen `CGImage`.
+    public func renderOffscreenImage() throws -> CGImage {
+        syncBackingLayerMetrics()
+        guard let renderer else {
+            throw TreeSheetsMetalError.metalDeviceUnavailable
+        }
+        let effectiveCaretVisible = shouldBlinkCaret ? caretVisible : true
+        let scene = controller.buildRenderScene(caretVisible: effectiveCaretVisible)
+        return try renderer.renderOffscreen(scene: scene)
+    }
+
+    // MARK: - Coordinate Conversion Helpers (Unflipped CAMetalLayer <-> Top-Left Document/Camera)
+
+    public func topLeftViewPoint(fromAppKitViewPoint local: NSPoint) -> CGPoint {
+        CGPoint(x: local.x, y: bounds.height - local.y)
+    }
+
+    public func appKitViewPoint(fromTopLeftViewPoint topLeft: CGPoint) -> NSPoint {
+        NSPoint(x: topLeft.x, y: bounds.height - topLeft.y)
+    }
+
+    public func topLeftViewPoint(fromWindowPoint windowPoint: NSPoint) -> CGPoint {
+        topLeftViewPoint(fromAppKitViewPoint: convert(windowPoint, from: nil))
+    }
+
+    public func topLeftViewPoint(for event: NSEvent) -> CGPoint {
+        topLeftViewPoint(fromWindowPoint: event.locationInWindow)
+    }
+
+    public func windowPoint(fromTopLeftViewPoint topLeft: CGPoint) -> NSPoint {
+        convert(appKitViewPoint(fromTopLeftViewPoint: topLeft), to: nil)
+    }
+
+    public func windowPoint(forDocumentPoint documentPoint: CGPoint) -> NSPoint {
+        windowPoint(fromTopLeftViewPoint: controller.presentedCamera.documentToScreen(documentPoint))
+    }
+
+    public func appKitViewRect(fromTopLeftViewRect topLeftRect: CGRect) -> NSRect {
+        NSRect(
+            x: topLeftRect.origin.x,
+            y: bounds.height - topLeftRect.origin.y - topLeftRect.size.height,
+            width: topLeftRect.size.width,
+            height: topLeftRect.size.height
+        )
+    }
+
+    // MARK: - First Responder & Tracking Area
+
+    override public var acceptsFirstResponder: Bool {
+        true
+    }
+
+    override public func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override public func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            resetCaretBlinkSolid()
+            updateDisplayLinkState()
+            requestRender()
+        }
+        return accepted
+    }
+
+    override public func resignFirstResponder() -> Bool {
+        isSpaceKeyHeld = false
+        _ = document.endResize()
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+            controller.cancelMarkedText()
+        }
+        _ = controller.cancelActiveDrag(restoreSelection: true)
+        let resigned = super.resignFirstResponder()
+        updateDisplayLinkState()
+        requestRender()
+        return resigned
+    }
+
+    override public func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    private func refreshCursor(at topLeftPoint: CGPoint) {
+        let resolved = controller.cursor(at: topLeftPoint, isSpacePressed: isSpaceKeyHeld)
+        resolved.set()
+    }
+
+    override public func cursorUpdate(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        refreshCursor(at: pt)
+    }
+
+    override public func mouseMoved(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        let changed = controller.updateHover(at: pt)
+        refreshCursor(at: pt)
+        if changed && configuration.viewOptions.hoverShadow {
+            requestRender()
+        }
+    }
+
+    override public func mouseExited(with event: NSEvent) {
+        if controller.clearHover() && configuration.viewOptions.hoverShadow {
+            requestRender()
+        }
+        NSCursor.arrow.set()
+    }
+
+    // MARK: - Mouse & Trackpad Interaction
+
+    override public func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        delegate?.canvasDidActivate(document)
+
+        let pt = topLeftViewPoint(for: event)
+        let outcome = controller.handlePointerDown(
+            at: pt,
+            modifiers: event.modifierFlags,
+            clickCount: event.clickCount,
+            isSpacePressed: isSpaceKeyHeld,
+            timestamp: event.timestamp
+        )
+        refreshCursor(at: pt)
+        resetCaretBlinkSolid()
+
+        switch outcome {
+        case .requestedCommand(let cmdID):
+            delegate?.canvasDidMutateDocument(document)
+            delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
+        case .openedExternalLink(let url):
+            delegate?.canvasDidMutateDocument(document)
+            delegate?.canvas(document, didOpenExternalLink: url)
+        case .changedSelection, .toggledCheckbox, .openedInternalLink, .updatedInlineCaret, .startedFoldPeek:
+            delegate?.canvasDidMutateDocument(document)
+        case .none, .startedPan, .startedPhotoResize, .startedColumnDividerOrClick:
+            break
+        }
+
+        requestRender()
+    }
+
+    override public func mouseDragged(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        let changed = controller.handlePointerDragged(at: pt)
+        refreshCursor(at: pt)
+        updateDisplayLinkState()
+        if changed {
+            requestRender()
+        }
+    }
+
+    override public func mouseUp(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        let outcome = controller.handlePointerUp(at: pt, timestamp: event.timestamp)
+        refreshCursor(at: pt)
+        resetCaretBlinkSolid()
+        updateDisplayLinkState()
+
+        switch outcome {
+        case .openedExternalLink(let url):
+            delegate?.canvasDidMutateDocument(document)
+            delegate?.canvas(document, didOpenExternalLink: url)
+        case .committedPhotoResize,
+             .committedColumnResize,
+             .toggledMultiSelection,
+             .beganInlineEdit,
+             .openedInternalLink,
+             .finishedSelection:
+            delegate?.canvasDidMutateDocument(document)
+        case .finishedFoldPeek(let mutated), .committedCellDrag(let mutated):
+            if mutated {
+                delegate?.canvasDidMutateDocument(document)
+            }
+        case .none:
+            break
+        }
+
+        requestRender()
+    }
+
+    override public func otherMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        delegate?.canvasDidActivate(document)
+        let pt = topLeftViewPoint(for: event)
+        controller.beginMiddlePan(at: pt)
+        refreshCursor(at: pt)
+    }
+
+    override public func otherMouseDragged(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        if controller.handlePointerDragged(at: pt) {
+            refreshCursor(at: pt)
+            requestRender()
+        }
+    }
+
+    override public func otherMouseUp(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        _ = controller.handlePointerUp(at: pt, timestamp: event.timestamp)
+        refreshCursor(at: pt)
+        requestRender()
+    }
+
+    override public func scrollWheel(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        let outcome = controller.handleScrollWheel(
+            deltaX: Double(event.scrollingDeltaX),
+            deltaY: Double(event.scrollingDeltaY),
+            hasPreciseDeltas: event.hasPreciseScrollingDeltas,
+            modifiers: event.modifierFlags,
+            at: pt
+        )
+        guard outcome != .none else { return }
+        if outcome != .panned {
+            delegate?.canvasDidActivate(document)
+            delegate?.canvasDidMutateDocument(document)
+        }
+        updateDisplayLinkState()
+        requestRender()
+    }
+
+    override public func magnify(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        if event.phase.contains(.began) {
+            delegate?.canvasDidActivate(document)
+        }
+        if controller.handleMagnify(
+            magnification: Double(event.magnification),
+            at: pt,
+            phase: event.phase
+        ) {
+            delegate?.canvasDidMutateDocument(document)
+            updateDisplayLinkState()
+            requestRender()
+        }
+    }
+
+    override public func flagsChanged(with event: NSEvent) {
+        if controller.handleModifierFlagsChanged(event.modifierFlags) {
+            delegate?.canvasDidMutateDocument(document)
+            updateDisplayLinkState()
+            requestRender()
+        }
+        if let win = window {
+            let mouseInWin = win.mouseLocationOutsideOfEventStream
+            let pt = topLeftViewPoint(fromWindowPoint: mouseInWin)
+            if bounds.contains(convert(mouseInWin, from: nil)) {
+                refreshCursor(at: pt)
+            }
+        }
+    }
+
+    // MARK: - Keyboard Routing & Native macOS IME (NSTextInputClient)
+
+    override public func keyDown(with event: NSEvent) {
+        currentKeyEvent = event
+        defer { currentKeyEvent = nil }
+
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let hasCmd = flags.contains(.command)
+        let hasCtrl = flags.contains(.control)
+        let hasOpt = flags.contains(.option)
+        let hasShift = flags.contains(.shift)
+
+        // 1. Escape during active photo resize or mouse drag cancels immediately with zero mutation!
+        if event.keyCode == 53 && !hasMarkedText() {
+            if controller.cancelActiveDrag(restoreSelection: true) {
+                updateDisplayLinkState()
+                requestRender()
+                return
+            }
+        }
+
+        // 2. When IME marked text is active, give macOS Pinyin/Japanese inputContext full control
+        // over candidate selection, arrows, space, numbers, backspace, return, and escape!
+        if hasMarkedText() {
+            didInvokeInputClientCallback = false
+            let handled = inputContext?.handleEvent(event) ?? false
+            if event.keyCode == 53 && hasMarkedText() {
+                // Fallback if offscreen/headless test sent Escape without active system IME session
+                inputContext?.discardMarkedText()
+                controller.cancelMarkedText()
+                resetCaretBlinkSolid()
+                requestRender()
+                return
+            }
+            if !handled && !didInvokeInputClientCallback {
+                interpretKeyEvents([event])
+            }
+            return
+        }
+
+        // 3. Spacebar hold in non-editing grid mode enables `Space + left-drag` camera panning
+        if event.keyCode == 49 && document.editing == nil && !hasCmd && !hasCtrl && !hasOpt {
+            isSpaceKeyHeld = true
+            return
+        }
+
+        // 4. Command / Control / Function-key shortcuts
+        if handleExplicitShortcut(
+            event: event,
+            hasCmd: hasCmd,
+            hasCtrl: hasCtrl,
+            hasOpt: hasOpt,
+            hasShift: hasShift
+        ) {
+            return
+        }
+
+        // 5. Route through NSTextInputContext so macOS Chinese Pinyin, Japanese Kana, Dead Keys,
+        // Emoji picker, and NSStandardKeyBindingResponding (`doCommand(by:)`) all work natively!
+        didInvokeInputClientCallback = false
+        let handledByInputContext = inputContext?.handleEvent(event) ?? false
+        if !handledByInputContext && !didInvokeInputClientCallback {
+            interpretKeyEvents([event])
+        }
+    }
+
+    override public func keyUp(with event: NSEvent) {
+        if event.keyCode == 49 {
+            isSpaceKeyHeld = false
+        }
+    }
+
+    private func handleExplicitShortcut(
+        event: NSEvent,
+        hasCmd: Bool,
+        hasCtrl: Bool,
+        hasOpt: Bool,
+        hasShift: Bool
+    ) -> Bool {
+        // Function keys & Insert
+        switch event.keyCode {
+        case 120: // F2: Enter inline editing at end
+            if document.editing == nil {
+                document.begin(.end)
+                resetCaretBlinkSolid()
+                notifyDocumentMutatedAndRender()
+                return true
+            }
+        case 100: // F8: Hierarchy Swap
+            executeEditCommand("HSWAP", recursive: hasShift)
+            return true
+        case 101: // F9: Fold / Unfold
+            let cmdID = hasShift ? "FOLDALL" : "FOLD"
+            executeEditCommand(cmdID, recursive: hasShift)
+            return true
+        case 109 where hasCtrl: // Control + F10: Fold
+            executeEditCommand("FOLD", recursive: hasShift)
+            return true
+        case 114: // Insert / Help key: Enter/Create Subgrid
+            if document.editing == nil {
+                executeEditCommand("ENTERGRID", recursive: false)
+                return true
+            }
+        default:
+            break
+        }
+
+        // Return / Enter special modifiers (`Shift+Return`, `Option+Return`, `Option+Shift+Return`)
+        if (event.keyCode == 36 || event.keyCode == 76) && !hasCmd {
+            if document.editing != nil {
+                if hasOpt && hasShift {
+                    executeEditCommand("SPLITCELL", recursive: false)
+                    return true
+                }
+                if hasOpt || hasCtrl {
+                    insertNewRowBelowAndEdit()
+                    return true
+                }
+                document.finish(cancel: false)
+                notifyDocumentMutatedAndRender()
+                return true
+            } else {
+                if hasShift {
+                    executeEditCommand("ENTERGRID", recursive: false)
+                    return true
+                }
+                if hasOpt {
+                    insertNewRowBelowAndEdit()
+                    return true
+                }
+                document.begin(.all)
+                resetCaretBlinkSolid()
+                notifyDocumentMutatedAndRender()
+                return true
+            }
+        }
+
+        // Control + Arrows in grid mode moves cells (`MLEFT`, `MRIGHT`, `MUP`, `MDOWN`)
+        if hasCtrl && !hasCmd && document.editing == nil {
+            switch event.keyCode {
+            case 123: executeEditCommand("MLEFT"); return true
+            case 124: executeEditCommand("MRIGHT"); return true
+            case 126: executeEditCommand("MUP"); return true
+            case 125: executeEditCommand("MDOWN"); return true
+            default: break
+            }
+        }
+
+        // Control + Command + G -> ENTERGRID
+        if hasCmd && hasCtrl, let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "g" {
+            executeEditCommand("ENTERGRID", recursive: hasShift)
+            return true
+        }
+
+        guard hasCmd else { return false }
+
+        // Command + Arrows
+        switch event.keyCode {
+        case 123: // Cmd + Left
+            if document.editing != nil {
+                executeEditCommand(hasShift ? "SHOME" : "HOME")
+            } else if hasShift {
+                executeEditCommand("SCLEFT")
+            } else if hasOpt {
+                executeEditCommand("MLEFT")
+            } else {
+                executeEditCommand("HOME")
+            }
+            return true
+        case 124: // Cmd + Right
+            if document.editing != nil {
+                executeEditCommand(hasShift ? "SEND" : "END")
+            } else if hasShift {
+                executeEditCommand("SCRIGHT")
+            } else if hasOpt {
+                executeEditCommand("MRIGHT")
+            } else {
+                executeEditCommand("END")
+            }
+            return true
+        case 126: // Cmd + Up
+            if document.editing != nil {
+                executeEditCommand(hasShift ? "SHOME" : "CHOME")
+            } else if hasShift {
+                executeEditCommand("SCUP")
+            } else if hasOpt {
+                executeEditCommand("MUP")
+            } else {
+                _ = controller.zoomSteps(
+                    at: CGPoint(x: bounds.midX, y: bounds.midY),
+                    steps: -1,
+                    animated: true
+                )
+                notifyDocumentMutatedAndRender()
+            }
+            return true
+        case 125: // Cmd + Down
+            if document.editing != nil {
+                executeEditCommand(hasShift ? "SEND" : "CEND")
+            } else if hasShift {
+                executeEditCommand("SCDOWN")
+            } else if hasOpt {
+                executeEditCommand("MDOWN")
+            } else {
+                _ = controller.zoomSteps(
+                    at: CGPoint(x: bounds.midX, y: bounds.midY),
+                    steps: 1,
+                    animated: true
+                )
+                notifyDocumentMutatedAndRender()
+            }
+            return true
+        default:
+            break
+        }
+
+        guard let key = event.charactersIgnoringModifiers?.lowercased(), !key.isEmpty else {
+            return false
+        }
+
+        switch key {
+        case "z":
+            if hasShift {
+                document.redo()
+            } else {
+                document.undo()
+            }
+            controller.revealSelection(animated: true)
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+            return true
+
+        case "y":
+            document.redo()
+            controller.revealSelection(animated: true)
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+            return true
+
+        case "x":
+            cutToPasteboard()
+            return true
+
+        case "c":
+            copyToPasteboard()
+            return true
+
+        case "v":
+            pasteFromPasteboard(styleOnly: hasShift && !hasOpt, forceTable: hasShift && hasOpt)
+            return true
+
+        case "a":
+            executeEditCommand("SELECTALL")
+            return true
+
+        case "b":
+            executeEditCommand("BOLD", recursive: hasShift)
+            return true
+
+        case "i":
+            executeEditCommand("ITALIC", recursive: hasShift)
+            return true
+
+        case "u":
+            executeEditCommand("UNDERLINE", recursive: hasShift)
+            return true
+
+        case "t" where hasOpt:
+            executeEditCommand("TT", recursive: hasShift)
+            return true
+
+        case "k":
+            delegate?.canvas(document, didRequestCommand: "HYPERLINK", recursive: hasShift)
+            return true
+
+        case "e":
+            delegate?.canvas(document, didRequestCommand: "EDITNOTE", recursive: hasShift)
+            return true
+
+        case "f":
+            let cmdID = hasOpt ? "REPLACE" : "FIND"
+            delegate?.canvas(document, didRequestCommand: cmdID, recursive: hasShift)
+            return true
+
+        case "g":
+            let cmdID = hasShift ? "SEARCHPREV" : "SEARCHNEXT"
+            delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
+            return true
+
+        case "s":
+            let cmdID = hasShift ? "SAVEAS" : "SAVE"
+            delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
+            return true
+
+        case "o":
+            delegate?.canvas(document, didRequestCommand: "OPEN", recursive: false)
+            return true
+
+        case "n":
+            delegate?.canvas(document, didRequestCommand: "NEW", recursive: false)
+            return true
+
+        case "=", "+":
+            if controller.zoomSteps(at: CGPoint(x: bounds.midX, y: bounds.midY), steps: 1, animated: true) {
+                notifyDocumentMutatedAndRender()
+            }
+            return true
+
+        case "-":
+            if controller.zoomSteps(at: CGPoint(x: bounds.midX, y: bounds.midY), steps: -1, animated: true) {
+                notifyDocumentMutatedAndRender()
+            }
+            return true
+
+        default:
+            return false
+        }
+    }
+
+    // MARK: - NSTextInputClient Implementation
+
+    private static func extractPlainString(_ value: Any) -> String {
+        if let str = value as? String {
+            return str
+        }
+        if let attr = value as? NSAttributedString {
+            return attr.string
+        }
+        return String(describing: value)
+    }
+
+    override public func insertText(_ insertString: Any) {
+        insertText(insertString, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    public func insertText(_ string: Any, replacementRange: NSRange) {
+        didInvokeInputClientCallback = true
+        let plain = Self.extractPlainString(string)
+        guard controller.commitInsertedText(plain, replacementRange: replacementRange) else {
+            return
+        }
+        resetCaretBlinkSolid()
+        notifyDocumentMutatedAndRender()
+    }
+
+    public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        didInvokeInputClientCallback = true
+        let plain = Self.extractPlainString(string)
+        controller.setMarkedText(plain, selectedRange: selectedRange, replacementRange: replacementRange)
+        resetCaretBlinkSolid()
+        requestRender()
+    }
+
+    public func unmarkText() {
+        didInvokeInputClientCallback = true
+        let committed = controller.unmarkText()
+        resetCaretBlinkSolid()
+        if committed {
+            notifyDocumentMutatedAndRender()
+        } else {
+            requestRender()
+        }
+    }
+
+    public func selectedRange() -> NSRange {
+        if let ime = controller.imeState {
+            return NSRange(
+                location: ime.baseReplacementRange.location + ime.markedSelectedRange.location,
+                length: ime.markedSelectedRange.length
+            )
+        }
+        if let edit = document.editing {
+            let loc = max(0, edit.caret.start)
+            let len = max(0, edit.caret.end - loc)
+            return NSRange(location: loc, length: len)
+        }
+        return NSRange(location: NSNotFound, length: 0)
+    }
+
+    public func markedRange() -> NSRange {
+        guard let ime = controller.imeState else {
+            return NSRange(location: NSNotFound, length: 0)
+        }
+        return NSRange(location: ime.baseReplacementRange.location, length: ime.markedText.utf16.count)
+    }
+
+    public func hasMarkedText() -> Bool {
+        controller.imeState != nil
+    }
+
+    public func attributedSubstring(
+        forProposedRange range: NSRange,
+        actualRange: NSRangePointer?
+    ) -> NSAttributedString? {
+        guard range.location != NSNotFound,
+              let text = controller.currentEffectiveEditingText() else {
+            return nil
+        }
+        let nsText = text as NSString
+        let total = nsText.length
+        let loc = max(0, min(total, range.location))
+        let len = max(0, min(total - loc, range.length))
+        let clamped = NSRange(location: loc, length: len)
+        actualRange?.pointee = clamped
+        return NSAttributedString(string: nsText.substring(with: clamped))
+    }
+
+    public func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        [
+            .underlineStyle,
+            .underlineColor,
+            .foregroundColor,
+            .backgroundColor,
+            .markedClauseSegment
+        ]
+    }
+
+    public func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let layoutRoot = controller.currentLayout()
+        let cam = controller.presentedCamera
+        let docRect: CGRect
+
+        if let editPath = document.onePath,
+           let box = TreeSheetsLayout.box(for: editPath, in: layoutRoot) {
+            let text = controller.currentEffectiveEditingText() ?? box.cell.text
+            let totalUTF16 = text.utf16.count
+            let fallbackLoc = max(0, min(totalUTF16, selectedRange().location == NSNotFound ? totalUTF16 : selectedRange().location))
+            let loc = (range.location == NSNotFound) ? fallbackLoc : max(0, min(totalUTF16, range.location))
+            let len = (range.location == NSNotFound) ? 0 : max(0, min(totalUTF16 - loc, range.length))
+            let clamped = NSRange(location: loc, length: len)
+            actualRange?.pointee = clamped
+
+            let sStart = TreeSheetsTextNavigation.scalarOffset(in: text, fromUTF16: clamped.location)
+            let sEnd = TreeSheetsTextNavigation.scalarOffset(in: text, fromUTF16: clamped.location + clamped.length)
+
+            if sEnd > sStart,
+               let firstHi = TreeSheetsLayout.selectionHighlightRects(
+                   in: box,
+                   scalarStart: sStart,
+                   scalarEnd: sEnd,
+                   options: configuration.viewOptions
+               ).first {
+                docRect = firstHi
+            } else {
+                docRect = TreeSheetsLayout.caretRect(
+                    in: box,
+                    scalarIndex: sStart,
+                    options: configuration.viewOptions
+                )
+            }
+        } else if let sel = document.doc.selection,
+                  let selRect = TreeSheetsLayout.selectionRect(for: sel, in: layoutRoot, sheet: document.doc) {
+            actualRange?.pointee = NSRange(location: 0, length: 0)
+            docRect = CGRect(
+                x: selRect.minX,
+                y: selRect.minY,
+                width: max(2.0, selRect.width),
+                height: max(14.0, selRect.height)
+            )
+        } else {
+            actualRange?.pointee = NSRange(location: 0, length: 0)
+            docRect = CGRect(x: 12.0, y: 12.0, width: 2.0, height: 16.0)
+        }
+
+        var topLeftScreenRect = cam.documentToScreen(docRect)
+        topLeftScreenRect.size.width = max(1.5, topLeftScreenRect.size.width)
+        topLeftScreenRect.size.height = max(12.0, topLeftScreenRect.size.height)
+
+        let localAppKitRect = appKitViewRect(fromTopLeftViewRect: topLeftScreenRect)
+        let windowRect = convert(localAppKitRect, to: nil)
+        return window?.convertToScreen(windowRect) ?? windowRect
+    }
+
+    public func characterIndex(for point: NSPoint) -> Int {
+        let layoutRoot = controller.currentLayout()
+        guard let editPath = document.onePath,
+              let box = TreeSheetsLayout.box(for: editPath, in: layoutRoot) else {
+            return NSNotFound
+        }
+        let windowPoint = window?.convertPoint(fromScreen: point) ?? point
+        let topLeftPoint = topLeftViewPoint(fromWindowPoint: windowPoint)
+        let docPoint = controller.presentedCamera.screenToDocument(topLeftPoint)
+        let scalarIdx = TreeSheetsLayout.characterScalarIndex(
+            in: box,
+            at: docPoint,
+            options: configuration.viewOptions
+        )
+        let text = controller.currentEffectiveEditingText() ?? box.cell.text
+        return TreeSheetsTextNavigation.utf16Offset(in: text, fromScalar: scalarIdx)
+    }
+
+    override public func doCommand(by selector: Selector) {
+        didInvokeInputClientCallback = true
+        let isEditing = (document.editing != nil)
+
+        switch selector {
+        // Basic Arrow Navigation
+        case #selector(NSStandardKeyBindingResponding.moveLeft(_:)):
+            executeEditCommand("LEFT")
+        case #selector(NSStandardKeyBindingResponding.moveRight(_:)):
+            executeEditCommand("RIGHT")
+        case #selector(NSStandardKeyBindingResponding.moveUp(_:)):
+            executeEditCommand("UP")
+        case #selector(NSStandardKeyBindingResponding.moveDown(_:)):
+            executeEditCommand("DOWN")
+
+        // Shift + Arrow Selection Extension
+        case #selector(NSStandardKeyBindingResponding.moveLeftAndModifySelection(_:)):
+            executeEditCommand("SLEFT")
+        case #selector(NSStandardKeyBindingResponding.moveRightAndModifySelection(_:)):
+            executeEditCommand("SRIGHT")
+        case #selector(NSStandardKeyBindingResponding.moveUpAndModifySelection(_:)):
+            executeEditCommand("SUP")
+        case #selector(NSStandardKeyBindingResponding.moveDownAndModifySelection(_:)):
+            executeEditCommand("SDOWN")
+
+        // Option + Arrow Word Navigation
+        case #selector(NSStandardKeyBindingResponding.moveWordLeft(_:)):
+            executeEditCommand(isEditing ? "MLEFT" : "LEFT")
+        case #selector(NSStandardKeyBindingResponding.moveWordRight(_:)):
+            executeEditCommand(isEditing ? "MRIGHT" : "RIGHT")
+        case #selector(NSStandardKeyBindingResponding.moveWordLeftAndModifySelection(_:)):
+            executeEditCommand(isEditing ? "SCLEFT" : "SLEFT")
+        case #selector(NSStandardKeyBindingResponding.moveWordRightAndModifySelection(_:)):
+            executeEditCommand(isEditing ? "SCRIGHT" : "SRIGHT")
+
+        // Home / End / Line Start & End
+        case #selector(NSStandardKeyBindingResponding.moveToLeftEndOfLine(_:)),
+             #selector(NSStandardKeyBindingResponding.moveToBeginningOfLine(_:)),
+             #selector(NSStandardKeyBindingResponding.moveToBeginningOfParagraph(_:)):
+            executeEditCommand("HOME")
+        case #selector(NSStandardKeyBindingResponding.moveToRightEndOfLine(_:)),
+             #selector(NSStandardKeyBindingResponding.moveToEndOfLine(_:)),
+             #selector(NSStandardKeyBindingResponding.moveToEndOfParagraph(_:)):
+            executeEditCommand("END")
+        case #selector(NSStandardKeyBindingResponding.moveToLeftEndOfLineAndModifySelection(_:)),
+             #selector(NSStandardKeyBindingResponding.moveToBeginningOfLineAndModifySelection(_:)):
+            executeEditCommand("SHOME")
+        case #selector(NSStandardKeyBindingResponding.moveToRightEndOfLineAndModifySelection(_:)),
+             #selector(NSStandardKeyBindingResponding.moveToEndOfLineAndModifySelection(_:)):
+            executeEditCommand("SEND")
+        case #selector(NSStandardKeyBindingResponding.moveToBeginningOfDocument(_:)),
+             #selector(NSStandardKeyBindingResponding.scrollToBeginningOfDocument(_:)):
+            executeEditCommand("CHOME")
+        case #selector(NSStandardKeyBindingResponding.moveToEndOfDocument(_:)),
+             #selector(NSStandardKeyBindingResponding.scrollToEndOfDocument(_:)):
+            executeEditCommand("CEND")
+        case #selector(NSStandardKeyBindingResponding.moveToBeginningOfDocumentAndModifySelection(_:)):
+            executeEditCommand("SHOME")
+        case #selector(NSStandardKeyBindingResponding.moveToEndOfDocumentAndModifySelection(_:)):
+            executeEditCommand("SEND")
+
+        // Tab / Shift + Tab
+        case #selector(NSStandardKeyBindingResponding.insertTab(_:)):
+            if (try? document.next(backwards: false)) == nil {
+                document.arrow(dx: 1, dy: 0, shift: false, thin: configuration.viewOptions.thin)
+            }
+            controller.revealSelection(animated: true)
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+
+        case #selector(NSStandardKeyBindingResponding.insertBacktab(_:)):
+            if (try? document.next(backwards: true)) == nil {
+                document.arrow(dx: -1, dy: 0, shift: false, thin: configuration.viewOptions.thin)
+            }
+            controller.revealSelection(animated: true)
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+
+        // Return / Enter
+        case #selector(NSStandardKeyBindingResponding.insertNewline(_:)),
+             #selector(NSStandardKeyBindingResponding.insertLineBreak(_:)),
+             #selector(NSStandardKeyBindingResponding.insertNewlineIgnoringFieldEditor(_:)):
+            if isEditing {
+                document.finish(cancel: false)
+            } else {
+                document.begin(.all)
+            }
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+
+        // Backspace / Forward Delete / Word Delete (R003, R031, R037)
+        case #selector(NSStandardKeyBindingResponding.deleteBackward(_:)):
+            executeEditCommand("BACKSPACE")
+        case #selector(NSStandardKeyBindingResponding.deleteForward(_:)):
+            executeEditCommand("DELETE")
+        case #selector(NSStandardKeyBindingResponding.deleteWordBackward(_:)):
+            if isEditing {
+                executeEditCommand("BACKSPACE_WORD")
+            } else {
+                executeEditCommand("BACKSPACE")
+            }
+        case #selector(NSStandardKeyBindingResponding.deleteWordForward(_:)):
+            if isEditing {
+                executeEditCommand("DELETE_WORD")
+            } else {
+                executeEditCommand("DELETE")
+            }
+        case #selector(NSStandardKeyBindingResponding.deleteToBeginningOfLine(_:)):
+            if isEditing, var caret = document.editing?.caret, caret.start > 0 {
+                caret = Caret(start: 0, end: caret.end, backward: true)
+                document.editing?.caret = caret
+                executeEditCommand("BACKSPACE")
+            }
+
+        // Escape / Cancel (R001)
+        case #selector(NSStandardKeyBindingResponding.cancelOperation(_:)):
+            handleEscapeCommand()
+
+        case #selector(NSResponder.selectAll(_:)):
+            executeEditCommand("SELECTALL")
+
+        default:
+            break
+        }
+    }
+
+    public func handleEscapeCommand() {
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+            controller.cancelMarkedText()
+            resetCaretBlinkSolid()
+            requestRender()
+            return
+        }
+        if controller.cancelActiveDrag(restoreSelection: true) {
+            updateDisplayLinkState()
+            requestRender()
+            return
+        }
+        if document.editing != nil {
+            // R001: If editing?.changed == false, cancels inline editing preserving existing cell text;
+            // if changed == true, reverts this session's edits cleanly.
+            document.finish(cancel: true)
+            notifyDocumentMutatedAndRender()
+            return
+        }
+        if !document.extraSelections.isEmpty {
+            document.extraSelections = []
+            notifyDocumentMutatedAndRender()
+            return
+        }
+        document.parent()
+        controller.revealSelection(animated: true)
+        notifyDocumentMutatedAndRender()
+    }
+
+    @discardableResult
+    public func executeEditCommand(_ commandID: String, recursive: Bool = false) -> Bool {
+        var opts = controller.makeEditCommandOptions(recursive: recursive)
+        let executed = (try? TreeSheetsEditCommands.execute(commandID, on: document, options: &opts)) ?? false
+        if executed {
+            controller.revealSelection(animated: true)
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+        }
+        return executed
+    }
+
+    private func insertNewRowBelowAndEdit() {
+        document.finish(cancel: false)
+        guard let s = document.doc.selection else { return }
+        let nextRowY = s.y + max(1, s.h)
+        document.choose(GridSelection(grid: s.grid, x: s.x, y: nextRowY, w: 1, h: 0))
+        document.begin(.start)
+        controller.revealSelection(animated: true)
+        resetCaretBlinkSolid()
+        notifyDocumentMutatedAndRender()
+    }
+
+    private func notifyDocumentMutatedAndRender() {
+        lastAppliedDocumentRevision = document.revision
+        delegate?.canvasDidMutateDocument(document)
+        updateDisplayLinkState()
+        requestRender()
+    }
+
+    // MARK: - Clipboard (Cut / Copy / Paste / Paste Style)
+
+    public func copyToPasteboard() {
+        let pb = NSPasteboard.general
+        if let edit = document.editing,
+           let cell = document.one,
+           edit.caret.start < edit.caret.end {
+            let ns = cell.text as NSString
+            let loc = max(0, min(ns.length, edit.caret.start))
+            let len = max(0, min(ns.length - loc, edit.caret.end - loc))
+            let slice = ns.substring(with: NSRange(location: loc, length: len))
+            pb.clearContents()
+            pb.setString(slice, forType: .string)
+            return
+        }
+
+        guard let clip = try? document.copySelection(viewOptions: configuration.viewOptions) else {
+            return
+        }
+        Self.lastInProcessClipboard = clip
+        pb.clearContents()
+        if let ctsBytes = try? TreeSheetsCTS.writeCTS(clip.sheet) {
+            pb.setData(ctsBytes, forType: Self.structuredPasteboardType)
+        }
+        if !clip.htmlFragment.isEmpty {
+            pb.setString(clip.htmlFragment, forType: .html)
+        }
+        pb.setString(clip.text, forType: .string)
+    }
+
+    public func cutToPasteboard() {
+        let pb = NSPasteboard.general
+        if let edit = document.editing,
+           let cell = document.one,
+           edit.caret.start < edit.caret.end {
+            let ns = cell.text as NSString
+            let loc = max(0, min(ns.length, edit.caret.start))
+            let len = max(0, min(ns.length - loc, edit.caret.end - loc))
+            let slice = ns.substring(with: NSRange(location: loc, length: len))
+            pb.clearContents()
+            pb.setString(slice, forType: .string)
+            document.eraseText(before: true, word: false)
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+            return
+        }
+
+        guard let clip = try? document.cutSelection(viewOptions: configuration.viewOptions) else {
+            return
+        }
+        Self.lastInProcessClipboard = clip
+        pb.clearContents()
+        if let ctsBytes = try? TreeSheetsCTS.writeCTS(clip.sheet) {
+            pb.setData(ctsBytes, forType: Self.structuredPasteboardType)
+        }
+        if !clip.htmlFragment.isEmpty {
+            pb.setString(clip.htmlFragment, forType: .html)
+        }
+        pb.setString(clip.text, forType: .string)
+        controller.revealSelection(animated: true)
+        resetCaretBlinkSolid()
+        notifyDocumentMutatedAndRender()
+    }
+
+    public func pasteFromPasteboard(styleOnly: Bool = false, forceTable: Bool = false) {
+        let pb = NSPasteboard.general
+
+        if styleOnly {
+            if let ctsData = pb.data(forType: Self.structuredPasteboardType),
+               let sheet = try? TreeSheetsCTS.readCTS(ctsData) {
+                try? document.pasteStyle(from: sheet)
+                notifyDocumentMutatedAndRender()
+            } else if let inProc = Self.lastInProcessClipboard {
+                try? document.pasteStyle(from: inProc.sheet)
+                notifyDocumentMutatedAndRender()
+            }
+            return
+        }
+
+        if document.editing != nil {
+            if let str = pb.string(forType: .string), !str.isEmpty {
+                try? TreeSheetsGrids.pasteText(in: document, input: str, forceTable: forceTable)
+                controller.revealSelection(animated: true)
+                resetCaretBlinkSolid()
+                notifyDocumentMutatedAndRender()
+            }
+            return
+        }
+
+        if !forceTable,
+           let ctsData = pb.data(forType: Self.structuredPasteboardType),
+           let sheet = try? TreeSheetsCTS.readCTS(ctsData) {
+            try? document.pasteSheet(sheet)
+            controller.revealSelection(animated: true)
+            notifyDocumentMutatedAndRender()
+            return
+        }
+
+        let plainText = pb.string(forType: .string)
+        if (plainText == nil || plainText?.isEmpty == true),
+           let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff),
+           let pic = Self.decodePicture(from: imgData) {
+            document.putPicture(pic)
+            notifyDocumentMutatedAndRender()
+            return
+        }
+
+        if let plainText, !plainText.isEmpty {
+            try? document.paste(
+                text: plainText,
+                forceTable: forceTable,
+                structuredClipboard: Self.lastInProcessClipboard
+            )
+            controller.revealSelection(animated: true)
+            resetCaretBlinkSolid()
+            notifyDocumentMutatedAndRender()
+        }
+    }
+
+    // MARK: - Native Context Menu (menu(for:))
+
+    override public func menu(for event: NSEvent) -> NSMenu? {
+        window?.makeFirstResponder(self)
+        delegate?.canvasDidActivate(document)
+
+        let pt = topLeftViewPoint(for: event)
+        let layoutRoot = controller.currentLayout()
+        let docPoint = controller.presentedCamera.screenToDocument(pt)
+
+        if !controller.isResizingPhoto {
+            let pos = TreeSheetsLayout.hitTestSelection(
+                in: layoutRoot,
+                sheet: document.doc,
+                at: docPoint,
+                thinEnabled: configuration.viewOptions.thin
+            )
+            if pos == nil || !document.doc.insideSelection(inner: pos!, outer: document.doc.selection) {
+                document.choose(pos)
+                delegate?.canvasDidMutateDocument(document)
+                requestRender()
+            }
+        }
+
+        let hasSel = (document.doc.selection != nil)
+        let hasCells = (document.doc.selection.map { $0.w > 0 && $0.h > 0 } ?? false)
+        let isSingle = (document.one != nil)
+        let hasImage = (document.doc.selectedCells(recursive: true).contains { $0.image >= 0 })
+
+        let menu = NSMenu(title: "TreeSheets")
+        menu.autoenablesItems = false
+
+        func addItem(
+            _ title: String,
+            action: Selector,
+            key: String = "",
+            mods: NSEvent.ModifierFlags = [.command],
+            enabled: Bool = true,
+            state: NSControl.StateValue = .off,
+            represented: String? = nil
+        ) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = key.isEmpty ? [] : mods
+            item.target = self
+            item.isEnabled = enabled
+            item.state = state
+            item.representedObject = represented
+            menu.addItem(item)
+        }
+
+        func triState(_ flag: TextStyleFlags) -> NSControl.StateValue {
+            switch document.styleState(for: flag) {
+            case .on: return .on
+            case .mixed: return .mixed
+            case .off: return .off
+            }
+        }
+
+        addItem("Edit Text", action: #selector(contextMenuBeginEdit(_:)), enabled: hasSel)
+        menu.addItem(.separator())
+
+        addItem("Cut", action: #selector(contextMenuCut(_:)), key: "x", enabled: hasCells)
+        addItem("Copy", action: #selector(contextMenuCopy(_:)), key: "c", enabled: hasCells)
+        addItem("Paste", action: #selector(contextMenuPaste(_:)), key: "v", enabled: hasSel)
+        addItem("Paste Style", action: #selector(contextMenuPasteStyle(_:)), key: "v", mods: [.command, .shift], enabled: hasCells)
+        menu.addItem(.separator())
+
+        addItem("Bold", action: #selector(contextMenuCommand(_:)), key: "b", enabled: hasCells, state: triState(.bold), represented: "BOLD")
+        addItem("Italic", action: #selector(contextMenuCommand(_:)), key: "i", enabled: hasCells, state: triState(.italic), represented: "ITALIC")
+        addItem("Underline", action: #selector(contextMenuCommand(_:)), key: "u", enabled: hasCells, state: triState(.underline), represented: "UNDERLINE")
+        menu.addItem(.separator())
+
+        addItem("Edit Note…", action: #selector(contextMenuDelegateCommand(_:)), key: "e", enabled: isSingle, represented: "EDITNOTE")
+        addItem("Link…", action: #selector(contextMenuDelegateCommand(_:)), key: "k", enabled: isSingle, represented: "HYPERLINK")
+        menu.addItem(.separator())
+
+        addItem("New Subgrid", action: #selector(contextMenuCommand(_:)), key: "g", mods: [.command, .control], enabled: hasSel, represented: "ENTERGRID")
+        addItem("Fold / Unfold", action: #selector(contextMenuCommand(_:)), enabled: hasCells, represented: "FOLD")
+        addItem("Insert Row", action: #selector(contextMenuInsertRow(_:)), enabled: hasSel)
+        addItem("Insert Column", action: #selector(contextMenuInsertColumn(_:)), enabled: hasSel)
+        addItem("Delete / Clear", action: #selector(contextMenuCommand(_:)), enabled: hasSel, represented: "DELETE")
+        menu.addItem(.separator())
+
+        addItem("Add Image…", action: #selector(contextMenuDelegateCommand(_:)), enabled: hasSel, represented: "IMAGE")
+        addItem("Resize Image (50%)", action: #selector(contextMenuScaleImageHalf(_:)), enabled: hasImage)
+        addItem("Reset Image Scale", action: #selector(contextMenuResetImageScale(_:)), enabled: hasImage)
+        addItem("Remove Image", action: #selector(contextMenuCommand(_:)), enabled: hasImage, represented: "IMAGER")
+        menu.addItem(.separator())
+
+        let canSort = (document.doc.selection?.h ?? 0) > 1
+        addItem("Sort Ascending", action: #selector(contextMenuCommand(_:)), enabled: canSort, represented: "SORT")
+        addItem("Sort Descending", action: #selector(contextMenuCommand(_:)), enabled: canSort, represented: "SORTD")
+        addItem("Transpose", action: #selector(contextMenuCommand(_:)), enabled: hasCells, represented: "TRANSPOSE")
+        addItem("Hierarchy Swap", action: #selector(contextMenuCommand(_:)), enabled: isSingle, represented: "HSWAP")
+
+        return menu
+    }
+
+    @objc private func contextMenuBeginEdit(_ sender: NSMenuItem) {
+        document.begin(.end)
+        resetCaretBlinkSolid()
+        notifyDocumentMutatedAndRender()
+    }
+
+    @objc private func contextMenuCut(_ sender: NSMenuItem) {
+        cutToPasteboard()
+    }
+
+    @objc private func contextMenuCopy(_ sender: NSMenuItem) {
+        copyToPasteboard()
+    }
+
+    @objc private func contextMenuPaste(_ sender: NSMenuItem) {
+        pasteFromPasteboard(styleOnly: false)
+    }
+
+    @objc private func contextMenuPasteStyle(_ sender: NSMenuItem) {
+        pasteFromPasteboard(styleOnly: true)
+    }
+
+    @objc private func contextMenuCommand(_ sender: NSMenuItem) {
+        guard let cmdID = sender.representedObject as? String else { return }
+        executeEditCommand(cmdID)
+    }
+
+    @objc private func contextMenuDelegateCommand(_ sender: NSMenuItem) {
+        guard let cmdID = sender.representedObject as? String else { return }
+        delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
+    }
+
+    @objc private func contextMenuInsertRow(_ sender: NSMenuItem) {
+        guard let s = document.doc.selection else { return }
+        document.choose(GridSelection(grid: s.grid, x: s.x, y: s.y, w: max(1, s.w), h: 0))
+        document.change {
+            var tracker = CellPathTracker(trackedSet: document.filtered)
+            _ = try? TreeSheetsGrids.expand(in: &document.doc, tracker: &tracker)
+        }
+        notifyDocumentMutatedAndRender()
+    }
+
+    @objc private func contextMenuInsertColumn(_ sender: NSMenuItem) {
+        guard let s = document.doc.selection else { return }
+        document.choose(GridSelection(grid: s.grid, x: s.x, y: s.y, w: 0, h: max(1, s.h)))
+        document.change {
+            var tracker = CellPathTracker(trackedSet: document.filtered)
+            _ = try? TreeSheetsGrids.expand(in: &document.doc, tracker: &tracker)
+        }
+        notifyDocumentMutatedAndRender()
+    }
+
+    @objc private func contextMenuScaleImageHalf(_ sender: NSMenuItem) {
+        document.scaleSelectedPicturesInView(percent: 50.0)
+        notifyDocumentMutatedAndRender()
+    }
+
+    @objc private func contextMenuResetImageScale(_ sender: NSMenuItem) {
+        document.scaleSelectedPicturesInView(percent: nil)
+        notifyDocumentMutatedAndRender()
+    }
+
+    // MARK: - External Drag & Drop (Images R068, .cts/XML/CSV Files, Plain Text)
+
+    private static let imageFileExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "tiff", "tif", "bmp", "webp", "heic"
+    ]
+
+    override public func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        updateExternalDropPreview(for: sender)
+    }
+
+    override public func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        updateExternalDropPreview(for: sender)
+    }
+
+    override public func draggingExited(_ sender: NSDraggingInfo?) {
+        if controller.externalDragIndicator != nil {
+            controller.externalDragIndicator = nil
+            requestRender()
+        }
+    }
+
+    override public func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        controller.externalDragIndicator = nil
+        window?.makeFirstResponder(self)
+        delegate?.canvasDidActivate(document)
+
+        let pt = topLeftViewPoint(fromWindowPoint: sender.draggingLocation)
+        let layoutRoot = controller.currentLayout()
+        let docPoint = controller.presentedCamera.screenToDocument(pt)
+        let hitPos = TreeSheetsLayout.hitTestSelection(
+            in: layoutRoot,
+            sheet: document.doc,
+            at: docPoint,
+            thinEnabled: configuration.viewOptions.thin
+        )
+        if let hitPos {
+            document.choose(hitPos)
+        }
+
+        let pb = sender.draggingPasteboard
+
+        // 1. Dropped file URLs
+        if let urls = pb.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL], !urls.isEmpty {
+            let allImages = urls.allSatisfy { Self.imageFileExtensions.contains($0.pathExtension.lowercased()) }
+            if allImages {
+                var insertedAny = false
+                for url in urls {
+                    if let rawData = try? Data(contentsOf: url),
+                       let pic = Self.decodePicture(from: rawData) {
+                        document.putPicture(pic)
+                        insertedAny = true
+                    }
+                }
+                if insertedAny {
+                    notifyDocumentMutatedAndRender()
+                    return true
+                }
+            }
+            delegate?.canvas(document, didDropFileURLs: urls)
+            requestRender()
+            return true
+        }
+
+        // 2. Dropped raw PNG / TIFF image data (R068)
+        if let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff),
+           let pic = Self.decodePicture(from: imgData) {
+            document.putPicture(pic)
+            notifyDocumentMutatedAndRender()
+            return true
+        }
+
+        // 3. Dropped plain string
+        if let text = pb.string(forType: .string), !text.isEmpty, hitPos != nil {
+            try? document.paste(text: text)
+            notifyDocumentMutatedAndRender()
+            return true
+        }
+
+        requestRender()
+        return false
+    }
+
+    private func updateExternalDropPreview(for sender: NSDraggingInfo) -> NSDragOperation {
+        let pt = topLeftViewPoint(fromWindowPoint: sender.draggingLocation)
+        let layoutRoot = controller.currentLayout()
+        let docPoint = controller.presentedCamera.screenToDocument(pt)
+        if let pos = TreeSheetsLayout.hitTestSelection(
+            in: layoutRoot,
+            sheet: document.doc,
+            at: docPoint,
+            thinEnabled: configuration.viewOptions.thin
+        ),
+        let rect = TreeSheetsLayout.selectionRect(for: pos, in: layoutRoot, sheet: document.doc) {
+            let nextIndicator = DragDropIndicator(
+                rect: CanvasInteractionController.expandedDropIndicatorRect(rect),
+                isCopy: true
+            )
+            if controller.externalDragIndicator != nextIndicator {
+                controller.externalDragIndicator = nextIndicator
+                requestRender()
+            }
+        } else if controller.externalDragIndicator != nil {
+            controller.externalDragIndicator = nil
+            requestRender()
+        }
+        return .copy
+    }
+
+    public static func decodePicture(from imageData: Data) -> TreeSheetsCore.Picture? {
+        guard imageData.count >= 4 else { return nil }
+        let b0 = imageData[imageData.startIndex]
+        let b1 = imageData[imageData.startIndex + 1]
+        if b0 == 0x89 && b1 == 0x50 {
+            return Picture(format: .png, scale: 1.0, bytes: imageData)
+        }
+        if b0 == 0xff && b1 == 0xd8 {
+            return Picture(format: .jpeg, scale: 1.0, bytes: imageData)
+        }
+        guard let rgba = try? TreeSheetsImageResampler.decodeRGBA(imageData),
+              let pngBytes = try? TreeSheetsImageResampler.encode(rgba, format: .png) else {
+            return nil
+        }
+        return Picture(format: .png, scale: 1.0, bytes: pngBytes)
+    }
 }

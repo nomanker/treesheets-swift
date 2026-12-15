@@ -1,0 +1,2108 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import QuartzCore
+import TreeSheetsCore
+
+private typealias Picture = TreeSheetsCore.Picture
+
+// MARK: - Wheel & IME Supporting Value Types
+
+public enum CanvasWheelOutcome: Equatable {
+    case none
+    case panned
+    case zoomed
+    case resizedWidth
+    case resizedText
+}
+
+public struct IMECompositionState: Equatable, Sendable {
+    public var cellPath: CellPath
+    /// UTF-16 range in the committed `Cell.text` that this active IME session replaces.
+    public var baseReplacementRange: NSRange
+    /// Cleaned marked preview string supplied by macOS IME.
+    public var markedText: String
+    /// Selected UTF-16 subrange relative to `markedText`.
+    public var markedSelectedRange: NSRange
+
+    public init(
+        cellPath: CellPath,
+        baseReplacementRange: NSRange,
+        markedText: String,
+        markedSelectedRange: NSRange
+    ) {
+        self.cellPath = cellPath
+        self.baseReplacementRange = baseReplacementRange
+        self.markedText = markedText
+        self.markedSelectedRange = markedSelectedRange
+    }
+}
+
+public enum CanvasPointerDownOutcome: Equatable {
+    case none
+    case changedSelection
+    case startedPan
+    case startedPhotoResize
+    case startedColumnDividerOrClick
+    case startedFoldPeek
+    case toggledCheckbox
+    case requestedCommand(String)
+    case openedInternalLink
+    case openedExternalLink(String)
+    case updatedInlineCaret
+}
+
+public enum CanvasPointerUpOutcome: Equatable {
+    case none
+    case committedPhotoResize
+    case committedColumnResize
+    case finishedFoldPeek(mutated: Bool)
+    case committedCellDrag(mutated: Bool)
+    case toggledMultiSelection
+    case beganInlineEdit
+    case openedInternalLink
+    case openedExternalLink(String)
+    case finishedSelection
+}
+
+// MARK: - CanvasInteractionController
+
+@MainActor
+public final class CanvasInteractionController {
+
+    // MARK: - Internal State Structs
+
+    private struct LayoutCacheKey: Equatable {
+        var documentID: String
+        var revision: Int
+        var viewPath: CellPath
+        var viewOptions: ViewOptions
+        var filtered: Set<CellPath>?
+        var activeEditPath: CellPath?
+        var composingCellPath: CellPath?
+        var composingPreviewText: String?
+    }
+
+    private struct ViewportStateKey: Hashable {
+        let documentID: String
+        let viewPath: CellPath
+    }
+
+    private struct SavedViewportState: Equatable {
+        var scrollX: Double
+        var scrollY: Double
+        var overscrollX: Double
+        var overscrollY: Double
+    }
+
+    private struct CameraTransition {
+        var from: CanvasCamera
+        var to: CanvasCamera
+        var startTime: CFTimeInterval
+        var duration: CFTimeInterval
+    }
+
+    private struct PhotoResizeSession {
+        var cellPath: CellPath
+        var picture: Picture
+        var handle: PictureResizeHandle
+        var initialRect: CGRect
+        var startDocPoint: CGPoint
+        var startViewPoint: CGPoint
+        var displayScale: Double
+        var maxScale: Double
+        var axisX: Double
+        var axisY: Double
+        var fixedX: Double
+        var fixedY: Double
+        var currentNextScale: Double
+        var moved: Bool
+    }
+
+    private struct ColumnDividerDragSession {
+        var gridPath: CellPath
+        var col: Int
+        var startViewPoint: CGPoint
+        var startDocX: Double
+        var initialWidth: Int
+        var currentWidth: Int
+        var didDrag: Bool
+        var didMutate: Bool
+        var downModifiers: NSEvent.ModifierFlags
+    }
+
+    private struct FoldPeekSession {
+        var rootPath: CellPath
+        var unfoldedPaths: [CellPath]
+        var startTime: CFTimeInterval
+    }
+
+    private enum CellDragKind: Equatable {
+        case range
+        case knob
+        case move
+        case copy
+        case none
+    }
+
+    private struct CellDragSession {
+        var start: GridSelection
+        var startViewPoint: CGPoint
+        var kind: CellDragKind
+        var moved: Bool
+        var before: [GridSelection]
+        var clickCaretUTF16: Int?
+        var pendingLink: (target: String, internalLink: Bool)?
+    }
+
+    private enum ActiveDrag {
+        case none
+        case panning(lastViewPoint: CGPoint)
+        case photoResize(PhotoResizeSession)
+        case columnDivider(ColumnDividerDragSession)
+        case foldPeek(FoldPeekSession)
+        case textSelection(cellPath: CellPath, anchorUTF16: Int)
+        case cellDrag(CellDragSession)
+    }
+
+    // MARK: - Constants
+
+    public static let zoomAnimationDuration: CFTimeInterval = 0.13
+    private static let logZoomStep: Double = log(1.4)
+    private static let edgeStripInset: Double = 10.0
+
+    // MARK: - Public Observable Properties
+
+    public private(set) var document: SheetDocument
+    public private(set) var configuration: CanvasHostConfiguration
+    public private(set) var viewportSize: CGSize
+    public var contentsScale: CGFloat
+
+    public private(set) var targetCamera: CanvasCamera = CanvasCamera()
+    public private(set) var hoveredPath: CellPath? = nil
+    public private(set) var imeState: IMECompositionState? = nil
+    public private(set) var picturePreview: PictureResizePreview? = nil
+    public private(set) var dragIndicator: DragDropIndicator? = nil
+    public var externalDragIndicator: DragDropIndicator? = nil
+
+    public private(set) var layoutComputationCount: Int = 0
+
+    // MARK: - Private Camera & Gesture Fields
+
+    private var cachedLayoutKey: LayoutCacheKey? = nil
+    private var cachedLayoutRoot: LayoutBox? = nil
+    private var cachedDisplaySheet: Sheet? = nil
+
+    private var scrollX: Double = 0.0
+    private var scrollY: Double = 0.0
+    private var overscrollX: Double = 0.0
+    private var overscrollY: Double = 0.0
+    private var savedViewports: [ViewportStateKey: SavedViewportState] = [:]
+    private var currentViewportKey: ViewportStateKey
+
+    private var lastObservedSelection: GridSelection?
+    private var lastObservedDocumentID: String
+    private var lastObservedViewPath: CellPath
+    private var lastObservedCentered: Bool
+    private var lastObservedScaled: Bool
+
+    private var cameraTransition: CameraTransition? = nil
+    private var lastTransitionCamera: CanvasCamera? = nil
+
+    private var pinchTicks: Double = 0.0
+    private var wheelTicks: Double = 0.0
+    private var activeDrag: ActiveDrag = .none
+    private var edgeAutoScrollPoint: CGPoint? = nil
+    private var lastEdgeScrollTimestamp: CFTimeInterval = 0.0
+    private var foldSelectionHistory: [GridSelection?] = []
+
+    // MARK: - Initialization
+
+    public init(
+        document: SheetDocument,
+        configuration: CanvasHostConfiguration = CanvasHostConfiguration(),
+        viewportSize: CGSize = CGSize(width: 800, height: 600),
+        contentsScale: CGFloat = 2.0
+    ) {
+        self.document = document
+        self.configuration = configuration
+        self.viewportSize = CGSize(
+            width: max(1.0, viewportSize.width),
+            height: max(1.0, viewportSize.height)
+        )
+        self.contentsScale = max(1.0, contentsScale)
+        self.currentViewportKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
+        self.lastObservedSelection = document.doc.selection
+        self.lastObservedDocumentID = document.id
+        self.lastObservedViewPath = document.doc.view
+        self.lastObservedCentered = configuration.viewOptions.centered
+        self.lastObservedScaled = configuration.viewOptions.scaled
+        recomputeTargetCamera()
+    }
+
+    // MARK: - Camera & Animation Queries
+
+    public var isAnimatingCamera: Bool {
+        cameraTransition != nil
+    }
+
+    public var isEdgeAutoScrolling: Bool {
+        edgeAutoScrollPoint != nil
+    }
+
+    public var isResizingPhoto: Bool {
+        if case .photoResize = activeDrag { return true }
+        return false
+    }
+
+    public var presentedCamera: CanvasCamera {
+        lastTransitionCamera ?? targetCamera
+    }
+
+    // MARK: - Document, Configuration & Viewport Synchronization
+
+    public func updateViewportSize(_ newSize: CGSize) {
+        let clamped = CGSize(width: max(1.0, newSize.width), height: max(1.0, newSize.height))
+        guard clamped != viewportSize else { return }
+        viewportSize = clamped
+        recomputeTargetCamera(clampScroll: true)
+    }
+
+    public func syncDocumentAndConfiguration(
+        document nextDocument: SheetDocument,
+        configuration nextConfiguration: CanvasHostConfiguration
+    ) {
+        let docChanged = (nextDocument.id != lastObservedDocumentID) || (nextDocument !== document)
+        if docChanged {
+            persistCurrentViewportState()
+            cancelActiveDrag(restoreSelection: false)
+            imeState = nil
+            hoveredPath = nil
+        }
+
+        self.document = nextDocument
+        self.configuration = nextConfiguration
+
+        if let ime = imeState, (nextDocument.editing == nil || nextDocument.onePath != ime.cellPath) {
+            imeState = nil
+        }
+
+        let nextKey = ViewportStateKey(documentID: nextDocument.id, viewPath: nextDocument.doc.view)
+        let viewChanged = (nextKey != currentViewportKey)
+        let optionsChanged = (nextConfiguration.viewOptions.centered != lastObservedCentered)
+            || (nextConfiguration.viewOptions.scaled != lastObservedScaled)
+
+        if viewChanged {
+            if !docChanged {
+                persistViewportState(for: currentViewportKey)
+            }
+            currentViewportKey = nextKey
+            restoreViewportState(for: nextKey)
+        } else if optionsChanged {
+            overscrollX = 0.0
+            overscrollY = 0.0
+            recomputeTargetCamera(clampScroll: true, animateFrom: presentedCamera)
+        } else {
+            recomputeTargetCamera(clampScroll: true)
+        }
+
+        let selectionChanged = (nextDocument.doc.selection != lastObservedSelection)
+        lastObservedDocumentID = nextDocument.id
+        lastObservedViewPath = nextDocument.doc.view
+        lastObservedCentered = nextConfiguration.viewOptions.centered
+        lastObservedScaled = nextConfiguration.viewOptions.scaled
+        lastObservedSelection = nextDocument.doc.selection
+
+        if selectionChanged && !docChanged && !isDraggingSelectionOrPhoto {
+            revealSelection(animated: true)
+        }
+    }
+
+    private var isDraggingSelectionOrPhoto: Bool {
+        switch activeDrag {
+        case .none:
+            return false
+        default:
+            return true
+        }
+    }
+
+    // MARK: - Layout Caching & IME Composed Sheet Preview
+
+    public func currentEffectiveEditingText() -> String? {
+        guard let baseText = document.one?.text else { return nil }
+        guard let ime = imeState, ime.cellPath == document.onePath else {
+            return baseText
+        }
+        return Self.applyingIMEComposition(ime, to: baseText)
+    }
+
+    private static func applyingIMEComposition(_ ime: IMECompositionState, to baseText: String) -> String {
+        let units = Array(baseText.utf16)
+        let start = max(0, min(units.count, ime.baseReplacementRange.location))
+        let end = max(start, min(units.count, ime.baseReplacementRange.location + max(0, ime.baseReplacementRange.length)))
+        let prefix = String(utf16CodeUnits: Array(units[0..<start]), count: start)
+        let suffix = String(utf16CodeUnits: Array(units[end..<units.count]), count: units.count - end)
+        return prefix + ime.markedText + suffix
+    }
+
+    private func makeLayoutCacheKey() -> LayoutCacheKey {
+        let activeEditPath: CellPath? = (document.editing != nil) ? document.onePath : nil
+        let composingPath: CellPath?
+        let composingPreview: String?
+        if let ime = imeState, ime.cellPath == activeEditPath, let base = document.one?.text {
+            composingPath = ime.cellPath
+            composingPreview = Self.applyingIMEComposition(ime, to: base)
+        } else {
+            composingPath = nil
+            composingPreview = nil
+        }
+        return LayoutCacheKey(
+            documentID: document.id,
+            revision: document.revision,
+            viewPath: document.doc.view,
+            viewOptions: configuration.viewOptions,
+            filtered: document.filtered,
+            activeEditPath: activeEditPath,
+            composingCellPath: composingPath,
+            composingPreviewText: composingPreview
+        )
+    }
+
+    public func currentDisplaySheet() -> Sheet {
+        _ = currentLayout()
+        return cachedDisplaySheet ?? document.doc
+    }
+
+    @discardableResult
+    public func currentLayout() -> LayoutBox {
+        let key = makeLayoutCacheKey()
+        if let existingKey = cachedLayoutKey,
+           let existingLayout = cachedLayoutRoot,
+           existingKey == key {
+            return existingLayout
+        }
+
+        var displaySheet = document.doc
+        if let ime = imeState,
+           let composingPath = key.composingCellPath,
+           let baseCell = displaySheet.cell(at: composingPath) {
+            let startScalar = TreeSheetsTextNavigation.scalarOffset(
+                in: baseCell.text,
+                fromUTF16: ime.baseReplacementRange.location
+            )
+            let endScalar = TreeSheetsTextNavigation.scalarOffset(
+                in: baseCell.text,
+                fromUTF16: ime.baseReplacementRange.location + max(0, ime.baseReplacementRange.length)
+            )
+            displaySheet.root.modifyCell(at: composingPath) { cell in
+                TreeSheetsRichText.replaceText(
+                    &cell,
+                    start: startScalar,
+                    length: max(0, endScalar - startScalar),
+                    inserted: ime.markedText,
+                    typing: true
+                )
+            }
+        }
+
+        let formulas = document.evaluatedFormulas()
+        let computed = TreeSheetsLayout.layout(
+            sheet: displaySheet,
+            options: configuration.viewOptions,
+            filter: document.filtered,
+            formulaResults: formulas
+        )
+
+        layoutComputationCount += 1
+        cachedLayoutKey = key
+        cachedLayoutRoot = computed
+        cachedDisplaySheet = displaySheet
+        return computed
+    }
+
+    // MARK: - Scene Construction
+
+    public func inlineEditRenderState(caretVisible: Bool) -> InlineEditRenderState? {
+        guard let edit = document.editing,
+              let editPath = document.onePath else {
+            return nil
+        }
+        if let ime = imeState, ime.cellPath == editPath, let composed = currentEffectiveEditingText() {
+            let markedStartUTF16 = max(0, min(composed.utf16.count, ime.baseReplacementRange.location))
+            let markedEndUTF16 = max(markedStartUTF16, min(composed.utf16.count, markedStartUTF16 + ime.markedText.utf16.count))
+            let selStartUTF16 = max(
+                markedStartUTF16,
+                min(markedEndUTF16, markedStartUTF16 + max(0, ime.markedSelectedRange.location))
+            )
+            let selEndUTF16 = max(
+                selStartUTF16,
+                min(markedEndUTF16, selStartUTF16 + max(0, ime.markedSelectedRange.length))
+            )
+            let markedStartScalar = TreeSheetsTextNavigation.scalarOffset(in: composed, fromUTF16: markedStartUTF16)
+            let markedEndScalar = TreeSheetsTextNavigation.scalarOffset(in: composed, fromUTF16: markedEndUTF16)
+            let caretStartScalar = TreeSheetsTextNavigation.scalarOffset(in: composed, fromUTF16: selStartUTF16)
+            let caretEndScalar = TreeSheetsTextNavigation.scalarOffset(in: composed, fromUTF16: selEndUTF16)
+            return InlineEditRenderState(
+                cellPath: editPath,
+                scalarStart: caretStartScalar,
+                scalarEnd: caretEndScalar,
+                markedScalarRange: markedStartScalar..<markedEndScalar,
+                caretVisible: caretVisible
+            )
+        }
+
+        guard let baseText = document.one?.text else { return nil }
+        let sStart = TreeSheetsTextNavigation.scalarOffset(in: baseText, fromUTF16: edit.caret.start)
+        let sEnd = TreeSheetsTextNavigation.scalarOffset(in: baseText, fromUTF16: edit.caret.end)
+        return InlineEditRenderState(
+            cellPath: editPath,
+            scalarStart: sStart,
+            scalarEnd: sEnd,
+            markedScalarRange: nil,
+            caretVisible: caretVisible
+        )
+    }
+
+    public func buildRenderScene(caretVisible: Bool) -> CanvasRenderScene {
+        let layoutRoot = currentLayout()
+        let displaySheet = cachedDisplaySheet ?? document.doc
+
+        let effectiveExtras: [GridSelection]
+        if case .cellDrag(let drag) = activeDrag, drag.kind == .move, !drag.moved {
+            effectiveExtras = drag.before.filter { $0 != displaySheet.selection }
+        } else {
+            effectiveExtras = document.extraSelections
+        }
+
+        return CanvasRenderScene(
+            sheet: displaySheet,
+            layoutRoot: layoutRoot,
+            options: configuration.viewOptions,
+            viewportSize: viewportSize,
+            contentsScale: contentsScale,
+            camera: presentedCamera,
+            extraSelections: effectiveExtras,
+            hoveredPath: hoveredPath,
+            inlineEdit: inlineEditRenderState(caretVisible: caretVisible),
+            picturePreview: picturePreview,
+            dragIndicator: dragIndicator ?? externalDragIndicator,
+            canvasBackground: displaySheet.root.background
+        )
+    }
+
+    // MARK: - Camera Geometry, Centering, Fit-Scaling & Transitions
+
+    private func cameraMetrics(for layoutRoot: LayoutBox) -> (
+        zoom: Double,
+        baseOriginX: Double,
+        baseOriginY: Double,
+        maxScrollX: Double,
+        maxScrollY: Double
+    ) {
+        let docSize = TreeSheetsLayout.documentSize(for: layoutRoot)
+        let docW = max(1.0, Double(docSize.width))
+        let docH = max(1.0, Double(docSize.height))
+        let vpW = max(1.0, Double(viewportSize.width))
+        let vpH = max(1.0, Double(viewportSize.height))
+
+        let opts = configuration.viewOptions
+        let zoom: Double
+        if opts.scaled {
+            zoom = max(0.05, min(64.0, min(vpW / docW, vpH / docH)))
+        } else {
+            zoom = 1.0
+        }
+
+        let scaledW = docW * zoom
+        let scaledH = docH * zoom
+        let baseOriginX = opts.centered ? max(0.0, floor((vpW - scaledW) * 0.5)) : 0.0
+        let baseOriginY = opts.centered ? max(0.0, floor((vpH - scaledH) * 0.5)) : 0.0
+        let maxScrollX = max(0.0, ceil(scaledW) - vpW)
+        let maxScrollY = max(0.0, ceil(scaledH) - vpH)
+        return (zoom, baseOriginX, baseOriginY, maxScrollX, maxScrollY)
+    }
+
+    private func recomputeTargetCamera(clampScroll: Bool = true, animateFrom: CanvasCamera? = nil) {
+        let layoutRoot = currentLayout()
+        let metrics = cameraMetrics(for: layoutRoot)
+        if clampScroll {
+            scrollX = min(metrics.maxScrollX, max(0.0, scrollX))
+            scrollY = min(metrics.maxScrollY, max(0.0, scrollY))
+        }
+        let nextTarget = CanvasCamera(
+            panX: metrics.baseOriginX - scrollX + overscrollX,
+            panY: metrics.baseOriginY - scrollY + overscrollY,
+            zoom: metrics.zoom
+        )
+        targetCamera = nextTarget
+        persistCurrentViewportState()
+
+        if let startCam = animateFrom, !Self.camerasNearlyEqual(startCam, nextTarget) {
+            beginCameraTransition(from: startCam, to: nextTarget)
+        } else if cameraTransition == nil {
+            lastTransitionCamera = nil
+        } else {
+            cameraTransition?.to = nextTarget
+        }
+    }
+
+    private static func camerasNearlyEqual(_ a: CanvasCamera, _ b: CanvasCamera) -> Bool {
+        abs(a.panX - b.panX) < 0.25 && abs(a.panY - b.panY) < 0.25 && abs(a.zoom - b.zoom) < 1e-4
+    }
+
+    private func beginCameraTransition(
+        from start: CanvasCamera,
+        to end: CanvasCamera,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        if Self.camerasNearlyEqual(start, end) {
+            cameraTransition = nil
+            lastTransitionCamera = nil
+            return
+        }
+        cameraTransition = CameraTransition(
+            from: start,
+            to: end,
+            startTime: now,
+            duration: Self.zoomAnimationDuration
+        )
+        lastTransitionCamera = start
+    }
+
+    public func stopCameraAnimationImmediately() {
+        cameraTransition = nil
+        lastTransitionCamera = nil
+    }
+
+    private func persistCurrentViewportState() {
+        let key = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
+        currentViewportKey = key
+        persistViewportState(for: key)
+    }
+
+    private func persistViewportState(for key: ViewportStateKey) {
+        savedViewports[key] = SavedViewportState(
+            scrollX: scrollX,
+            scrollY: scrollY,
+            overscrollX: overscrollX,
+            overscrollY: overscrollY
+        )
+    }
+
+    private func restoreViewportState(for key: ViewportStateKey) {
+        if let saved = savedViewports[key] {
+            scrollX = saved.scrollX
+            scrollY = saved.scrollY
+            overscrollX = saved.overscrollX
+            overscrollY = saved.overscrollY
+        } else {
+            scrollX = 0.0
+            scrollY = 0.0
+            overscrollX = 0.0
+            overscrollY = 0.0
+        }
+        recomputeTargetCamera(clampScroll: true)
+    }
+
+    private static func scrollAxis(
+        position: Double,
+        offset: Double,
+        delta: Double,
+        limit: Double
+    ) -> (position: Double, offset: Double) {
+        let clamp: (Double, Double, Double) -> Double = { v, lo, hi in min(hi, max(lo, v)) }
+        let desired = position - offset + delta
+        let overflow = clamp(desired, 0.0, limit) - desired
+        let nextOffset = clamp(overflow, min(0.0, offset), max(0.0, offset))
+        let nextPos = clamp(desired + nextOffset, 0.0, limit)
+        return (nextPos, nextOffset)
+    }
+
+    /// Scrolls the viewport in document-scroll direction (`dx > 0` scrolls right, `dy > 0` scrolls down),
+    /// consuming any pointer-anchored overscroll offset first (`viewport.ts` parity).
+    public func scrollBy(dx: Double, dy: Double, animated: Bool = false) {
+        guard dx != 0.0 || dy != 0.0 else { return }
+        let previousPresented = presentedCamera
+        let layoutRoot = currentLayout()
+        let metrics = cameraMetrics(for: layoutRoot)
+
+        if overscrollX == 0.0 && overscrollY == 0.0 {
+            scrollX = min(metrics.maxScrollX, max(0.0, scrollX + dx))
+            scrollY = min(metrics.maxScrollY, max(0.0, scrollY + dy))
+        } else {
+            let (nx, ox) = Self.scrollAxis(position: scrollX, offset: overscrollX, delta: dx, limit: metrics.maxScrollX)
+            let (ny, oy) = Self.scrollAxis(position: scrollY, offset: overscrollY, delta: dy, limit: metrics.maxScrollY)
+            scrollX = nx
+            overscrollX = ox
+            scrollY = ny
+            overscrollY = oy
+        }
+
+        if !animated {
+            stopCameraAnimationImmediately()
+        }
+        recomputeTargetCamera(clampScroll: true, animateFrom: animated ? previousPresented : nil)
+    }
+
+    /// Pans the camera directly by screen-space translation (`screenDeltaX > 0` shifts sheet right).
+    public func panBy(screenDeltaX: Double, screenDeltaY: Double) {
+        scrollBy(dx: -screenDeltaX, dy: -screenDeltaY, animated: false)
+    }
+
+    /// Smoothly pans the camera whenever keyboard navigation moves `doc.selection` (or active inline caret)
+    /// outside the visible viewport (`Canvas.tsx` `revealSelection` parity).
+    public func revealSelection(animated: Bool = true) {
+        guard !isResizingPhoto else { return }
+        let layoutRoot = currentLayout()
+        recomputeTargetCamera(clampScroll: true)
+
+        let vpW = max(1.0, Double(viewportSize.width))
+        let vpH = max(1.0, Double(viewportSize.height))
+        let z = targetCamera.zoom
+
+        // If inline editing, prioritize revealing the active caret beam inside the edited cell.
+        let docRectToReveal: CGRect?
+        if let edit = inlineEditRenderState(caretVisible: true),
+           let editBox = TreeSheetsLayout.box(for: edit.cellPath, in: layoutRoot) {
+            let caret = TreeSheetsLayout.caretRect(
+                in: editBox,
+                scalarIndex: edit.scalarEnd,
+                options: configuration.viewOptions
+            )
+            docRectToReveal = caret.insetBy(dx: -8.0, dy: -6.0)
+        } else if let sel = document.doc.selection,
+                  let fullRect = TreeSheetsLayout.selectionRect(for: sel, in: layoutRoot, sheet: document.doc) {
+            var hRect = fullRect
+            var vRect = fullRect
+            if sel.w > 0 && sel.h > 0 && (Double(fullRect.width) * z > vpW || Double(fullRect.height) * z > vpH) {
+                let cornerSel = GridSelection(
+                    grid: sel.grid,
+                    x: document.selectionDirection.0 > 0 ? (sel.x + sel.w - 1) : sel.x,
+                    y: document.selectionDirection.1 > 0 ? (sel.y + sel.h - 1) : sel.y,
+                    w: 1,
+                    h: 1
+                )
+                if let cornerRect = TreeSheetsLayout.selectionRect(for: cornerSel, in: layoutRoot, sheet: document.doc) {
+                    if Double(fullRect.width) * z > vpW { hRect = cornerRect }
+                    if Double(fullRect.height) * z > vpH { vRect = cornerRect }
+                }
+            }
+            docRectToReveal = CGRect(
+                x: hRect.minX,
+                y: vRect.minY,
+                width: max(2.0, hRect.width),
+                height: max(2.0, vRect.height)
+            ).insetBy(dx: -6.0, dy: -6.0)
+        } else {
+            docRectToReveal = nil
+        }
+
+        guard let targetDocRect = docRectToReveal else {
+            lastObservedSelection = document.doc.selection
+            return
+        }
+
+        let screenRect = targetCamera.documentToScreen(targetDocRect)
+        let revealAxis: (Double, Double, Double) -> Double = { pos, size, viewport in
+            if size > viewport || pos < 0.0 {
+                return pos
+            }
+            return max(0.0, pos + size - viewport)
+        }
+
+        let dx = revealAxis(Double(screenRect.minX), Double(screenRect.width), vpW)
+        let dy = revealAxis(Double(screenRect.minY), Double(screenRect.height), vpH)
+        lastObservedSelection = document.doc.selection
+
+        if abs(dx) > 0.5 || abs(dy) > 0.5 {
+            scrollBy(dx: dx, dy: dy, animated: animated)
+        }
+    }
+
+    // MARK: - Pointer-Anchored Hierarchy Zoom & Smooth 130ms Transition
+
+    @discardableResult
+    public func zoomSteps(at viewPoint: CGPoint, steps: Int, animated: Bool = true) -> Bool {
+        guard steps != 0, !isResizingPhoto else { return false }
+        if imeState != nil {
+            cancelMarkedText()
+        }
+        document.finish()
+
+        let dir = steps > 0 ? 1 : -1
+        var anyZoomed = false
+
+        for _ in 0..<abs(steps) {
+            let oldLayout = currentLayout()
+            recomputeTargetCamera(clampScroll: true)
+            let docPoint = presentedCamera.screenToDocument(viewPoint)
+            let oldView = document.doc.view
+            persistViewportState(for: ViewportStateKey(documentID: document.id, viewPath: oldView))
+
+            let hitPos = TreeSheetsLayout.hitTestSelection(
+                in: oldLayout,
+                sheet: document.doc,
+                at: docPoint,
+                thinEnabled: false
+            )
+
+            // Choose which cell to anchor and (for zoom-in) enter under cursor
+            var anchorPath: CellPath? = nil
+            if let hitPos, hitPos.w == 1, hitPos.h == 1,
+               let g = document.doc.cell(at: hitPos.grid)?.grid {
+                let hitCellPath = hitPos.grid + [hitPos.y * g.cols + hitPos.x]
+                let hitCell = document.doc.cell(at: hitCellPath)
+                let hitCanZoomIn = (hitCell?.grid != nil) || (hitPos.grid.count > oldView.count)
+                if configuration.hoverZoom || dir < 0 || hitCanZoomIn || document.doc.selection == nil {
+                    anchorPath = hitCellPath
+                    if dir > 0 && (configuration.hoverZoom || hitCanZoomIn) && document.doc.selection != hitPos {
+                        document.choose(hitPos)
+                    }
+                }
+            }
+            if anchorPath == nil {
+                anchorPath = document.onePath ?? document.doc.selection?.grid
+            }
+
+            var anchorFraction: (path: CellPath, fx: Double, fy: Double)? = nil
+            if let ap = anchorPath,
+               let anchorBox = TreeSheetsLayout.box(for: ap, in: oldLayout) {
+                let fx = anchorBox.w > 0.0 ? (Double(docPoint.x) - anchorBox.x) / anchorBox.w : 0.5
+                let fy = anchorBox.h > 0.0 ? (Double(docPoint.y) - anchorBox.y) / anchorBox.h : 0.5
+                anchorFraction = (ap, fx, fy)
+            }
+
+            guard document.zoom(dir) else {
+                break
+            }
+            anyZoomed = true
+
+            let newLayout = currentLayout()
+            let metrics = cameraMetrics(for: newLayout)
+            currentViewportKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
+            lastObservedViewPath = document.doc.view
+            lastObservedSelection = document.doc.selection
+
+            // Anchor the hovered/zoomed cell's relative `(fx, fy)` right under `viewPoint`
+            var resolvedAnchorDocPoint: CGPoint? = nil
+            if let af = anchorFraction,
+               let newBox = TreeSheetsLayout.box(for: af.path, in: newLayout) {
+                resolvedAnchorDocPoint = CGPoint(
+                    x: newBox.x + af.fx * newBox.w,
+                    y: newBox.y + af.fy * newBox.h
+                )
+            } else if dir < 0, !oldView.isEmpty,
+                      let oldViewBox = TreeSheetsLayout.box(for: oldView, in: newLayout) {
+                resolvedAnchorDocPoint = CGPoint(x: oldViewBox.frame.midX, y: oldViewBox.frame.midY)
+            }
+
+            if let anchorDoc = resolvedAnchorDocPoint {
+                let desiredPanX = Double(viewPoint.x) - Double(anchorDoc.x) * metrics.zoom
+                let desiredPanY = Double(viewPoint.y) - Double(anchorDoc.y) * metrics.zoom
+                let desiredScrollX = metrics.baseOriginX - desiredPanX
+                let desiredScrollY = metrics.baseOriginY - desiredPanY
+                scrollX = min(metrics.maxScrollX, max(0.0, desiredScrollX))
+                scrollY = min(metrics.maxScrollY, max(0.0, desiredScrollY))
+                overscrollX = scrollX - desiredScrollX
+                overscrollY = scrollY - desiredScrollY
+            } else {
+                restoreViewportState(for: currentViewportKey)
+            }
+
+            recomputeTargetCamera(clampScroll: true)
+
+            if animated {
+                let scaleFactor = dir > 0 ? 0.78 : 1.28
+                let startZoom = max(0.05, min(64.0, targetCamera.zoom * scaleFactor))
+                let ratio = startZoom / max(1e-6, targetCamera.zoom)
+                let cx = Double(viewPoint.x)
+                let cy = Double(viewPoint.y)
+                let startCam = CanvasCamera(
+                    panX: cx - (cx - targetCamera.panX) * ratio,
+                    panY: cy - (cy - targetCamera.panY) * ratio,
+                    zoom: startZoom
+                )
+                beginCameraTransition(from: startCam, to: targetCamera)
+            } else {
+                stopCameraAnimationImmediately()
+            }
+        }
+
+        return anyZoomed
+    }
+
+    // MARK: - Trackpad Pinch & Scroll Wheel Gestures
+
+    @discardableResult
+    public func handleMagnify(
+        magnification: Double,
+        at viewPoint: CGPoint,
+        phase: NSEvent.Phase,
+        animated: Bool = true
+    ) -> Bool {
+        guard !isResizingPhoto else { return false }
+        if phase.contains(.began) {
+            pinchTicks = 0.0
+        }
+        defer {
+            if phase.contains(.ended) || phase.contains(.cancelled) {
+                pinchTicks = 0.0
+            }
+        }
+        guard magnification.isFinite else { return false }
+        let ratio = max(0.05, 1.0 + magnification)
+        let logRatio = log(ratio)
+        pinchTicks += logRatio / Self.logZoomStep
+        let eps = pinchTicks >= 0 ? 1e-9 : -1e-9
+        let steps = Int((pinchTicks + eps).rounded(.towardZero))
+        guard steps != 0 else { return false }
+        pinchTicks -= Double(steps)
+        return zoomSteps(at: viewPoint, steps: steps, animated: animated)
+    }
+
+    public func handleScrollWheel(
+        deltaX: Double,
+        deltaY: Double,
+        hasPreciseDeltas: Bool,
+        modifiers: NSEvent.ModifierFlags,
+        at viewPoint: CGPoint
+    ) -> CanvasWheelOutcome {
+        guard !isResizingPhoto else { return .none }
+        let cmd = modifiers.contains(.command) || modifiers.contains(.control)
+        let opt = modifiers.contains(.option)
+        let shift = modifiers.contains(.shift)
+        // macOS HID swaps vertical mouse-wheel deltas into horizontal deltaX when Shift is held.
+        let effectiveActionDeltaY = (shift && deltaY == 0.0) ? deltaX : deltaY
+
+        // Plain two-finger trackpad scroll / wheel pan when modifiers match pan mode
+        if effectiveActionDeltaY == 0.0 || (!opt && !shift && cmd == configuration.zoomWheel) {
+            let factor = hasPreciseDeltas ? 1.0 : 16.0
+            let panDX = deltaX * factor
+            let panDY = deltaY * factor
+            guard panDX != 0.0 || panDY != 0.0 else { return .none }
+            panBy(screenDeltaX: panDX, screenDeltaY: panDY)
+            updateHover(at: viewPoint)
+            return .panned
+        }
+
+        let unit: Double = hasPreciseDeltas ? 36.0 : 3.0
+        wheelTicks += effectiveActionDeltaY / unit
+        let eps = wheelTicks >= 0 ? 1e-9 : -1e-9
+        let steps = Int((wheelTicks + eps).rounded(.towardZero))
+        guard steps != 0 else { return .none }
+        wheelTicks -= Double(steps)
+
+        if opt {
+            document.resize(.width, steps: steps, recursive: !cmd, wheel: true)
+            recomputeTargetCamera(clampScroll: true)
+            return .resizedWidth
+        }
+        if shift {
+            document.resize(.text, steps: steps, recursive: !cmd, wheel: true)
+            recomputeTargetCamera(clampScroll: true)
+            return .resizedText
+        }
+        return zoomSteps(at: viewPoint, steps: steps, animated: true) ? .zoomed : .none
+    }
+
+    public func handleModifierFlagsChanged(_ flags: NSEvent.ModifierFlags) -> Bool {
+        if !flags.contains(.option) && !flags.contains(.shift) {
+            if document.endResize() {
+                revealSelection(animated: true)
+                return true
+            }
+        }
+        return false
+    }
+
+    // MARK: - Animation & Edge Auto-Scroll DisplayLink Tick
+
+    /// Advances smooth camera transitions and edge auto-scrolling at `timestamp`.
+    /// Returns `true` when visual state changed and a Metal frame should be rendered.
+    @discardableResult
+    public func tickAnimation(at timestamp: CFTimeInterval) -> Bool {
+        var didChange = false
+
+        if let trans = cameraTransition {
+            let elapsed = max(0.0, timestamp - trans.startTime)
+            let u = min(1.0, elapsed / max(0.001, trans.duration))
+            if u >= 1.0 {
+                cameraTransition = nil
+                lastTransitionCamera = nil
+                didChange = true
+            } else {
+                // Fast critically-damped ease-out curve with immediate frame-1 responsiveness and zero overshoot
+                let t = 1.0 - pow(1.0 - u, 3.5)
+                let panX = trans.from.panX + (trans.to.panX - trans.from.panX) * t
+                let panY = trans.from.panY + (trans.to.panY - trans.from.panY) * t
+                let zoom = trans.from.zoom + (trans.to.zoom - trans.from.zoom) * t
+                lastTransitionCamera = CanvasCamera(panX: panX, panY: panY, zoom: zoom)
+                didChange = true
+            }
+        }
+
+        if let edgePt = edgeAutoScrollPoint {
+            let dt: Double
+            if lastEdgeScrollTimestamp > 0 {
+                dt = min(0.05, max(0.004, timestamp - lastEdgeScrollTimestamp))
+            } else {
+                dt = 1.0 / 60.0
+            }
+            lastEdgeScrollTimestamp = timestamp
+            if performEdgeAutoScrollStep(cursorViewPoint: edgePt, dt: dt) {
+                didChange = true
+            }
+        }
+
+        return didChange
+    }
+
+    // MARK: - IME Composition Operations
+
+    public func setMarkedText(
+        _ rawString: String,
+        selectedRange: NSRange,
+        replacementRange: NSRange
+    ) {
+        let cleaned = cleanTreeSheetsText(rawString)
+
+        if document.editing == nil {
+            guard document.doc.selection != nil else { return }
+            if cleaned.isEmpty { return }
+            document.begin(.all)
+        }
+
+        guard let editPath = document.onePath,
+              let editState = document.editing,
+              let baseText = document.one?.text else {
+            imeState = nil
+            return
+        }
+
+        let baseCount = baseText.utf16.count
+        let baseRange: NSRange
+
+        if let prior = imeState, prior.cellPath == editPath {
+            if replacementRange.location != NSNotFound {
+                baseRange = Self.mapRangeToBase(replacementRange, priorIME: prior, baseUTF16Count: baseCount)
+            } else {
+                baseRange = prior.baseReplacementRange
+            }
+        } else if replacementRange.location != NSNotFound {
+            let loc = max(0, min(baseCount, replacementRange.location))
+            let len = max(0, min(baseCount - loc, replacementRange.length))
+            baseRange = NSRange(location: loc, length: len)
+        } else {
+            let loc = max(0, min(baseCount, editState.caret.start))
+            let end = max(loc, min(baseCount, editState.caret.end))
+            baseRange = NSRange(location: loc, length: end - loc)
+        }
+
+        if cleaned.isEmpty {
+            imeState = nil
+            return
+        }
+
+        let markedCount = cleaned.utf16.count
+        let selLoc: Int
+        let selLen: Int
+        if selectedRange.location == NSNotFound {
+            selLoc = markedCount
+            selLen = 0
+        } else {
+            selLoc = max(0, min(markedCount, selectedRange.location))
+            selLen = max(0, min(markedCount - selLoc, selectedRange.length))
+        }
+
+        imeState = IMECompositionState(
+            cellPath: editPath,
+            baseReplacementRange: baseRange,
+            markedText: cleaned,
+            markedSelectedRange: NSRange(location: selLoc, length: selLen)
+        )
+    }
+
+    /// Commits any pending marked text as normal text (`NSTextInputClient.unmarkText` contract).
+    @discardableResult
+    public func unmarkText() -> Bool {
+        guard let prior = imeState else { return false }
+        return commitInsertedText(prior.markedText, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    /// Discards active marked text WITHOUT mutating `document` (used on Escape during composition).
+    public func cancelMarkedText() {
+        imeState = nil
+    }
+
+    /// Commits inserted text from `NSTextInputClient.insertText(_:replacementRange:)`.
+    @discardableResult
+    public func commitInsertedText(_ rawString: String, replacementRange: NSRange) -> Bool {
+        let cleaned = cleanTreeSheetsText(rawString)
+        let prior = imeState
+        imeState = nil
+
+        if document.editing == nil {
+            guard document.doc.selection != nil else { return false }
+            document.begin(.all, insert: cleaned)
+            recomputeTargetCamera(clampScroll: true)
+            revealSelection(animated: true)
+            return true
+        }
+
+        guard let editPath = document.onePath,
+              let baseText = document.one?.text else {
+            return false
+        }
+
+        let baseCount = baseText.utf16.count
+        let targetBaseRange: NSRange
+        if replacementRange.location != NSNotFound {
+            if let prior, prior.cellPath == editPath {
+                targetBaseRange = Self.mapRangeToBase(replacementRange, priorIME: prior, baseUTF16Count: baseCount)
+            } else {
+                let loc = max(0, min(baseCount, replacementRange.location))
+                let len = max(0, min(baseCount - loc, replacementRange.length))
+                targetBaseRange = NSRange(location: loc, length: len)
+            }
+        } else if let prior, prior.cellPath == editPath {
+            targetBaseRange = prior.baseReplacementRange
+        } else if let caret = document.editing?.caret {
+            let loc = max(0, min(baseCount, caret.start))
+            let end = max(loc, min(baseCount, caret.end))
+            targetBaseRange = NSRange(location: loc, length: end - loc)
+        } else {
+            targetBaseRange = NSRange(location: baseCount, length: 0)
+        }
+
+        document.editing?.caret = Caret(
+            start: targetBaseRange.location,
+            end: targetBaseRange.location + targetBaseRange.length,
+            backward: false
+        )
+        document.typeText(cleaned)
+        recomputeTargetCamera(clampScroll: true)
+        revealSelection(animated: true)
+        return true
+    }
+
+    private static func mapRangeToBase(
+        _ range: NSRange,
+        priorIME: IMECompositionState,
+        baseUTF16Count: Int
+    ) -> NSRange {
+        let mStart = priorIME.baseReplacementRange.location
+        let mEndInComposed = mStart + priorIME.markedText.utf16.count
+        let baseRepEnd = priorIME.baseReplacementRange.location + priorIME.baseReplacementRange.length
+
+        let rStart = max(0, range.location)
+        let rEnd = max(rStart, range.location + max(0, range.length))
+
+        let mappedStart: Int
+        if rStart <= mStart {
+            mappedStart = rStart
+        } else if rStart >= mEndInComposed {
+            mappedStart = rStart - priorIME.markedText.utf16.count + priorIME.baseReplacementRange.length
+        } else {
+            mappedStart = mStart
+        }
+
+        let mappedEnd: Int
+        if rEnd < mStart {
+            mappedEnd = rEnd
+        } else if rEnd >= mEndInComposed {
+            mappedEnd = rEnd - priorIME.markedText.utf16.count + priorIME.baseReplacementRange.length
+        } else if rEnd > mStart {
+            mappedEnd = baseRepEnd
+        } else {
+            mappedEnd = mStart
+        }
+
+        let clampedStart = max(0, min(baseUTF16Count, mappedStart))
+        let clampedEnd = max(clampedStart, min(baseUTF16Count, mappedEnd))
+        return NSRange(location: clampedStart, length: clampedEnd - clampedStart)
+    }
+
+    // MARK: - Hover & Cursor Resolution
+
+    public func clearHover() -> Bool {
+        guard hoveredPath != nil else { return false }
+        hoveredPath = nil
+        return true
+    }
+
+    @discardableResult
+    public func updateHover(at viewPoint: CGPoint) -> Bool {
+        let layoutRoot = currentLayout()
+        let docPoint = presentedCamera.screenToDocument(viewPoint)
+        let nextHover: CellPath?
+        if let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint),
+           hitBox.path != layoutRoot.path {
+            nextHover = hitBox.path
+        } else {
+            nextHover = nil
+        }
+        guard nextHover != hoveredPath else { return false }
+        hoveredPath = nextHover
+        return true
+    }
+
+    public func cursor(at viewPoint: CGPoint, isSpacePressed: Bool) -> NSCursor {
+        if case .panning = activeDrag {
+            return .closedHand
+        }
+        if isSpacePressed && document.editing == nil {
+            return .openHand
+        }
+        if case .photoResize(let session) = activeDrag {
+            return Self.cursor(for: session.handle)
+        }
+        if case .columnDivider = activeDrag {
+            return .resizeLeftRight
+        }
+
+        let layoutRoot = currentLayout()
+        let cam = presentedCamera
+        let docPoint = cam.screenToDocument(viewPoint)
+
+        if let (_, _, handle) = hitActivePictureHandle(in: layoutRoot, at: docPoint) {
+            return Self.cursor(for: handle)
+        }
+        if hitSelectionKnob(in: layoutRoot, at: docPoint) {
+            return .crosshair
+        }
+        if TreeSheetsLayout.hitTestColumnDivider(
+            in: layoutRoot,
+            sheet: document.doc,
+            at: docPoint,
+            tolerance: max(3.5, 4.0 / cam.zoom)
+        ) != nil {
+            return .resizeLeftRight
+        }
+        if let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint),
+           hitBox.path != layoutRoot.path {
+            if hitFoldBadge(in: hitBox, at: docPoint)
+                || hitCheckbox(in: hitBox, at: docPoint)
+                || hitNoteTriangle(in: hitBox, isRoot: false, at: docPoint)
+                || TreeSheetsLayout.hitTestLink(in: hitBox, at: docPoint, options: configuration.viewOptions) != nil {
+                return .pointingHand
+            }
+            if document.editing != nil, document.onePath == hitBox.path {
+                return .iBeam
+            }
+        }
+        return .arrow
+    }
+
+    private static func cursor(for handle: PictureResizeHandle) -> NSCursor {
+        switch handle {
+        case .left, .right:
+            return .resizeLeftRight
+        case .top, .bottom:
+            return .resizeUpDown
+        case .topLeft, .bottomRight, .topRight, .bottomLeft:
+            return .crosshair
+        }
+    }
+
+    // MARK: - Specific Overlay Hit-Tests
+
+    private func hitActivePictureHandle(
+        in layoutRoot: LayoutBox,
+        at docPoint: CGPoint
+    ) -> (cellPath: CellPath, picRect: CGRect, handle: PictureResizeHandle)? {
+        guard document.editing == nil,
+              document.extraSelections.isEmpty,
+              let sel = document.doc.selection,
+              sel.w == 1 && sel.h == 1,
+              let selPath = document.onePath,
+              let cell = document.one,
+              cell.image >= 0,
+              cell.image < document.doc.images.count,
+              let selBox = TreeSheetsLayout.box(for: selPath, in: layoutRoot),
+              let picRect = TreeSheetsLayout.pictureFrame(in: selBox) else {
+            return nil
+        }
+        let radius = max(6.0, 8.0 / max(0.1, presentedCamera.zoom))
+        guard let handle = TreeSheetsLayout.hitTestPictureHandle(
+            in: selBox,
+            at: docPoint,
+            handleRadius: radius
+        ) else {
+            return nil
+        }
+        return (selPath, picRect, handle)
+    }
+
+    private func hitSelectionKnob(in layoutRoot: LayoutBox, at docPoint: CGPoint) -> Bool {
+        guard picturePreview == nil,
+              let sel = document.doc.selection,
+              sel.w > 0 && sel.h > 0,
+              let rect = TreeSheetsLayout.selectionRect(for: sel, in: layoutRoot, sheet: document.doc) else {
+            return false
+        }
+        let pad = max(0.0, 2.0 / max(0.1, presentedCamera.zoom))
+        let knobRect = CGRect(
+            x: rect.maxX - 4.0 - pad,
+            y: rect.maxY - 4.0 - pad,
+            width: 9.0 + 2.0 * pad,
+            height: 9.0 + 2.0 * pad
+        )
+        return knobRect.contains(docPoint)
+    }
+
+    private func hitFoldBadge(in box: LayoutBox, at docPoint: CGPoint) -> Bool {
+        guard box.image?.imageIndex == TreeSheetsLayout.foldedGridImageIndex,
+              let frame = TreeSheetsLayout.imageOrBadgeFrame(in: box) else {
+            return false
+        }
+        return frame.insetBy(dx: -2.0, dy: -2.0).contains(docPoint)
+    }
+
+    private func hitCheckbox(in box: LayoutBox, at docPoint: CGPoint) -> Bool {
+        guard document.onePath == nil || document.editing == nil || document.onePath != box.path else {
+            return false
+        }
+        guard !box.tiny,
+              let firstLine = box.lines.first,
+              let firstScalar = box.cell.text.unicodeScalars.first,
+              (firstScalar.value == 0x2610 || firstScalar.value == 0x2611) else {
+            return false
+        }
+        let glyphW = TreeSheetsLayout.checkGlyphWidth(in: box, options: configuration.viewOptions)
+        let x = box.x + TreeSheetsLayout.textOffset(in: box, line: firstLine)
+        let y = box.y + box.vshift + 2.0
+        let rect = CGRect(x: x - 1.0, y: y - 1.0, width: max(6.0, glyphW) + 2.0, height: box.lineH + 2.0)
+        return rect.contains(docPoint)
+    }
+
+    private func hitNoteTriangle(in box: LayoutBox, isRoot: Bool, at docPoint: CGPoint) -> Bool {
+        guard !isRoot, !box.tiny, !box.cell.note.isEmpty else { return false }
+        let noteRect = CGRect(x: box.x + box.w - 7.0, y: box.y - 2.0, width: 9.0, height: 9.0)
+        return noteRect.contains(docPoint)
+    }
+
+    // MARK: - Pointer Down / Drag / Up / Double-Click / Cancel
+
+    public func beginMiddlePan(at viewPoint: CGPoint) {
+        activeDrag = .panning(lastViewPoint: viewPoint)
+    }
+
+    public func handlePointerDown(
+        at viewPoint: CGPoint,
+        modifiers: NSEvent.ModifierFlags,
+        clickCount: Int,
+        isSpacePressed: Bool,
+        timestamp: CFTimeInterval = CACurrentMediaTime()
+    ) -> CanvasPointerDownOutcome {
+        stopEdgeAutoScroll()
+        if imeState != nil {
+            _ = unmarkText()
+        }
+
+        if isSpacePressed && document.editing == nil {
+            activeDrag = .panning(lastViewPoint: viewPoint)
+            return .startedPan
+        }
+
+        let cmd = modifiers.contains(.command) || modifiers.contains(.control)
+        let opt = modifiers.contains(.option)
+        let shift = modifiers.contains(.shift)
+
+        let layoutRoot = currentLayout()
+        let cam = presentedCamera
+        let docPoint = cam.screenToDocument(viewPoint)
+
+        // Double-click handling
+        if clickCount >= 2 {
+            return handleDoubleClick(at: viewPoint, docPoint: docPoint, layoutRoot: layoutRoot, cmd: cmd, opt: opt, shift: shift)
+        }
+
+        // 1. 8-Point Stationary Photo Resize Handle
+        if !cmd && !opt && !shift,
+           let (cellPath, picRect, handle) = hitActivePictureHandle(in: layoutRoot, at: docPoint),
+           let cell = document.doc.cell(at: cellPath),
+           cell.image >= 0, cell.image < document.doc.images.count {
+            let pic = document.doc.images[cell.image]
+            let displayScale = TreeSheetsPictures.pictureViewScale(
+                pic,
+                pathDepth: cellPath.count,
+                viewDepth: document.doc.view.count
+            )
+            let maxScale = TreeSheetsPictures.maximumPictureScale(
+                pic,
+                pathDepth: cellPath.count,
+                viewDepth: document.doc.view.count
+            )
+            let (dx, dy) = handle.axis
+            let (fx, fy) = handle.fixedAnchor
+            let session = PhotoResizeSession(
+                cellPath: cellPath,
+                picture: pic,
+                handle: handle,
+                initialRect: picRect,
+                startDocPoint: docPoint,
+                startViewPoint: viewPoint,
+                displayScale: displayScale,
+                maxScale: maxScale,
+                axisX: Double(dx) * Double(picRect.width),
+                axisY: Double(dy) * Double(picRect.height),
+                fixedX: fx,
+                fixedY: fy,
+                currentNextScale: displayScale,
+                moved: false
+            )
+            activeDrag = .photoResize(session)
+            picturePreview = PictureResizePreview(cellPath: cellPath, previewRect: picRect)
+            return .startedPhotoResize
+        }
+
+        // 2. Clicking inside an already-inline-editing cell positions/drags text caret
+        if !cmd && !opt,
+           document.editing != nil,
+           let editPath = document.onePath,
+           let editBox = TreeSheetsLayout.box(for: editPath, in: layoutRoot),
+           editBox.frame.contains(docPoint),
+           let cell = document.one {
+            let scalarIdx = TreeSheetsLayout.characterScalarIndex(
+                in: editBox,
+                at: docPoint,
+                options: configuration.viewOptions
+            )
+            let clickedUTF16 = TreeSheetsTextNavigation.utf16Offset(in: cell.text, fromScalar: scalarIdx)
+            if shift, let existing = document.editing?.caret {
+                let anchor = existing.backward ? existing.end : existing.start
+                document.editing?.caret = Caret(
+                    start: min(anchor, clickedUTF16),
+                    end: max(anchor, clickedUTF16),
+                    backward: clickedUTF16 < anchor
+                )
+                activeDrag = .textSelection(cellPath: editPath, anchorUTF16: anchor)
+            } else {
+                document.editing?.caret = Caret(start: clickedUTF16, end: clickedUTF16, backward: false)
+                activeDrag = .textSelection(cellPath: editPath, anchorUTF16: clickedUTF16)
+            }
+            return .updatedInlineCaret
+        }
+
+        // 3. Selection bottom-right fill knob
+        let before = document.doc.selection.map { document.extraSelections + [$0] } ?? []
+        if !cmd && !opt, hitSelectionKnob(in: layoutRoot, at: docPoint), let s = document.doc.selection {
+            document.finish()
+            document.extraSelections = []
+            activeDrag = .cellDrag(
+                CellDragSession(
+                    start: GridSelection(grid: s.grid, x: s.x, y: s.y, w: 1, h: 1),
+                    startViewPoint: viewPoint,
+                    kind: .knob,
+                    moved: false,
+                    before: before,
+                    clickCaretUTF16: nil,
+                    pendingLink: nil
+                )
+            )
+            return .changedSelection
+        }
+
+        // 4. Column Width Divider Drag (defers mutation until horizontal drag >= 2pt so plain click on thin vertical border still selects thin line!)
+        if !cmd && !opt && !shift,
+           let div = TreeSheetsLayout.hitTestColumnDivider(
+               in: layoutRoot,
+               sheet: document.doc,
+               at: docPoint,
+               tolerance: max(3.5, 4.0 / cam.zoom)
+           ) {
+            activeDrag = .columnDivider(
+                ColumnDividerDragSession(
+                    gridPath: div.gridPath,
+                    col: div.col,
+                    startViewPoint: viewPoint,
+                    startDocX: Double(docPoint.x),
+                    initialWidth: div.currentWidth,
+                    currentWidth: div.currentWidth,
+                    didDrag: false,
+                    didMutate: false,
+                    downModifiers: modifiers
+                )
+            )
+            return .startedColumnDividerOrClick
+        }
+
+        return performCellOrOverlayDown(
+            at: viewPoint,
+            docPoint: docPoint,
+            layoutRoot: layoutRoot,
+            before: before,
+            cmd: cmd,
+            opt: opt,
+            shift: shift,
+            timestamp: timestamp
+        )
+    }
+
+    private func performCellOrOverlayDown(
+        at viewPoint: CGPoint,
+        docPoint: CGPoint,
+        layoutRoot: LayoutBox,
+        before: [GridSelection],
+        cmd: Bool,
+        opt: Bool,
+        shift: Bool,
+        timestamp: CFTimeInterval
+    ) -> CanvasPointerDownOutcome {
+        let hitBox = TreeSheetsLayout.hitTestCell(in: layoutRoot, at: docPoint)
+
+        // Direct overlay badges inside hit cell take priority over thin border hit-testing (`Canvas.tsx` `locate` parity)
+        if let box = hitBox, box.path != layoutRoot.path {
+            let cellSel = document.doc.selectionFor(path: box.path)
+
+            if !cmd && !opt && hitFoldBadge(in: box, at: docPoint) {
+                document.choose(cellSel)
+                lastObservedSelection = document.doc.selection
+                var unfoldedPaths: [CellPath] = []
+                if shift {
+                    document.doc.cell(at: box.path)?.walk(prefix: box.path) { c, p in
+                        if c.grid?.folded == true { unfoldedPaths.append(p) }
+                    }
+                } else if document.doc.cell(at: box.path)?.grid?.folded == true {
+                    unfoldedPaths = [box.path]
+                }
+                for p in unfoldedPaths {
+                    document.doc.root.modifyCell(at: p) { $0.grid?.folded = false }
+                }
+                activeDrag = .foldPeek(
+                    FoldPeekSession(rootPath: box.path, unfoldedPaths: unfoldedPaths, startTime: timestamp)
+                )
+                return .startedFoldPeek
+            }
+
+            if !cmd && !opt && !shift && hitCheckbox(in: box, at: docPoint) {
+                document.choose(cellSel)
+                lastObservedSelection = document.doc.selection
+                var opts = makeEditCommandOptions(recursive: false)
+                _ = try? TreeSheetsEditCommands.execute("CHECKCLICK", on: document, options: &opts)
+                return .toggledCheckbox
+            }
+
+            if !cmd && !opt && !shift && hitNoteTriangle(in: box, isRoot: false, at: docPoint) {
+                document.choose(cellSel)
+                lastObservedSelection = document.doc.selection
+                return .requestedCommand("EDITNOTE")
+            }
+
+            if !opt && !shift,
+               let link = TreeSheetsLayout.hitTestLink(in: box, at: docPoint, options: configuration.viewOptions) {
+                if cmd {
+                    document.choose(cellSel)
+                    lastObservedSelection = document.doc.selection
+                    return openHyperlink(link)
+                }
+                // Plain click on link: select cell now, open link on pointer up if not dragged
+                document.choose(cellSel)
+                lastObservedSelection = document.doc.selection
+                activeDrag = .cellDrag(
+                    CellDragSession(
+                        start: cellSel,
+                        startViewPoint: viewPoint,
+                        kind: .range,
+                        moved: false,
+                        before: before,
+                        clickCaretUTF16: nil,
+                        pendingLink: link
+                    )
+                )
+                return .changedSelection
+            }
+        }
+
+        let pos = TreeSheetsLayout.hitTestSelection(
+            in: layoutRoot,
+            sheet: document.doc,
+            at: docPoint,
+            thinEnabled: configuration.viewOptions.thin
+        )
+
+        guard let pos else {
+            document.choose(nil)
+            lastObservedSelection = nil
+            return .changedSelection
+        }
+
+        let prevPrimary = before.last
+        foldSelectionHistory = [
+            foldSelectionHistory.last ?? nil,
+            (cmd && prevPrimary != nil && prevPrimary!.w * prevPrimary!.h > 1 && document.doc.insideSelection(inner: pos, outer: prevPrimary))
+                ? prevPrimary
+                : nil
+        ]
+
+        let kind: CellDragKind
+        if shift {
+            kind = .range
+        } else if cmd && opt {
+            kind = .none
+        } else if opt {
+            kind = .copy
+        } else if cmd {
+            kind = .move
+        } else {
+            kind = .range
+        }
+
+        if shift, let prevPrimary {
+            document.finish()
+            document.extraSelections = []
+            if document.anchor == nil {
+                document.anchor = prevPrimary
+            }
+            if let anchor = document.anchor {
+                document.merge(anchor, pos)
+            }
+        } else {
+            document.choose(pos)
+        }
+        lastObservedSelection = document.doc.selection
+
+        let dragStart = (shift && document.anchor != nil) ? document.anchor! : pos
+        activeDrag = .cellDrag(
+            CellDragSession(
+                start: dragStart,
+                startViewPoint: viewPoint,
+                kind: kind,
+                moved: false,
+                before: before,
+                clickCaretUTF16: nil,
+                pendingLink: nil
+            )
+        )
+        return .changedSelection
+    }
+
+    private func handleDoubleClick(
+        at viewPoint: CGPoint,
+        docPoint: CGPoint,
+        layoutRoot: LayoutBox,
+        cmd: Bool,
+        opt: Bool,
+        shift: Bool
+    ) -> CanvasPointerDownOutcome {
+        guard !opt else { return .none }
+        activeDrag = .none
+        stopEdgeAutoScroll()
+
+        guard let pos = TreeSheetsLayout.hitTestSelection(
+            in: layoutRoot,
+            sheet: document.doc,
+            at: docPoint,
+            thinEnabled: configuration.viewOptions.thin
+        ),
+        let g = document.doc.cell(at: pos.grid)?.grid else {
+            return .none
+        }
+
+        if cmd {
+            let group = foldSelectionHistory.compactMap { $0 }.first {
+                document.doc.insideSelection(inner: pos, outer: $0)
+            }
+            let targetPath: CellPath
+            if pos.w > 0 && pos.h > 0 && g.cells[pos.y * g.cols + pos.x].grid != nil {
+                targetPath = pos.grid + [pos.y * g.cols + pos.x]
+            } else {
+                targetPath = pos.grid
+            }
+            if group != nil || (!targetPath.isEmpty && targetPath != document.doc.view) {
+                document.choose(group ?? document.doc.selectionFor(path: targetPath))
+                lastObservedSelection = document.doc.selection
+                let cmdID: String
+                if !shift {
+                    cmdID = "FOLD"
+                } else {
+                    let anyUnfolded = document.doc.selectedCells().contains { $0.grid != nil && $0.grid!.folded == false }
+                    cmdID = anyUnfolded ? "FOLDALL" : "UNFOLDALL"
+                }
+                var opts = makeEditCommandOptions(recursive: shift)
+                _ = try? TreeSheetsEditCommands.execute(cmdID, on: document, options: &opts)
+                return .changedSelection
+            }
+        }
+
+        document.choose(pos)
+        if pos.w == 0 || pos.h == 0 {
+            document.choose(GridSelection(grid: pos.grid, x: 0, y: 0, w: g.cols, h: g.rows))
+            lastObservedSelection = document.doc.selection
+            return .changedSelection
+        }
+
+        if let one = document.one,
+           let onePath = document.onePath,
+           let box = TreeSheetsLayout.box(for: onePath, in: layoutRoot) {
+            let scalarIdx = TreeSheetsLayout.characterScalarIndex(
+                in: box,
+                at: docPoint,
+                options: configuration.viewOptions
+            )
+            let utf16Offset = TreeSheetsTextNavigation.utf16Offset(in: one.text, fromScalar: scalarIdx)
+            document.begin(.offset(utf16Offset))
+            lastObservedSelection = document.doc.selection
+            return .updatedInlineCaret
+        }
+
+        return .changedSelection
+    }
+
+    @discardableResult
+    public func handlePointerDragged(at viewPoint: CGPoint) -> Bool {
+        switch activeDrag {
+        case .none:
+            return updateHover(at: viewPoint)
+
+        case .panning(let lastViewPoint):
+            let dx = Double(viewPoint.x - lastViewPoint.x)
+            let dy = Double(viewPoint.y - lastViewPoint.y)
+            activeDrag = .panning(lastViewPoint: viewPoint)
+            guard dx != 0.0 || dy != 0.0 else { return false }
+            panBy(screenDeltaX: dx, screenDeltaY: dy)
+            updateHover(at: viewPoint)
+            return true
+
+        case .photoResize(var session):
+            let docPoint = presentedCamera.screenToDocument(viewPoint)
+            let dx = Double(docPoint.x - session.startDocPoint.x)
+            let dy = Double(docPoint.y - session.startDocPoint.y)
+            let denom = max(1e-9, session.axisX * session.axisX + session.axisY * session.axisY)
+            let factor = 1.0 + (dx * session.axisX + dy * session.axisY) / denom
+            let scaleBy: (Double) -> Double = { f in
+                if f <= 0.0 { return session.maxScale }
+                return min(session.maxScale, max(1.0 / 16.0, session.displayScale / f))
+            }
+            let viewHypot = hypot(
+                Double(viewPoint.x - session.startViewPoint.x),
+                Double(viewPoint.y - session.startViewPoint.y)
+            )
+            let nextScale = (!session.moved && viewHypot < 2.0) ? session.displayScale : scaleBy(factor)
+            session.moved = session.moved || (nextScale != session.displayScale)
+            session.currentNextScale = nextScale
+            activeDrag = .photoResize(session)
+
+            let previewFactor = session.displayScale / nextScale
+            let initW = Double(session.initialRect.width)
+            let initH = Double(session.initialRect.height)
+            let previewW = initW * previewFactor
+            let previewH = initH * previewFactor
+            let previewX = Double(session.initialRect.minX) + (initW - previewW) * session.fixedX
+            let previewY = Double(session.initialRect.minY) + (initH - previewH) * session.fixedY
+            picturePreview = PictureResizePreview(
+                cellPath: session.cellPath,
+                previewRect: CGRect(x: previewX, y: previewY, width: previewW, height: previewH)
+            )
+            return true
+
+        case .columnDivider(var session):
+            let viewDeltaX = Double(viewPoint.x - session.startViewPoint.x)
+            if !session.didDrag && abs(viewDeltaX) < 2.0 {
+                return false
+            }
+            session.didDrag = true
+            let docPoint = presentedCamera.screenToDocument(viewPoint)
+            let docDeltaX = Double(docPoint.x) - session.startDocX
+            let ptsPerCharUnit = max(3.0, configuration.viewOptions.baseSize * 0.5)
+            let nextWidth = max(10, min(1000, session.initialWidth + Int((docDeltaX / ptsPerCharUnit).rounded())))
+            if nextWidth != session.currentWidth {
+                let extend = session.didMutate
+                let gridPath = session.gridPath
+                let col = session.col
+                document.change({
+                    document.doc.root.modifyCell(at: gridPath) { owner in
+                        guard owner.grid != nil, col >= 0, col < owner.grid!.widths.count else { return }
+                        owner.grid!.widths[col] = nextWidth
+                    }
+                }, extendUndo: extend)
+                session.currentWidth = nextWidth
+                session.didMutate = true
+                recomputeTargetCamera(clampScroll: true)
+            }
+            activeDrag = .columnDivider(session)
+            return true
+
+        case .foldPeek:
+            return false
+
+        case .textSelection(let cellPath, let anchorUTF16):
+            let layoutRoot = currentLayout()
+            guard document.editing != nil,
+                  document.onePath == cellPath,
+                  let cell = document.one,
+                  let box = TreeSheetsLayout.box(for: cellPath, in: layoutRoot) else {
+                return false
+            }
+            let docPoint = presentedCamera.screenToDocument(viewPoint)
+            let scalarIdx = TreeSheetsLayout.characterScalarIndex(
+                in: box,
+                at: docPoint,
+                options: configuration.viewOptions
+            )
+            let focusUTF16 = TreeSheetsTextNavigation.utf16Offset(in: cell.text, fromScalar: scalarIdx)
+            document.editing?.caret = Caret(
+                start: min(anchorUTF16, focusUTF16),
+                end: max(anchorUTF16, focusUTF16),
+                backward: focusUTF16 < anchorUTF16
+            )
+            return true
+
+        case .cellDrag(var session):
+            let manhattan = abs(Double(viewPoint.x - session.startViewPoint.x))
+                + abs(Double(viewPoint.y - session.startViewPoint.y))
+            if !session.moved && manhattan < 4.0 {
+                return false
+            }
+            session.moved = true
+            session.pendingLink = nil
+            activeDrag = .cellDrag(session)
+
+            if isNearViewportEdge(viewPoint) {
+                if edgeAutoScrollPoint == nil {
+                    lastEdgeScrollTimestamp = 0.0
+                }
+                edgeAutoScrollPoint = viewPoint
+            } else {
+                stopEdgeAutoScroll()
+            }
+
+            let clampedPt = clampedEdgeViewPoint(viewPoint)
+            updateCellDragTarget(session: &session, at: clampedPt)
+            activeDrag = .cellDrag(session)
+            return true
+        }
+    }
+
+    public func handlePointerUp(
+        at viewPoint: CGPoint,
+        timestamp: CFTimeInterval = CACurrentMediaTime()
+    ) -> CanvasPointerUpOutcome {
+        stopEdgeAutoScroll()
+        let finished = activeDrag
+        activeDrag = .none
+
+        switch finished {
+        case .none, .panning, .textSelection:
+            return .none
+
+        case .photoResize(let session):
+            picturePreview = nil
+            guard session.moved,
+                  session.currentNextScale != session.displayScale,
+                  let cell = document.doc.cell(at: session.cellPath),
+                  cell.image >= 0, cell.image < document.doc.images.count else {
+                return .none
+            }
+            // Preserve leading sheet camera position across layout reflow (`Canvas.tsx` `setSheetPosition` parity)
+            let savedCamera = presentedCamera
+            let pathDepth = session.cellPath.count
+            let viewDepth = document.doc.view.count
+            let targetScale = session.currentNextScale
+            document.change {
+                let currentPic = document.doc.images[cell.image]
+                let resized = TreeSheetsPictures.resizePictureInView(
+                    currentPic,
+                    pathDepth: pathDepth,
+                    viewDepth: viewDepth,
+                    next: targetScale
+                )
+                let newIdx = TreeSheetsPictures.pictureIndex(in: &document.doc, picture: resized)
+                document.doc.root.modifyCell(at: session.cellPath) { $0.image = newIdx }
+            }
+            let newLayout = currentLayout()
+            let metrics = cameraMetrics(for: newLayout)
+            let desiredScrollX = metrics.baseOriginX - savedCamera.panX
+            let desiredScrollY = metrics.baseOriginY - savedCamera.panY
+            scrollX = min(metrics.maxScrollX, max(0.0, desiredScrollX))
+            scrollY = min(metrics.maxScrollY, max(0.0, desiredScrollY))
+            overscrollX = scrollX - desiredScrollX
+            overscrollY = scrollY - desiredScrollY
+            recomputeTargetCamera(clampScroll: true)
+            return .committedPhotoResize
+
+        case .columnDivider(let session):
+            if session.didDrag {
+                return session.didMutate ? .committedColumnResize : .none
+            }
+            // Released without dragging: treat as normal click at `startViewPoint` (e.g. thin vertical grid-line selection!)
+            let layoutRoot = currentLayout()
+            let docPoint = presentedCamera.screenToDocument(session.startViewPoint)
+            let before = document.doc.selection.map { document.extraSelections + [$0] } ?? []
+            let cmd = session.downModifiers.contains(.command) || session.downModifiers.contains(.control)
+            let opt = session.downModifiers.contains(.option)
+            let shift = session.downModifiers.contains(.shift)
+            _ = performCellOrOverlayDown(
+                at: session.startViewPoint,
+                docPoint: docPoint,
+                layoutRoot: layoutRoot,
+                before: before,
+                cmd: cmd,
+                opt: opt,
+                shift: shift,
+                timestamp: timestamp
+            )
+            // Immediately finalize click without leaving a dangling drag
+            if case .cellDrag = activeDrag {
+                return handlePointerUp(at: viewPoint, timestamp: timestamp)
+            }
+            return .finishedSelection
+
+        case .foldPeek(let peek):
+            for p in peek.unfoldedPaths {
+                document.doc.root.modifyCell(at: p) { $0.grid?.folded = true }
+            }
+            if timestamp - peek.startTime < 0.5 && !peek.unfoldedPaths.isEmpty {
+                document.change {
+                    for p in peek.unfoldedPaths {
+                        document.doc.root.modifyCell(at: p) { $0.grid?.folded = false }
+                    }
+                }
+                return .finishedFoldPeek(mutated: true)
+            }
+            return .finishedFoldPeek(mutated: false)
+
+        case .cellDrag(let session):
+            dragIndicator = nil
+            let effectivePt = session.moved ? clampedEdgeViewPoint(viewPoint) : viewPoint
+            let layoutRoot = currentLayout()
+            let docPoint = presentedCamera.screenToDocument(effectivePt)
+            let pos = TreeSheetsLayout.hitTestSelection(
+                in: layoutRoot,
+                sheet: document.doc,
+                at: docPoint,
+                thinEnabled: configuration.viewOptions.thin
+            )
+
+            if !session.moved, let link = session.pendingLink {
+                switch openHyperlink(link) {
+                case .openedInternalLink:
+                    return .openedInternalLink
+                case .openedExternalLink(let url):
+                    return .openedExternalLink(url)
+                default:
+                    break
+                }
+            }
+
+            if session.kind == .move && (!session.moved || pos == session.start) {
+                document.toggleSelection(session.start, previous: session.before)
+                lastObservedSelection = document.doc.selection
+                if let caret = session.clickCaretUTF16,
+                   session.before.count == 1,
+                   session.before[0] == session.start {
+                    document.begin(.offset(caret))
+                    return .beganInlineEdit
+                }
+                return .toggledMultiSelection
+            }
+
+            if !session.moved, let caret = session.clickCaretUTF16, session.kind == .range {
+                document.begin(.offset(caret))
+                return .beganInlineEdit
+            }
+
+            if session.moved, let pos, (session.kind == .move || session.kind == .copy) {
+                let mutated = (try? TreeSheetsGrids.dragCell(
+                    in: document,
+                    from: session.start,
+                    to: pos,
+                    copy: session.kind == .copy
+                )) ?? false
+                hoveredPath = nil
+                lastObservedSelection = document.doc.selection
+                recomputeTargetCamera(clampScroll: true)
+                return .committedCellDrag(mutated: mutated)
+            }
+
+            return .finishedSelection
+        }
+    }
+
+    /// Cancels any active photo resize, fold peek, or cell drag cleanly on `Escape` or focus loss.
+    /// Returns `true` if an active drag was cancelled.
+    @discardableResult
+    public func cancelActiveDrag(restoreSelection: Bool = true) -> Bool {
+        stopEdgeAutoScroll()
+        picturePreview = nil
+        dragIndicator = nil
+
+        switch activeDrag {
+        case .none:
+            return false
+
+        case .panning, .textSelection:
+            activeDrag = .none
+            return true
+
+        case .photoResize:
+            // Zero document mutation!
+            activeDrag = .none
+            return true
+
+        case .columnDivider(let session):
+            activeDrag = .none
+            if restoreSelection && session.didMutate {
+                document.undo()
+                recomputeTargetCamera(clampScroll: true)
+            }
+            return true
+
+        case .foldPeek(let peek):
+            activeDrag = .none
+            for p in peek.unfoldedPaths {
+                document.doc.root.modifyCell(at: p) { $0.grid?.folded = true }
+            }
+            return true
+
+        case .cellDrag(let session):
+            activeDrag = .none
+            if restoreSelection {
+                document.choose(session.before.last)
+                document.extraSelections = session.before.isEmpty ? [] : Array(session.before.dropLast())
+                lastObservedSelection = document.doc.selection
+            }
+            return true
+        }
+    }
+
+    // MARK: - Drag Target & Edge Auto-Scroll Helpers
+
+    private func updateCellDragTarget(session: inout CellDragSession, at viewPoint: CGPoint) {
+        let layoutRoot = currentLayout()
+        let docPoint = presentedCamera.screenToDocument(viewPoint)
+        let pos = TreeSheetsLayout.hitTestSelection(
+            in: layoutRoot,
+            sheet: document.doc,
+            at: docPoint,
+            thinEnabled: (session.kind == .move || session.kind == .copy) ? configuration.viewOptions.thin : false
+        )
+
+        switch session.kind {
+        case .range, .knob:
+            dragIndicator = nil
+            if let pos, pos.w > 0, pos.h > 0 {
+                if session.start.w == 0 || session.start.h == 0 {
+                    session.start = pos
+                }
+                document.merge(session.start, pos)
+                lastObservedSelection = document.doc.selection
+            }
+
+        case .move, .copy:
+            if let pos,
+               session.start.w == 1 && session.start.h == 1,
+               pos != session.start,
+               let rawRect = TreeSheetsLayout.selectionRect(for: pos, in: layoutRoot, sheet: document.doc) {
+                let indicatorRect = Self.expandedDropIndicatorRect(rawRect)
+                dragIndicator = DragDropIndicator(rect: indicatorRect, isCopy: session.kind == .copy)
+            } else {
+                dragIndicator = nil
+            }
+            updateHover(at: viewPoint)
+
+        case .none:
+            dragIndicator = nil
+        }
+    }
+
+    public static func expandedDropIndicatorRect(_ rect: CGRect) -> CGRect {
+        if rect.width <= 0.5 {
+            return CGRect(x: rect.minX - 1.5, y: rect.minY, width: 3.0, height: max(4.0, rect.height))
+        }
+        if rect.height <= 0.5 {
+            return CGRect(x: rect.minX, y: rect.minY - 1.5, width: max(4.0, rect.width), height: 3.0)
+        }
+        return rect
+    }
+
+    private func isNearViewportEdge(_ viewPoint: CGPoint) -> Bool {
+        let vpW = Double(viewportSize.width)
+        let vpH = Double(viewportSize.height)
+        let inset = Self.edgeStripInset
+        let px = Double(viewPoint.x)
+        let py = Double(viewPoint.y)
+        return px < inset || px > vpW - inset || py < inset || py > vpH - inset
+    }
+
+    private func clampedEdgeViewPoint(_ viewPoint: CGPoint) -> CGPoint {
+        let vpW = Double(viewportSize.width)
+        let vpH = Double(viewportSize.height)
+        let inset = Self.edgeStripInset
+        return CGPoint(
+            x: max(inset, min(vpW - inset, Double(viewPoint.x))),
+            y: max(inset, min(vpH - inset, Double(viewPoint.y)))
+        )
+    }
+
+    private func performEdgeAutoScrollStep(cursorViewPoint: CGPoint, dt: Double) -> Bool {
+        guard case .cellDrag(var session) = activeDrag else {
+            stopEdgeAutoScroll()
+            return false
+        }
+        let vpW = Double(viewportSize.width)
+        let vpH = Double(viewportSize.height)
+        let inset = Self.edgeStripInset
+        let px = Double(cursorViewPoint.x)
+        let py = Double(cursorViewPoint.y)
+
+        let rawDX: Double = (px < inset) ? (px - inset) : max(0.0, px - (vpW - inset))
+        let rawDY: Double = (py < inset) ? (py - inset) : max(0.0, py - (vpH - inset))
+        guard rawDX != 0.0 || rawDY != 0.0 else {
+            stopEdgeAutoScroll()
+            return false
+        }
+
+        let speedScale = dt * 32.0
+        let stepX = (rawDX + (rawDX == 0 ? 0 : (rawDX > 0 ? 8.0 : -8.0))) * speedScale
+        let stepY = (rawDY + (rawDY == 0 ? 0 : (rawDY > 0 ? 8.0 : -8.0))) * speedScale
+        let beforeCam = targetCamera
+        scrollBy(dx: stepX, dy: stepY, animated: false)
+        let clamped = clampedEdgeViewPoint(cursorViewPoint)
+        updateCellDragTarget(session: &session, at: clamped)
+        activeDrag = .cellDrag(session)
+        return !Self.camerasNearlyEqual(beforeCam, targetCamera)
+    }
+
+    private func stopEdgeAutoScroll() {
+        edgeAutoScrollPoint = nil
+        lastEdgeScrollTimestamp = 0.0
+    }
+
+    private func openHyperlink(_ link: (target: String, internalLink: Bool)) -> CanvasPointerDownOutcome {
+        if link.internalLink {
+            _ = document.openInternalLink(target: link.target, viewOptions: configuration.viewOptions)
+            recomputeTargetCamera(clampScroll: true)
+            revealSelection(animated: true)
+            return .openedInternalLink
+        }
+        return .openedExternalLink(link.target)
+    }
+
+    // MARK: - EditCommandOptions Helper (with Soft-Wrapped Visual Lines R032/R033)
+
+    public func makeEditCommandOptions(recursive: Bool = false) -> EditCommandOptions {
+        let layoutRoot = currentLayout()
+        let editPath = document.onePath
+        let visualLinesClosure: () -> [WrappedLine]? = {
+            guard let editPath,
+                  let box = TreeSheetsLayout.box(for: editPath, in: layoutRoot),
+                  !box.lines.isEmpty else {
+                return nil
+            }
+            return box.lines.map { WrappedLine(text: $0.text, start: $0.start) }
+        }
+        return EditCommandOptions(
+            zoomTiny: { [weak self] in
+                guard let self else { return }
+                self.document.zoomTiny(options: self.configuration.viewOptions)
+            },
+            visualLines: visualLinesClosure,
+            shrink: configuration.viewOptions.shrink,
+            recursive: recursive,
+            thin: configuration.viewOptions.thin,
+            width: configuration.defaultColumnWidth
+        )
+    }
+}
