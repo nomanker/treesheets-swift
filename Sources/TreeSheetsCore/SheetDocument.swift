@@ -1,0 +1,1954 @@
+import Foundation
+
+public enum ResizeKind: String, Hashable, Codable, Sendable {
+    case width
+    case text
+}
+
+public enum BeginEditMode: Hashable, Sendable {
+    case all
+    case end
+    case start
+    case offset(Int)
+}
+
+public enum FormattingState: Hashable, Sendable {
+    case off
+    case on
+    case mixed
+}
+
+public enum ColorTarget: String, Hashable, Codable, Sendable {
+    case cell = "Cell"
+    case text = "Text"
+    case border = "Border"
+}
+
+public enum CopyMode: String, Hashable, Codable, Sendable {
+    case normal = "COPY"
+    case withImages = "COPYWI"
+    case continuousText = "COPYCT"
+}
+
+public struct StructuredClipboard: Hashable, Sendable {
+    public var sheet: Sheet
+    public var text: String
+    public var htmlFragment: String
+
+    public init(sheet: Sheet, text: String, htmlFragment: String = "") {
+        self.sheet = sheet
+        self.text = text
+        self.htmlFragment = htmlFragment
+    }
+}
+
+public enum ReplaceMode: String, Hashable, Codable, Sendable {
+    case once = "REPLACEONCE"
+    case onceAndNext = "REPLACEONCEJ"
+    case all = "REPLACEALL"
+}
+
+public struct FilterOptions: Hashable, Codable, Sendable {
+    public var union: Bool
+    public var showSubgrids: Bool
+    public var showRows: Bool
+
+    public init(union: Bool = false, showSubgrids: Bool = false, showRows: Bool = false) {
+        self.union = union
+        self.showSubgrids = showSubgrids
+        self.showRows = showRows
+    }
+}
+
+public enum FilterKind: Hashable, Sendable {
+    case off
+    case nextMatch
+    case byCellBackground
+    case byCellText
+    case byCellStyle
+    case hasNote
+    case search(term: String, caseSensitive: Bool)
+    case tag(String)
+    case dateRange(from: String, to: String, timeZone: TimeZone = .current)
+    case recentPercent(Int)
+    case moreRecent
+    case lessRecent
+}
+
+public final class SheetDocument {
+    private struct Snapshot {
+        var filter: Set<CellPath>?
+        var doc: Sheet
+        var revision: Int
+        var caret: (caret: Caret, changed: Bool)?
+        var textEdit: Bool
+    }
+
+    private struct LastResizeState {
+        var revision: Int
+        var target: GridSelection
+        var width: Bool
+        var pending: Bool
+        var bias: Int32
+        var view: CellPath
+    }
+
+    private struct FormulaCacheEntry {
+        var generation: UInt64
+        var editingPath: CellPath?
+        var variables: [String: Cell]
+        var results: [CellPath: String]
+    }
+
+    public let id: String
+    public var doc: Sheet {
+        didSet {
+            docGeneration &+= 1
+        }
+    }
+    public var name: String
+    public var fileURL: URL?
+    public var diskDigest: String?
+    public var printing: PrintSettings
+
+    public private(set) var revision: Int = 0
+    public var saved: String? = "0/0"
+    private var recovery: String? = nil
+    private var changedAtMs: Int64
+    private var writtenAtMs: Int64
+    private var settingsRevision: Int = 0
+    private var serial: Int = 0
+    private var past: [Snapshot] = []
+    private var future: [Snapshot] = []
+    private var lastResize: LastResizeState? = nil
+
+    public var editing: (caret: Caret, changed: Bool)? = nil {
+        didSet {
+            if (oldValue == nil) != (editing == nil) {
+                docGeneration &+= 1
+            }
+        }
+    }
+    public var protection: CTSProtection? = nil
+    public var filtered: Set<CellPath>? = nil
+    public var anchor: GridSelection? = nil
+    public var selectionDirection: (Int, Int) = (0, 0)
+    public var extraSelections: [GridSelection] = []
+
+    private var docGeneration: UInt64 = 0
+    private var formulaCache: FormulaCacheEntry? = nil
+    public private(set) var formulaEvaluationCount: Int = 0
+    private var filterPercent: Int = 5
+    private var activeChangeFilterRemapped: Bool = false
+    private var lastInsertedPicture: Picture? = nil
+
+    public init(
+        doc: Sheet = Sheet.makeEmpty(),
+        name: String = "",
+        fileURL: URL? = nil,
+        printing: PrintSettings = PrintSettings()
+    ) {
+        self.id = UUID().uuidString.lowercased()
+        self.doc = doc
+        self.name = name
+        self.fileURL = fileURL
+        self.printing = printing
+        let now = Self.nowMillis()
+        self.changedAtMs = now
+        self.writtenAtMs = now
+    }
+
+    private static func nowMillis(_ date: Date = Date()) -> Int64 {
+        Int64(date.timeIntervalSince1970 * 1000)
+    }
+
+    /// Computes automatic formula/data cell type after text editing (`R023`).
+    public static func editedType(for cell: Cell) -> UInt8 {
+        if cell.type == 0 || cell.type == 6 {
+            return (cell.text.hasPrefix("=") && cell.text.utf16.count > 1) ? 6 : 0
+        }
+        return cell.type
+    }
+
+    // MARK: - Dirty, Save & Autosave State
+
+    public var saveVersion: String {
+        "\(revision)/\(settingsRevision)"
+    }
+
+    public var dirty: Bool {
+        saveVersion != saved
+    }
+
+    public var modifiedMark: String {
+        guard dirty else { return "" }
+        return (recovery == saveVersion) ? "+" : "*"
+    }
+
+    public func recoveryDue(inactive: Bool, now: Date = Date()) -> Bool {
+        let nowMs = Self.nowMillis(now)
+        return dirty
+            && recovery != saveVersion
+            && (inactive || (nowMs - changedAtMs > 60_000) || (nowMs - writtenAtMs > 300_000))
+    }
+
+    public func markWritten(_ version: String, recovery isRecovery: Bool = false, now: Date = Date()) {
+        writtenAtMs = Self.nowMillis(now)
+        recovery = isRecovery ? version : nil
+        if !isRecovery {
+            saved = version
+            lastResize = nil
+        }
+    }
+
+    private func markChanged() {
+        changedAtMs = Self.nowMillis()
+        serial += 1
+        revision = serial
+    }
+
+    public func sheetForSave(copy: Bool = true) -> Sheet {
+        if editing?.changed == true,
+           let cell = one,
+           let path = onePath,
+           Self.editedType(for: cell) != cell.type {
+            var copyDoc = doc
+            let nextType = Self.editedType(for: cell)
+            copyDoc.root.modifyCell(at: path) { $0.type = nextType }
+            return copyDoc
+        }
+        return doc
+    }
+
+    public func setAutoExport(_ flags: UInt8) {
+        guard doc.autoExport != flags else { return }
+        finish()
+        doc.autoExport = flags
+        changedAtMs = Self.nowMillis()
+        settingsRevision += 1
+    }
+
+    public func setProtection(_ value: CTSProtection?) {
+        finish()
+        protection = value
+        changedAtMs = Self.nowMillis()
+        settingsRevision += 1
+    }
+
+    // MARK: - Selection Accessors
+
+    public var canUndo: Bool { !past.isEmpty }
+    public var canRedo: Bool { !future.isEmpty }
+
+    public func requireSelection() throws -> GridSelection {
+        guard let s = doc.selection else {
+            throw TreeSheetsError.missingSelection
+        }
+        return s
+    }
+
+    public var sel: GridSelection? {
+        doc.selection
+    }
+
+    public var owner: Cell? {
+        guard let s = doc.selection else { return nil }
+        return doc.cell(at: s.grid)
+    }
+
+    public var grid: Grid? {
+        owner?.grid
+    }
+
+    public var onePath: CellPath? {
+        guard let s = doc.selection, s.w == 1, s.h == 1, let g = grid,
+              s.x >= 0, s.x < g.cols, s.y >= 0, s.y < g.rows else {
+            return nil
+        }
+        return s.grid + [s.y * g.cols + s.x]
+    }
+
+    public var one: Cell? {
+        guard let path = onePath else { return nil }
+        return doc.cell(at: path)
+    }
+
+    public func modifyOne(_ body: (inout Cell) throws -> Void) rethrows {
+        guard let path = onePath else { return }
+        try doc.root.modifyCell(at: path, body)
+    }
+
+    // MARK: - Single-Pass Formula Evaluation Cache (R095)
+
+    public func evaluatedFormulas(variables: [String: Cell] = [:]) -> [CellPath: String] {
+        let activeEditPath: CellPath? = (editing != nil) ? onePath : nil
+        if let cached = formulaCache,
+           cached.generation == docGeneration,
+           cached.editingPath == activeEditPath,
+           cached.variables == variables {
+            return cached.results
+        }
+        formulaEvaluationCount += 1
+        let computed = TreeSheetsFormulas.evaluateAll(
+            in: doc,
+            variables: variables,
+            editingPath: activeEditPath
+        )
+        formulaCache = FormulaCacheEntry(
+            generation: docGeneration,
+            editingPath: activeEditPath,
+            variables: variables,
+            results: computed
+        )
+        return computed
+    }
+
+    public func cellDisplayText(at path: CellPath, variables: [String: Cell] = [:]) -> String {
+        guard let c = doc.cell(at: path) else { return "" }
+        if c.type == 6 {
+            let results = evaluatedFormulas(variables: variables)
+            return results[path] ?? c.text
+        }
+        return c.text
+    }
+
+    public func gridNumbers(at path: CellPath = [], variables: [String: Cell] = [:]) -> [Double] {
+        guard let g = doc.cell(at: path)?.grid else { return [] }
+        let results = evaluatedFormulas(variables: variables)
+        return g.cells.enumerated().compactMap { idx, cell in
+            let text = (cell.type == 6) ? (results[path + [idx]] ?? cell.text) : cell.text
+            return TreeSheetsFormulas.numberIn(text)
+        }
+    }
+
+    // MARK: - Undo / Redo & Atomic Transactions (R002, R064)
+
+    internal func updateFilteredWithinChange(_ updated: Set<CellPath>?) {
+        filtered = updated
+        activeChangeFilterRemapped = true
+    }
+
+    private func makeSnapshot(caret: (caret: Caret, changed: Bool)? = nil, textEdit: Bool = false) -> Snapshot {
+        Snapshot(
+            filter: filtered,
+            doc: doc,
+            revision: revision,
+            caret: caret,
+            textEdit: textEdit
+        )
+    }
+
+    private func restore(_ s: Snapshot, keepView: Bool = false) {
+        var restoredDoc = s.doc
+        restoredDoc.autoExport = doc.autoExport
+        if keepView {
+            restoredDoc.view = doc.view
+        }
+        doc = restoredDoc
+        editing = nil
+        revision = s.revision
+        changedAtMs = Self.nowMillis()
+        anchor = nil
+        selectionDirection = (0, 0)
+        lastResize = nil
+        extraSelections = []
+        filtered = s.filter
+        if keepView {
+            maintainView()
+            showSelection()
+        }
+        if let savedCaret = s.caret, one != nil {
+            editing = savedCaret
+        }
+    }
+
+    private func record(_ s: Snapshot) {
+        past.append(s)
+        if past.count > 100 {
+            past.removeFirst()
+        }
+        future = []
+        markChanged()
+    }
+
+    /// Executes `fn` as an atomic undoable transaction (`R002`).
+    /// If `fn` throws, all partial changes to `doc`, `filtered`, `editing`, and `revision` are rolled back
+    /// while preserving prior undo/redo history.
+    public func change(_ fn: () throws -> Void, extendUndo: Bool = false) rethrows {
+        let savedCaret = editing
+        finish()
+        let before = makeSnapshot(caret: savedCaret)
+        let beforeFilter = filtered
+        let visibleCellsSnapshot: [(path: CellPath, cell: Cell)]? = beforeFilter.map { set in
+            set.sorted { $0.lexicographicallyPrecedes($1) }.compactMap { p in
+                doc.cell(at: p).map { (p, $0) }
+            }
+        }
+        let previousFlag = activeChangeFilterRemapped
+        activeChangeFilterRemapped = false
+        defer { activeChangeFilterRemapped = previousFlag }
+
+        do {
+            try fn()
+            if !activeChangeFilterRemapped,
+               let bf = beforeFilter,
+               let snapshotEntries = visibleCellsSnapshot,
+               filtered == bf {
+                // Fallback value-based filter tracking when a closure mutates `doc.root` directly without `CellPathTracker`
+                let unchangedInPlace = snapshotEntries.allSatisfy { doc.cell(at: $0.path) == $0.cell }
+                if !unchangedInPlace {
+                    var remaining = snapshotEntries.map(\.cell)
+                    var remapped = Set<CellPath>()
+                    doc.root.walk { c, path in
+                        if let matchIdx = remaining.firstIndex(of: c) {
+                            remapped.insert(path)
+                            remaining.remove(at: matchIdx)
+                        }
+                    }
+                    filtered = remapped
+                }
+            }
+            if extendUndo && canUndo {
+                future = []
+                markChanged()
+            } else {
+                record(before)
+            }
+        } catch {
+            restore(before)
+            throw error
+        }
+    }
+
+    @discardableResult
+    public func endResize() -> Bool {
+        guard lastResize?.pending == true else { return false }
+        lastResize?.pending = false
+        return true
+    }
+
+    /// Resizes column width (`steps * 5` px, grouped per-column `R036`) or relative text size (`R048`).
+    public func resize(_ kind: ResizeKind, steps: Int, recursive: Bool, wheel: Bool = false) {
+        guard let s = doc.selection, let g = grid else { return }
+        let isWidth = (kind == .width)
+        if s.w == 0 || (!isWidth && s.h == 0) || steps == 0 {
+            return
+        }
+        finish()
+        let currentView = doc.view
+        let continuing: Bool
+        if let last = lastResize {
+            continuing = last.revision == revision
+                && dirty
+                && last.target == s
+                && last.width == isWidth
+        } else {
+            continuing = false
+        }
+        let merge = continuing && ((isWidth && lastResize?.width == true) || (wheel && lastResize?.pending == true))
+        let bias: Int32
+        if isWidth {
+            bias = 0
+        } else if continuing, let last = lastResize, last.pending, !last.width, last.view == currentView {
+            bias = last.bias
+        } else {
+            bias = doc.viewSizeBias()
+        }
+
+        change({
+            if isWidth {
+                func adjustColumns(in gridVal: inout Grid, startX: Int, count: Int) {
+                    let endX = min(gridVal.cols, startX + count)
+                    guard startX < endX else { return }
+                    for col in max(0, startX)..<endX {
+                        gridVal.widths[col] = max(5, gridVal.widths[col] + steps * 5)
+                        if recursive {
+                            for row in 0..<gridVal.rows {
+                                let idx = row * gridVal.cols + col
+                                if gridVal.cells[idx].grid != nil {
+                                    let subCols = gridVal.cells[idx].grid!.cols
+                                    adjustColumns(in: &gridVal.cells[idx].grid!, startX: 0, count: subCols)
+                                }
+                            }
+                        }
+                    }
+                }
+                var updatedGrid = g
+                adjustColumns(in: &updatedGrid, startX: s.x, count: s.w)
+                doc.root.modifyCell(at: s.grid) { $0.grid = updatedGrid }
+            } else {
+                func adjustTextSize(in cell: inout Cell) {
+                    let nextSize = Int32(max(Int(-32 - bias), min(Int(8 + bias), Int(cell.size) - steps)))
+                    cell.size = nextSize
+                    if recursive, cell.grid != nil {
+                        for idx in cell.grid!.cells.indices {
+                            adjustTextSize(in: &cell.grid!.cells[idx])
+                        }
+                    }
+                }
+                doc.root.modifyCell(at: s.grid) { owner in
+                    guard owner.grid != nil else { return }
+                    let cols = owner.grid!.cols
+                    let maxY = min(owner.grid!.rows, s.y + s.h)
+                    let maxX = min(cols, s.x + s.w)
+                    for y in max(0, s.y)..<maxY {
+                        for x in max(0, s.x)..<maxX {
+                            adjustTextSize(in: &owner.grid!.cells[y * cols + x])
+                        }
+                    }
+                }
+            }
+        }, extendUndo: merge)
+
+        lastResize = LastResizeState(
+            revision: revision,
+            target: s,
+            width: isWidth,
+            pending: wheel,
+            bias: bias,
+            view: currentView
+        )
+    }
+
+    public func undo() {
+        let savedCaret = editing
+        finish()
+        guard let previous = past.popLast() else { return }
+        var futureSnap = makeSnapshot(caret: savedCaret)
+        futureSnap.textEdit = previous.textEdit
+        future.append(futureSnap)
+        restore(previous, keepView: true)
+    }
+
+    public func redo() {
+        let savedCaret = editing
+        finish()
+        guard let next = future.popLast() else { return }
+        var pastSnap = makeSnapshot(caret: savedCaret)
+        pastSnap.textEdit = next.textEdit
+        past.append(pastSnap)
+        restore(next, keepView: true)
+    }
+
+    // MARK: - Inline Cell Editing (R001, R003, R031, R048)
+
+    public func begin(_ mode: BeginEditMode = .all, insert: String? = nil, first: Bool = false) {
+        extraSelections = []
+        guard let initialSel = doc.selection, editing == nil else { return }
+        if initialSel.w == 0 || initialSel.h == 0 {
+            change {
+                var tracker = CellPathTracker(trackedSet: filtered)
+                _ = try? TreeSheetsGrids.expand(in: &doc, first: first, tracker: &tracker)
+                if let tracked = tracker.trackedSet {
+                    updateFilteredWithinChange(tracked)
+                }
+            }
+        }
+        if one == nil {
+            guard insert != nil else { return }
+            change {
+                var tracker = CellPathTracker(trackedSet: filtered)
+                try? TreeSheetsGrids.wrap(in: &doc, tracker: &tracker)
+                if let tracked = tracker.trackedSet {
+                    updateFilteredWithinChange(tracked)
+                }
+            }
+        }
+        guard let currentOne = one else { return }
+        let end = currentOne.text.utf16.count
+        let startPos: Int
+        let endPos: Int
+        switch mode {
+        case .all:
+            startPos = 0
+            endPos = end
+        case .end:
+            startPos = end
+            endPos = end
+        case .start:
+            startPos = 0
+            endPos = 0
+        case .offset(let pos):
+            let clamped = max(0, min(end, pos))
+            startPos = clamped
+            endPos = clamped
+        }
+        editing = (caret: Caret(start: startPos, end: endPos, backward: false), changed: false)
+        if let insert {
+            edit(insert, fromGrid: true)
+            let insUTF16 = cleanTreeSheetsText(insert).utf16.count
+            editing?.caret = Caret(start: insUTF16, end: insUTF16, backward: false)
+        }
+    }
+
+    private func canMergeLastTextEdit() -> Bool {
+        guard let last = past.last,
+              last.textEdit,
+              let c = one,
+              let editState = editing,
+              editState.changed,
+              dirty,
+              last.doc.selection == doc.selection else {
+            return false
+        }
+        let atTrailingSpace = c.text.hasSuffix(" ") && editState.caret.start == c.text.utf16.count
+        return !atTrailingSpace
+    }
+
+    private func recordText(fromGrid: Bool = false) {
+        if canMergeLastTextEdit() {
+            future = []
+            markChanged()
+        } else {
+            var before = makeSnapshot(caret: fromGrid ? nil : editing, textEdit: true)
+            if fromGrid {
+                before.caret = nil
+            }
+            record(before)
+        }
+        editing?.changed = true
+    }
+
+    public func edit(_ text: String, fromGrid: Bool = false) {
+        guard let editState = editing,
+              let path = onePath,
+              let s = doc.selection,
+              let g = grid,
+              var cell = doc.cell(at: path) else {
+            return
+        }
+        if cell.text == text && !fromGrid {
+            return
+        }
+        recordText(fromGrid: fromGrid)
+        if fromGrid {
+            cell.runs = []
+            cell.links = []
+            if cell.type == 6 {
+                cell.type = 0
+            }
+        }
+        // Inherit neighbor relative text size only when cell had no deliberately assigned size (`R048`).
+        if cell.text.isEmpty && !text.isEmpty && cell.size == 0 {
+            for (dx, dy) in [(0, 1), (1, 0), (0, -1), (-1, 0)] {
+                let nx = max(0, min(g.cols - 1, s.x + dx))
+                let ny = max(0, min(g.rows - 1, s.y + dy))
+                let neighbor = g.cells[ny * g.cols + nx]
+                if !neighbor.text.isEmpty {
+                    cell.size = neighbor.size
+                    break
+                }
+            }
+        }
+        TreeSheetsRichText.updateText(&cell, next: text, caret: editState.caret)
+        doc.root.modifyCell(at: path) { $0 = cell }
+    }
+
+    public func typeText(_ inserted: String) {
+        if let editState = editing, let currentOne = one {
+            let utf16 = Array(currentOne.text.utf16)
+            let cStart = max(0, min(utf16.count, editState.caret.start))
+            let cEnd = max(cStart, min(utf16.count, editState.caret.end))
+            let prefix = String(utf16CodeUnits: Array(utf16[0..<cStart]), count: cStart)
+            let suffix = String(utf16CodeUnits: Array(utf16[cEnd..<utf16.count]), count: utf16.count - cEnd)
+            let cleanInserted = cleanTreeSheetsText(inserted)
+            edit(prefix + cleanInserted + suffix)
+            let nextOffset = cStart + cleanInserted.utf16.count
+            editing?.caret = Caret(start: nextOffset, end: nextOffset, backward: false)
+        } else {
+            begin(.all, insert: inserted)
+        }
+    }
+
+    public func eraseText(before: Bool, word: Bool) {
+        guard let editState = editing,
+              let path = onePath,
+              var cell = doc.cell(at: path) else {
+            return
+        }
+        guard let range = TreeSheetsTextNavigation.deletionScalarRange(
+            in: cell.text,
+            caret: editState.caret,
+            before: before,
+            word: word
+        ) else {
+            return
+        }
+        recordText()
+        let charsBefore = Array(cell.text.unicodeScalars)
+        TreeSheetsRichText.replaceText(&cell, start: range.start, length: range.length, inserted: "")
+        doc.root.modifyCell(at: path) { $0 = cell }
+        let nextUTF16 = TreeSheetsTextNavigation.utf16Offset(in: charsBefore, fromScalar: range.start)
+        editing?.caret = Caret(start: nextUTF16, end: nextUTF16, backward: false)
+    }
+
+    /// Commits or cancels inline cell editing (`R001`: Escape without changes preserves previous accepted text).
+    public func finish(cancel: Bool = false) {
+        guard let currentEdit = editing else { return }
+        let last = past.last
+        if cancel
+            && currentEdit.changed
+            && dirty
+            && (last?.textEdit == true)
+            && (last?.doc.selection == doc.selection) {
+            undo()
+        } else if currentEdit.changed, let path = onePath, let cell = doc.cell(at: path) {
+            let nextType = Self.editedType(for: cell)
+            if cell.type != nextType {
+                doc.root.modifyCell(at: path) { $0.type = nextType }
+            }
+        }
+        editing = nil
+    }
+
+    // MARK: - Multi-Selection & Navigation (R096)
+
+    public func choose(_ s: GridSelection?) {
+        finish()
+        doc.selection = s
+        anchor = nil
+        selectionDirection = (0, 0)
+        extraSelections = []
+    }
+
+    /// `⌘`-click multi-selection toggle matching `toggleSelection` in `document.ts`.
+    public func toggleSelection(_ clicked: GridSelection, previous explicitPrevious: [GridSelection]? = nil) {
+        let previous = explicitPrevious ?? (doc.selection.map { extraSelections + [$0] } ?? [])
+        let primary = previous.last
+        var extra = previous.isEmpty ? [] : Array(previous.dropLast())
+        choose(clicked)
+        guard clicked.w == 1, clicked.h == 1, let primary, primary.w > 0, primary.h > 0 else {
+            return
+        }
+        if clicked == primary {
+            doc.selection = extra.popLast() ?? primary
+        } else if let idx = extra.firstIndex(of: clicked) {
+            extra.remove(at: idx)
+            doc.selection = primary
+        } else {
+            extra.append(primary)
+        }
+        extraSelections = extra
+    }
+
+    /// `Shift`-click range selection merge matching `merge` in `document.ts`.
+    public func merge(_ a: GridSelection, _ b: GridSelection) {
+        var from = a
+        var to = b
+        if a.grid != b.grid {
+            guard a.w > 0, a.h > 0, b.w > 0, b.h > 0,
+                  let ga = doc.cell(at: a.grid)?.grid,
+                  let gb = doc.cell(at: b.grid)?.grid else {
+                return
+            }
+            let ap = a.grid + [a.y * ga.cols + a.x]
+            let bp = b.grid + [b.y * gb.cols + b.x]
+            var i = 0
+            let limit = min(ap.count, bp.count) - 1
+            while i < limit && ap[i] == bp[i] {
+                i += 1
+            }
+            from = doc.selectionFor(path: Array(ap.prefix(i + 1)))
+            to = doc.selectionFor(path: Array(bp.prefix(i + 1)))
+        }
+        doc.selection = GridSelection(
+            grid: from.grid,
+            x: min(from.x, to.x),
+            y: min(from.y, to.y),
+            w: abs(from.x - to.x) + 1,
+            h: abs(from.y - to.y) + 1
+        )
+    }
+
+    /// Collects unique `(cellPath, parentGridPath)` targets across `extraSelections + [sel]` (and descendants if `recursive`).
+    public func multiSelectedCellPaths(recursive: Bool = false) -> [(path: CellPath, parentGridPath: CellPath)] {
+        guard let primary = doc.selection else { return [] }
+        var seen = Set<CellPath>()
+        var targets: [(path: CellPath, parentGridPath: CellPath)] = []
+
+        func collect(at path: CellPath, parentGridPath: CellPath) {
+            guard !seen.contains(path), let cell = doc.cell(at: path) else { return }
+            seen.insert(path)
+            targets.append((path, parentGridPath))
+            if recursive, let sub = cell.grid {
+                for idx in 0..<sub.cells.count {
+                    collect(at: path + [idx], parentGridPath: path)
+                }
+            }
+        }
+
+        for s in extraSelections + [primary] {
+            guard s.w > 0, s.h > 0, let g = doc.cell(at: s.grid)?.grid else { continue }
+            let maxY = min(g.rows, s.y + s.h)
+            let maxX = min(g.cols, s.x + s.w)
+            for y in max(0, s.y)..<maxY {
+                for x in max(0, s.x)..<maxX {
+                    collect(at: s.grid + [y * g.cols + x], parentGridPath: s.grid)
+                }
+            }
+        }
+        return targets
+    }
+
+    public func formatCells(
+        recursive: Bool,
+        apply body: (inout Sheet, [(path: CellPath, parentGridPath: CellPath)]) throws -> Void
+    ) rethrows {
+        let targets = multiSelectedCellPaths(recursive: recursive)
+        guard !targets.isEmpty else { return }
+        let savedCaretRange: (Int, Int)? = editing.map { ($0.caret.start, $0.caret.end) }
+        try change {
+            try body(&doc, targets)
+        }
+        if let savedCaretRange {
+            begin(.offset(savedCaretRange.0))
+            editing?.caret.end = savedCaretRange.1
+        }
+    }
+
+    /// Queries tri-state formatting across all disjoint selections (`R096`).
+    public func styleState(for flag: TextStyleFlags) -> FormattingState {
+        guard let s = doc.selection, s.w > 0, s.h > 0 else { return .off }
+        let range = TreeSheetsEditCommands.textRange(in: self)
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard !targets.isEmpty else { return .off }
+        var anyOn = false
+        var anyOff = false
+        for entry in targets {
+            guard let c = doc.cell(at: entry.path) else { continue }
+            if TreeSheetsRichText.hasStyle(c, flag: flag, range: range) {
+                anyOn = true
+            } else {
+                anyOff = true
+            }
+            if anyOn && anyOff {
+                return .mixed
+            }
+        }
+        return anyOn ? .on : .off
+    }
+
+    public func horizontalAlignmentState() -> (align: UInt8?, mixed: Bool) {
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard let firstPath = targets.first?.path, let first = doc.cell(at: firstPath) else {
+            return (nil, false)
+        }
+        for entry in targets.dropFirst() {
+            if let c = doc.cell(at: entry.path), c.align != first.align {
+                return (nil, true)
+            }
+        }
+        return (first.align, false)
+    }
+
+    public func verticalAlignmentState() -> (valign: UInt8?, mixed: Bool) {
+        let targets = multiSelectedCellPaths(recursive: false)
+        guard let firstPath = targets.first?.path, let first = doc.cell(at: firstPath) else {
+            return (nil, false)
+        }
+        for entry in targets.dropFirst() {
+            if let c = doc.cell(at: entry.path), c.valign != first.valign {
+                return (nil, true)
+            }
+        }
+        return (first.valign, false)
+    }
+
+    /// Returns whether a toolbar/menu toggle command is uniformly active across all selections (`R096`).
+    public func isCommandChecked(_ id: String) -> Bool {
+        if let bit = TreeSheetsEditCommands.styleBits[id] {
+            return styleState(for: TextStyleFlags(rawValue: bit)) == .on
+        }
+        if id.hasPrefix("BORD"), let digit = Int(id.suffix(1)), let g = grid {
+            return doc.selection != nil && g.spacing == digit + 1
+        }
+        if id.hasPrefix("MARK") {
+            let marks = TreeSheetsEditCommands.cellTypeCommands
+            guard let t = one?.type, Int(t) < marks.count else { return false }
+            return marks[Int(t)] == id
+        }
+        if id == "TOGGLECHECK" {
+            return one?.text.hasPrefix("☑") == true
+        }
+        if let hIndex = TreeSheetsEditCommands.horizontalAlignCommands.firstIndex(of: id) {
+            let state = horizontalAlignmentState()
+            return !state.mixed && state.align == UInt8(hIndex)
+        }
+        if let vIndex = TreeSheetsEditCommands.verticalAlignCommands.firstIndex(of: id) {
+            let state = verticalAlignmentState()
+            return !state.mixed && state.valign == UInt8(vIndex)
+        }
+        return false
+    }
+
+    public func setColor(target: ColorTarget, color: UInt32, recursive: Bool = false) {
+        let range = (target == .text) ? TreeSheetsEditCommands.textRange(in: self) : nil
+        let now = Self.nowMillis()
+        formatCells(recursive: recursive && range == nil) { sheet, targets in
+            for entry in targets {
+                if let range {
+                    sheet.root.modifyCell(at: entry.path) { c in
+                        TreeSheetsRichText.formatRange(&c, start: range.0, end: range.1) { run in
+                            run.color = color
+                        }
+                        c.edited = now
+                    }
+                } else if target == .border {
+                    sheet.root.modifyCell(at: entry.parentGridPath) { owner in
+                        owner.grid?.border = color & 0xffffff
+                    }
+                    sheet.root.modifyCell(at: entry.path) { $0.edited = now }
+                } else if let cellText = sheet.cell(at: entry.path)?.text,
+                          let existingTag = sheet.tagColors(for: cellText) {
+                    if target == .cell {
+                        sheet.setTag(cellText, background: color, foreground: existingTag.foreground)
+                    } else {
+                        sheet.setTag(cellText, background: existingTag.background, foreground: color)
+                    }
+                    sheet.root.modifyCell(at: entry.path) { $0.edited = now }
+                } else if target == .cell {
+                    sheet.root.modifyCell(at: entry.path) { c in
+                        c.background = color
+                        c.edited = now
+                    }
+                } else {
+                    sheet.root.modifyCell(at: entry.path) { c in
+                        c.color = color
+                        for idx in c.runs.indices {
+                            c.runs[idx].color = nil
+                        }
+                        TreeSheetsRichText.normalizeRuns(&c)
+                        c.edited = now
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - View Zoom & Grid Traversal
+
+    public func maintainView() {
+        guard !doc.view.isEmpty else { return }
+        var c = doc.root
+        var n = 0
+        for index in doc.view {
+            guard let g = c.grid, index >= 0, index < g.cells.count else { break }
+            let next = g.cells[index]
+            guard next.grid != nil else { break }
+            c = next
+            n += 1
+        }
+        if n != doc.view.count {
+            doc.view = Array(doc.view.prefix(n))
+        }
+        if let s = doc.selection,
+           !doc.view.isEmpty,
+           c.grid == nil,
+           !(one != nil && doc.view == (try? doc.selectedPath())) {
+            while !doc.view.isEmpty && !doc.within(s.grid, ancestor: doc.view) {
+                doc.view.removeLast()
+            }
+        }
+    }
+
+    public func reveal(_ path: CellPath) {
+        choose(doc.selectionFor(path: path))
+        showSelection()
+    }
+
+    public func showSelection() {
+        guard let s = doc.selection else { return }
+        let parent = s.grid
+        var common = 0
+        while common < parent.count && common < doc.view.count && parent[common] == doc.view[common] {
+            common += 1
+        }
+        // Inside a folded view root its children are already visible. Only unfold the route below it.
+        var curPath = Array(parent.prefix(common))
+        for index in parent.dropFirst(common) {
+            curPath.append(index)
+            doc.root.modifyCell(at: curPath) { cell in
+                cell.grid?.folded = false
+            }
+        }
+        if common < doc.view.count {
+            _ = zoom(common - doc.view.count)
+        }
+    }
+
+    public func enterGrid(cols: Int = 1, rows: Int = 1, width: Int = 80) throws {
+        finish()
+        guard let initialSel = doc.selection else {
+            throw TreeSheetsError.missingSelection
+        }
+        if initialSel.w == 0 || initialSel.h == 0 {
+            change {
+                var tracker = CellPathTracker(trackedSet: filtered)
+                _ = try? TreeSheetsGrids.expand(in: &doc, tracker: &tracker)
+                if let tracked = tracker.trackedSet {
+                    updateFilteredWithinChange(tracked)
+                }
+            }
+        }
+        guard let targetPath = onePath, let currentOne = one, let s = doc.selection, let parentGrid = grid else {
+            throw TreeSheetsError.invalidDimensions("Single cell required.")
+        }
+        if currentOne.grid == nil {
+            let colWidth = (s.x >= 0 && s.x < parentGrid.widths.count) ? parentGrid.widths[s.x] : width
+            let border = parentGrid.border
+            let spacing = parentGrid.spacing
+            try change {
+                var sub = try Grid(cols: cols, rows: rows, styleCell: currentOne, defaultWidth: colWidth)
+                sub.border = border
+                sub.spacing = spacing
+                doc.root.modifyCell(at: targetPath) { $0.grid = sub }
+            }
+        }
+        let path = try doc.selectedPath()
+        choose(GridSelection(grid: path, x: 0, y: 0, w: 1, h: 1))
+        showSelection()
+    }
+
+    public func parent() {
+        if editing != nil {
+            finish(cancel: true)
+            return
+        }
+        guard let s = doc.selection, let g = grid else { return }
+        if !s.grid.isEmpty {
+            choose(doc.selectionFor(path: s.grid))
+            showSelection()
+        } else {
+            choose(GridSelection(grid: [], x: 0, y: 0, w: g.cols, h: g.rows))
+        }
+    }
+
+    @discardableResult
+    public func zoom(_ dir: Int, fromRoot: Bool = false) -> Bool {
+        let previous = doc.view
+        let depth = max(0, (fromRoot ? 0 : previous.count) + dir)
+        if depth == 0 && previous.isEmpty {
+            return false
+        }
+        var target = previous
+        if dir > 0 {
+            guard let s = doc.selection else { return false }
+            if one?.grid != nil, let selPath = try? doc.selectedPath() {
+                target = selPath
+            } else {
+                target = s.grid
+            }
+        } else if dir < 0 && !previous.isEmpty && doc.cell(at: previous)?.grid?.folded == true {
+            choose(doc.selectionFor(path: previous))
+        }
+        doc.view = Array(target.prefix(depth))
+        if doc.view.count == previous.count {
+            return false
+        }
+        if let currentOne = one,
+           let g = currentOne.grid,
+           let selPath = try? doc.selectedPath(),
+           selPath == doc.view {
+            choose(GridSelection(grid: doc.view, x: 0, y: 0, w: g.cols, h: g.rows))
+        }
+        return true
+    }
+
+    public func next(backwards: Bool) throws {
+        guard one != nil, let s = doc.selection, let g = grid else {
+            throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+        }
+        finish()
+        let total = g.cells.count
+        let n = (s.y * g.cols + s.x + (backwards ? -1 : 1) + total) % total
+        choose(GridSelection(grid: s.grid, x: n % g.cols, y: n / g.cols, w: 1, h: 1))
+        begin(.all)
+    }
+
+    public func arrow(dx: Int, dy: Int, shift: Bool, thin: Bool) {
+        finish()
+        guard var s = doc.selection, let g = grid else { return }
+        let d = (dx != 0) ? dx : dy
+        guard d != 0 else { return }
+        let horizontal = (dx != 0)
+        let limit = horizontal ? g.cols : g.rows
+
+        var pos = horizontal ? s.x : s.y
+        var size = horizontal ? s.w : s.h
+        var other = horizontal ? s.h : s.w
+
+        if shift {
+            let dirVal = horizontal ? selectionDirection.0 : selectionDirection.1
+            let leading = (size != 0 && dirVal != 0) ? dirVal : d
+            let start = pos + (leading < 0 ? d : 0)
+            let end = pos + size + (leading > 0 ? d : 0)
+            pos = max(0, min(limit, start))
+            size = max(0, min(limit, end) - pos)
+            let nextDir = (size != 0) ? leading : 0
+            if horizontal {
+                s.x = pos
+                s.w = size
+                selectionDirection.0 = nextDir
+            } else {
+                s.y = pos
+                s.h = size
+                selectionDirection.1 = nextDir
+            }
+            doc.selection = s
+            if s.w == 0 && s.h == 0 {
+                choose(nil)
+            }
+            return
+        }
+
+        anchor = nil
+        if s.x == 0 && s.y == 0 && !s.grid.isEmpty && ((dx < 0 && s.h == 0) || (dy < 0 && s.w == 0)) {
+            parent()
+            return
+        } else if size == 0 {
+            pos = (pos + (d < 0 ? -1 : 0) + limit) % limit
+            size = 1
+        } else if other == 0 {
+            pos = max(0, min(limit - 1, pos + d))
+        } else if thin {
+            if d > 0 {
+                pos += size
+            }
+            size = 0
+            other = 1
+            selectionDirection = (0, 0)
+        } else {
+            if pos + d >= 0 && pos + d + size <= limit {
+                pos += d
+            }
+            selectionDirection = (0, 0)
+        }
+
+        if horizontal {
+            s.x = pos
+            s.w = size
+            s.h = other
+        } else {
+            s.y = pos
+            s.h = size
+            s.w = other
+        }
+        doc.selection = s
+    }
+
+    public func eraseCells(before: Bool = false) {
+        guard let s = doc.selection, let g = grid else { return }
+        if s.w == 0 || s.h == 0 {
+            let pos = (s.w != 0) ? s.y : s.x
+            let maxLimit = (s.w != 0) ? g.rows : g.cols
+            if before ? (pos == 0) : (pos == maxLimit) {
+                return
+            }
+            change {
+                var tracker = CellPathTracker(trackedSet: filtered)
+                try? TreeSheetsGrids.removeLine(in: &doc, before: before, tracker: &tracker)
+                if let tracked = tracker.trackedSet {
+                    updateFilteredWithinChange(tracked)
+                }
+            }
+        } else {
+            var startEdit = false
+            change {
+                var tracker = CellPathTracker(trackedSet: filtered)
+                startEdit = (try? TreeSheetsGrids.removeCells(in: &doc, tracker: &tracker)) ?? false
+                if let tracked = tracker.trackedSet {
+                    updateFilteredWithinChange(tracked)
+                }
+            }
+            if startEdit {
+                begin(.start)
+            }
+        }
+    }
+
+    public func apply(recursive: Bool = false, _ fn: (inout Cell) throws -> Void) throws {
+        try applyWithPath(recursive: recursive) { cell, _ in
+            try fn(&cell)
+        }
+    }
+
+    public func applyWithPath(recursive: Bool = false, _ fn: (inout Cell, CellPath) throws -> Void) throws {
+        guard let s = doc.selection, s.w > 0, s.h > 0 else {
+            throw TreeSheetsError.invalidDimensions("No cells selected.")
+        }
+        try change {
+            func visitCell(_ cell: inout Cell, path: CellPath) throws {
+                try fn(&cell, path)
+                if recursive, cell.grid != nil {
+                    for idx in cell.grid!.cells.indices {
+                        try visitCell(&cell.grid!.cells[idx], path: path + [idx])
+                    }
+                }
+            }
+
+            try doc.root.modifyCell(at: s.grid) { owner in
+                guard owner.grid != nil else { return }
+                let cols = owner.grid!.cols
+                let maxY = min(owner.grid!.rows, s.y + s.h)
+                let maxX = min(cols, s.x + s.w)
+                for y in max(0, s.y)..<maxY {
+                    for x in max(0, s.x)..<maxX {
+                        let idx = y * cols + x
+                        try visitCell(&owner.grid!.cells[idx], path: s.grid + [idx])
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Note, Hyperlink & Picture Operations (R066, R067, R092, R065, R049, R081, R084)
+
+    /// Updates the selected cell's note only when the text actually changed (`R066`).
+    public func setNote(_ nextNote: String) throws {
+        guard let currentOne = one, let path = onePath else {
+            throw TreeSheetsError.invalidDimensions("Single cell required.")
+        }
+        guard nextNote != currentOne.note else { return }
+        change {
+            doc.root.modifyCell(at: path) { $0.note = nextNote }
+        }
+    }
+
+    /// Updates or removes a hyperlink on the selected cell, modifying only the link span at the caret when editing (`R067`).
+    public func applyHyperlink(target: String, internalLink: Bool) throws {
+        guard let path = onePath, one != nil else {
+            throw TreeSheetsError.invalidDimensions("Single cell required.")
+        }
+        let activeCaret = editing?.caret
+        change {
+            doc.root.modifyCell(at: path) { cell in
+                TreeSheetsRichText.setLinkAtCaret(
+                    &cell,
+                    caret: activeCaret,
+                    target: target,
+                    internalLink: internalLink
+                )
+            }
+        }
+    }
+
+    /// Resolves the link target at the current text caret (or first link when not editing) (`R092`).
+    public func linkAtCaret(
+        forceCellText: Bool = false,
+        variables: [String: Cell] = [:]
+    ) -> (target: String, internalLink: Bool) {
+        guard let c = one, let path = onePath else {
+            return ("", false)
+        }
+        if !forceCellText {
+            let link: TextLink?
+            if let editState = editing {
+                let focusUTF16 = editState.caret.backward ? editState.caret.start : editState.caret.end
+                let pos = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: focusUTF16)
+                let linkAt: (Int) -> TextLink? = { p in
+                    c.links.first { $0.start <= p && p < $0.start + $0.length }
+                }
+                link = linkAt(pos) ?? linkAt(pos - 1)
+            } else {
+                link = c.links.first
+            }
+            if let link {
+                return (link.target, link.internalLink)
+            }
+        }
+        return (cellDisplayText(at: path, variables: variables), false)
+    }
+
+    /// Navigates to an internal cell link target, matching both plain and formula-calculated titles (`R065`).
+    @discardableResult
+    public func openInternalLink(
+        target: String,
+        variables: [String: Cell] = [:],
+        viewOptions: ViewOptions = ViewOptions()
+    ) -> Bool {
+        let results = evaluatedFormulas(variables: variables)
+        let selfPath = onePath
+        let fromPath = selfPath ?? (doc.view.isEmpty ? [0] : doc.view)
+        if let found = TreeSheetsFormulas.nearest(in: doc.root, from: fromPath, where: { cell, path in
+            path != selfPath && !path.isEmpty && (results[path] ?? cell.text) == target
+        }) {
+            reveal(found.path)
+            zoomTiny(through: true, options: viewOptions, evaluated: results)
+            return true
+        }
+        return false
+    }
+
+    public func putPicture(_ picture: Picture, targetPath: CellPath? = nil) {
+        if let targetPath, doc.cell(at: targetPath) != nil {
+            change {
+                let idx = TreeSheetsPictures.pictureIndex(in: &doc, picture: picture)
+                lastInsertedPicture = doc.images[idx]
+                doc.root.modifyCell(at: targetPath) { $0.image = idx }
+            }
+            return
+        }
+        change {
+            var tracker = CellPathTracker(trackedSet: filtered)
+            _ = try? TreeSheetsGrids.expand(in: &doc, tracker: &tracker)
+            if let tracked = tracker.trackedSet {
+                updateFilteredWithinChange(tracked)
+            }
+            guard let path = onePath ?? (try? doc.selectedPath()) else { return }
+            let idx = TreeSheetsPictures.pictureIndex(in: &doc, picture: picture)
+            lastInsertedPicture = doc.images[idx]
+            doc.root.modifyCell(at: path) { $0.image = idx }
+        }
+    }
+
+    public func repeatLastPicture() {
+        guard let picture = lastInsertedPicture else { return }
+        guard let s = doc.selection, s.w > 0, s.h > 0 else { return }
+        try? apply(recursive: true) { cell in
+            let idx = TreeSheetsPictures.pictureIndex(in: &doc, picture: picture)
+            cell.image = idx
+        }
+    }
+
+    /// Adjusts the view-level display scale of images in the selection (`IMAGESCF` / `IMAGESCN`) without altering outer thumbnails (`R084`).
+    public func scaleSelectedPicturesInView(percent: Double? = nil) {
+        guard let s = doc.selection, s.w > 0, s.h > 0, let g = grid else { return }
+        let baseDepth = s.grid.count + 1
+        let viewDepth = doc.view.count
+        var updates: [(path: CellPath, picture: Picture)] = []
+
+        for y in max(0, s.y)..<min(g.rows, s.y + s.h) {
+            for x in max(0, s.x)..<min(g.cols, s.x + s.w) {
+                let topIdx = y * g.cols + x
+                let topPath = s.grid + [topIdx]
+                g.cells[topIdx].walk(prefix: []) { cell, relPath in
+                    guard cell.image >= 0, cell.image < doc.images.count else { return }
+                    let original = doc.images[cell.image]
+                    let depth = baseDepth + relPath.count
+                    let current = TreeSheetsPictures.pictureViewScale(original, pathDepth: depth, viewDepth: viewDepth)
+                    let next: Double
+                    if let percent, percent > 0 {
+                        let maxScale = TreeSheetsPictures.maximumPictureScale(original, pathDepth: depth, viewDepth: viewDepth)
+                        next = min(maxScale, max(1.0 / 16.0, current * 100.0 / percent))
+                    } else {
+                        next = 1.0 // IMAGESCN reset
+                    }
+                    if next != current {
+                        let resized = TreeSheetsPictures.resizePictureInView(
+                            original,
+                            pathDepth: depth,
+                            viewDepth: viewDepth,
+                            next: next
+                        )
+                        updates.append((topPath + relPath, resized))
+                    }
+                }
+            }
+        }
+        guard !updates.isEmpty else { return }
+        change {
+            for item in updates {
+                let idx = TreeSheetsPictures.pictureIndex(in: &doc, picture: item.picture)
+                doc.root.modifyCell(at: item.path) { $0.image = idx }
+            }
+        }
+    }
+
+    /// Script-compatible per-cell view display scale adjustment (`SetImageDisplayScale`, `R084`).
+    public func setPictureDisplayScale(at path: CellPath, percent: Double) {
+        guard percent > 0, percent != 100,
+              let cell = doc.cell(at: path),
+              cell.image >= 0, cell.image < doc.images.count else {
+            return
+        }
+        change {
+            let pic = doc.images[cell.image]
+            let depth = path.count
+            let viewDepth = doc.view.count
+            let maxScale = TreeSheetsPictures.maximumPictureScale(pic, pathDepth: depth, viewDepth: viewDepth)
+            let current = TreeSheetsPictures.pictureViewScale(pic, pathDepth: depth, viewDepth: viewDepth)
+            let next = max(1.0 / 16.0, min(maxScale, current * 100.0 / percent))
+            let resized = TreeSheetsPictures.resizePictureInView(pic, pathDepth: depth, viewDepth: viewDepth, next: next)
+            let newIdx = TreeSheetsPictures.pictureIndex(in: &doc, picture: resized)
+            doc.root.modifyCell(at: path) { $0.image = newIdx }
+        }
+    }
+
+    public func resizePictureInView(toPixelWidth targetWidth: Double) {
+        guard targetWidth > 0,
+              let path = onePath,
+              let cell = one,
+              cell.image >= 0, cell.image < doc.images.count else {
+            return
+        }
+        let photo = doc.images[cell.image]
+        let (w, h) = TreeSheetsPictures.pixels(photo)
+        guard w > 0 && h > 0 else { return }
+        let depth = path.count
+        let viewDepth = doc.view.count
+        let currentScale = TreeSheetsPictures.pictureViewScale(photo, pathDepth: depth, viewDepth: viewDepth)
+        let shownWidth = (Double(w) / currentScale).rounded()
+        guard targetWidth != shownWidth else { return }
+        let limit = TreeSheetsPictures.maximumPictureScale(photo, pathDepth: depth, viewDepth: viewDepth)
+        let next = min(limit, max(1.0 / 16.0, Double(w) / targetWidth))
+        change {
+            let resized = TreeSheetsPictures.resizePictureInView(photo, pathDepth: depth, viewDepth: viewDepth, next: next)
+            let idx = TreeSheetsPictures.pictureIndex(in: &doc, picture: resized)
+            doc.root.modifyCell(at: path) { $0.image = idx }
+        }
+    }
+
+    /// Returns deduplicated original pictures referenced in the current selection (`R081`).
+    public func deduplicatedSelectedPictures() -> [Picture] {
+        var seenNames = Set<String>()
+        var result: [Picture] = []
+        for cell in doc.selectedCells(recursive: true) {
+            guard cell.image >= 0, cell.image < doc.images.count else { continue }
+            let pic = doc.images[cell.image]
+            let key = TreeSheetsPictures.pictureName(pic)
+            if !seenNames.contains(key) {
+                seenNames.insert(key)
+                result.append(pic)
+            }
+        }
+        return result
+    }
+
+    // MARK: - Copy, Cut & Paste (R006, R007, R026, R040, R070)
+
+    public func copySelection(
+        mode: CopyMode = .normal,
+        viewOptions: ViewOptions = ViewOptions(),
+        variables: [String: Cell] = [:],
+        flatHidden: ((Cell, CellPath) -> Bool)? = nil
+    ) throws -> StructuredClipboard {
+        guard let s = doc.selection, s.w > 0, s.h > 0, let g = grid else {
+            throw TreeSheetsError.invalidDimensions("No cells selected.")
+        }
+        let results = evaluatedFormulas(variables: variables)
+        var clipSheet = Sheet.makeEmpty(cols: 1, rows: 1)
+        clipSheet.root.grid = try TreeSheetsGrids.block(in: doc)
+        clipSheet.images = doc.images
+        clipSheet.tags = doc.tags
+
+        if mode == .continuousText {
+            var pieces: [String] = []
+            for y in s.y..<(s.y + s.h) {
+                for x in s.x..<(s.x + s.w) {
+                    let topIdx = y * g.cols + x
+                    let topPath = s.grid + [topIdx]
+                    if let flatHidden {
+                        if !flatHidden(g.cells[topIdx], topPath) {
+                            let val = results[topPath] ?? g.cells[topIdx].text
+                            if !val.isEmpty { pieces.append(val + " ") }
+                        }
+                    } else {
+                        g.cells[topIdx].walk(prefix: topPath) { child, path in
+                            let val = results[path] ?? child.text
+                            if !val.isEmpty { pieces.append(val + " ") }
+                        }
+                    }
+                }
+            }
+            return StructuredClipboard(sheet: clipSheet, text: pieces.joined(), htmlFragment: "")
+        }
+
+        let originals = doc.selectedCells(recursive: false)
+        var plainOut = ""
+        if flatHidden == nil && originals.contains(where: { $0.grid != nil }) {
+            for y in s.y..<(s.y + s.h) {
+                for x in s.x..<(s.x + s.w) {
+                    let idx = y * g.cols + x
+                    let path = s.grid + [idx]
+                    plainOut += TreeSheetsExchange.plain(g.cells[idx], depth: 0, path: path, evaluated: results)
+                }
+            }
+        } else {
+            func included(_ x: Int, _ y: Int) -> Bool {
+                let idx = y * g.cols + x
+                return !(flatHidden?(g.cells[idx], s.grid + [idx]) ?? false)
+            }
+            let cols = (s.x..<(s.x + s.w)).filter { x in
+                flatHidden == nil || (s.y..<(s.y + s.h)).contains { y in included(x, y) }
+            }
+            for y in s.y..<(s.y + s.h) {
+                if flatHidden != nil && cols.allSatisfy({ !included($0, y) }) {
+                    continue
+                }
+                let rowStr = cols.map { x -> String in
+                    let idx = y * g.cols + x
+                    let v = included(x, y) ? (results[s.grid + [idx]] ?? g.cells[idx].text) : ""
+                    if v.hasPrefix("\"") || v.contains("\t") {
+                        return "\"" + v.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                    }
+                    return v
+                }.joined(separator: "\t")
+                plainOut += rowStr + "\n"
+            }
+        }
+
+        let htmlMode = (mode == .withImages) ? "EXPHTMLTI" : "EXPHTMLT"
+        let html = TreeSheetsHTML.exportHTML(
+            doc: doc,
+            view: doc.view,
+            mode: htmlMode,
+            evaluated: results,
+            settings: HTMLSettings(
+                font: viewOptions.font,
+                fixedFont: viewOptions.fixedFont,
+                selection: s,
+                flat: flatHidden
+            )
+        ).fragment
+
+        return StructuredClipboard(sheet: clipSheet, text: plainOut, htmlFragment: html)
+    }
+
+    public func cutSelection(
+        mode: CopyMode = .normal,
+        viewOptions: ViewOptions = ViewOptions(),
+        variables: [String: Cell] = [:],
+        flatHidden: ((Cell, CellPath) -> Bool)? = nil
+    ) throws -> StructuredClipboard {
+        let clip = try copySelection(mode: mode, viewOptions: viewOptions, variables: variables, flatHidden: flatHidden)
+        eraseCells()
+        return clip
+    }
+
+    /// Pastes a structured `Sheet` tile into this document, deduplicating referenced images (`R026`)
+    /// and importing only tags actually displayed by the pasted cells (`R070`).
+    public func pasteSheet(_ source: Sheet, mode: PasteMode? = nil) throws {
+        guard source.root.grid != nil else { return }
+        try change {
+            var rootCopy = source.root
+            var imageIndexMap: [Int: Int] = [:]
+
+            func remapImages(in cell: inout Cell) {
+                if cell.image >= 0 && cell.image < source.images.count {
+                    if let mapped = imageIndexMap[cell.image] {
+                        cell.image = mapped
+                    } else {
+                        let mapped = TreeSheetsPictures.pictureIndex(in: &doc, picture: source.images[cell.image])
+                        imageIndexMap[cell.image] = mapped
+                        cell.image = mapped
+                    }
+                }
+                if cell.grid != nil {
+                    for idx in cell.grid!.cells.indices {
+                        remapImages(in: &cell.grid!.cells[idx])
+                    }
+                }
+            }
+            remapImages(in: &rootCopy)
+
+            if !source.tags.isEmpty {
+                let sourceResults = TreeSheetsFormulas.evaluateAll(in: source)
+                source.root.walk { cell, path in
+                    let displayed = sourceResults[path] ?? cell.text
+                    if let colors = source.tagColors(for: displayed),
+                       doc.tagColors(for: displayed) == nil {
+                        doc.setTag(displayed, background: colors.background, foreground: colors.foreground)
+                    }
+                }
+            }
+
+            var tracker = CellPathTracker(trackedSet: filtered)
+            try TreeSheetsGrids.pasteBlock(in: &doc, source: rootCopy.grid!, mode: mode, tracker: &tracker)
+            if let tracked = tracker.trackedSet {
+                updateFilteredWithinChange(tracked)
+            }
+        }
+    }
+
+    public func pasteStyle(from source: Sheet) throws {
+        guard let template = source.root.grid?.cells.first else {
+            throw TreeSheetsError.invalidDimensions("No style to paste.")
+        }
+        try apply { cell in
+            cell.background = template.background
+            cell.color = template.color
+            cell.style = template.style
+            cell.align = template.align
+            cell.valign = template.valign
+            cell.vertical = template.vertical
+            cell.draw = template.draw
+            cell.size = template.size
+        }
+    }
+
+    public func paste(
+        text: String? = nil,
+        forceTable: Bool = false,
+        structuredClipboard: StructuredClipboard? = nil
+    ) throws {
+        if !forceTable, let clip = structuredClipboard, (text == nil || text == clip.text) {
+            try pasteSheet(clip.sheet)
+            return
+        }
+        if let text, !text.isEmpty {
+            try TreeSheetsGrids.pasteText(in: self, input: text, forceTable: forceTable)
+        }
+    }
+
+    // MARK: - Search, Replace & Filter (R019–R025, R061–R065, R099)
+
+    /// Computes `[CellPath: Bool]` mapping every visible cell in `doc.view` (excluding folded interiors)
+    /// to whether it renders at `tiny` thumbnail scale (`layout.ts` parity for `R019` and `R099`).
+    public func visibleTinyMap(
+        options: ViewOptions = ViewOptions(),
+        evaluated explicitEvaluated: [CellPath: String]? = nil
+    ) -> [CellPath: Bool] {
+        guard let viewRoot = doc.cell(at: doc.view) else { return [:] }
+        let results = explicitEvaluated ?? evaluatedFormulas()
+        let bias = Double(doc.viewSizeBias())
+        var out: [CellPath: Bool] = [:]
+
+        @discardableResult
+        func measureTiny(_ c: Cell, path: CellPath, depth: Int, forceTiny: Bool) -> Bool {
+            let rawPt = options.baseSize - (options.shrink ? Double(depth) : 0.0) - Double(c.size) + bias
+            let pt = max(options.baseSize - 8.0, min(options.baseSize + 32.0, rawPt))
+            let isFilteredOut = (filtered != nil) && !(filtered!.contains(path))
+            var tiny = forceTiny || (pt == options.baseSize - 8.0) || (isFilteredOut && c.grid == nil)
+            let text = results[path] ?? c.text
+            let hasHeader = !text.isEmpty || c.image >= 0
+
+            if let g = c.grid, (!g.folded || path == doc.view) {
+                let childForceTiny = forceTiny || (hasHeader && tiny)
+                var allChildrenTiny = true
+                for (i, child) in g.cells.enumerated() {
+                    let childIsTiny = measureTiny(
+                        child,
+                        path: path + [i],
+                        depth: depth + 1,
+                        forceTiny: childForceTiny
+                    )
+                    if !childIsTiny {
+                        allChildrenTiny = false
+                    }
+                }
+                if !hasHeader {
+                    tiny = allChildrenTiny
+                }
+            }
+            out[path] = tiny
+            return tiny
+        }
+
+        _ = measureTiny(viewRoot, path: doc.view, depth: 0, forceTiny: false)
+        return out
+    }
+
+    public func zoomTiny(
+        through: Bool = false,
+        options: ViewOptions = ViewOptions(),
+        evaluated: [CellPath: String]? = nil
+    ) {
+        let results = evaluated ?? evaluatedFormulas()
+        while let currentPath = onePath {
+            let tinyMap = visibleTinyMap(options: options, evaluated: results)
+            guard tinyMap[currentPath] == true else { break }
+            let previousPath = currentPath
+            if !zoom(1) { break }
+            if !through && onePath == previousPath { break }
+        }
+    }
+
+    private func searchableCells(
+        restrictToView: Bool,
+        options: ViewOptions,
+        evaluated: [CellPath: String]
+    ) -> [(cell: Cell, path: CellPath)] {
+        let base = restrictToView ? doc.view : []
+        guard let baseCell = doc.cell(at: base) else { return [] }
+        let tinyMap = restrictToView ? visibleTinyMap(options: options, evaluated: evaluated) : nil
+        var entries: [(cell: Cell, path: CellPath)] = []
+        baseCell.walk(prefix: base) { cell, path in
+            guard path.count > base.count else { return }
+            if let tinyMap {
+                guard let isTiny = tinyMap[path], !isTiny else { return }
+            }
+            entries.append((cell, path))
+        }
+        return entries
+    }
+
+    /// Searches forward or backward for `term` (or next filtered match), matching evaluated formulas (`R020`),
+    /// respecting view restriction (`R019`), and zooming deep tiny matches into legible view (`R099`).
+    @discardableResult
+    public func findNext(
+        term: String,
+        caseSensitive: Bool = true,
+        restrictToView: Bool = false,
+        reverse: Bool = false,
+        filterMatchesOnly: Bool = false,
+        viewOptions: ViewOptions = ViewOptions(),
+        variables: [String: Cell] = [:]
+    ) -> CellPath? {
+        let results = evaluatedFormulas(variables: variables)
+        var cells = searchableCells(restrictToView: restrictToView, options: viewOptions, evaluated: results)
+        guard !cells.isEmpty else { return nil }
+        if reverse {
+            cells.reverse()
+        }
+        let currentPath = onePath
+        let currentIdx = currentPath.flatMap { p in cells.firstIndex(where: { $0.path == p }) } ?? -1
+        for offset in 1...cells.count {
+            let candidate = cells[(currentIdx + offset) % cells.count]
+            let isMatch: Bool
+            if filterMatchesOnly {
+                isMatch = filtered?.contains(candidate.path) == true
+            } else {
+                let displayed = results[candidate.path] ?? candidate.cell.text
+                isMatch = TreeSheetsSearch.matches(text: displayed, term: term, caseSensitive: caseSensitive)
+            }
+            if isMatch {
+                reveal(candidate.path)
+                zoomTiny(through: true, options: viewOptions, evaluated: results)
+                return candidate.path
+            }
+        }
+        return nil
+    }
+
+    /// Performs literal search-and-replace (`R019`, `R021`, `R022`, `R023`), returning the number of modified cells.
+    @discardableResult
+    public func replace(
+        mode: ReplaceMode,
+        term: String,
+        replacement: String,
+        caseSensitive: Bool = true,
+        restrictToView: Bool = false,
+        viewOptions: ViewOptions = ViewOptions(),
+        variables: [String: Cell] = [:]
+    ) -> Int {
+        guard !term.isEmpty else { return 0 }
+        let results = evaluatedFormulas(variables: variables)
+        let scopePaths: Set<CellPath>?
+        if mode == .all || restrictToView {
+            scopePaths = Set(searchableCells(restrictToView: restrictToView, options: viewOptions, evaluated: results).map(\.path))
+        } else {
+            scopePaths = nil
+        }
+
+        var targetPaths: [CellPath] = []
+        if mode == .all {
+            let searchable = searchableCells(restrictToView: restrictToView, options: viewOptions, evaluated: results)
+            targetPaths = searchable.map(\.path)
+        } else if let s = doc.selection, s.w > 0, s.h > 0, let g = grid {
+            for y in max(0, s.y)..<min(g.rows, s.y + s.h) {
+                for x in max(0, s.x)..<min(g.cols, s.x + s.w) {
+                    let topIdx = y * g.cols + x
+                    let topPath = s.grid + [topIdx]
+                    g.cells[topIdx].walk(prefix: topPath) { _, path in
+                        if scopePaths == nil || scopePaths!.contains(path) {
+                            targetPaths.append(path)
+                        }
+                    }
+                }
+            }
+        }
+
+        var edits: [(path: CellPath, ranges: [ScalarSpan])] = []
+        for path in targetPaths {
+            guard let cell = doc.cell(at: path) else { continue }
+            guard TreeSheetsSearch.matches(text: cell.text, term: term, caseSensitive: caseSensitive) else {
+                continue
+            }
+            let ranges = TreeSheetsSearch.replacementRanges(
+                text: cell.text,
+                term: term,
+                caseSensitive: caseSensitive,
+                replacement: replacement
+            )
+            if !ranges.isEmpty {
+                edits.append((path, ranges))
+            }
+        }
+
+        // Preserve clean state and redo history when there are no actual text edits (`R022`).
+        if !edits.isEmpty {
+            change {
+                for editItem in edits {
+                    doc.root.modifyCell(at: editItem.path) { cell in
+                        for span in editItem.ranges.reversed() {
+                            TreeSheetsRichText.replaceText(
+                                &cell,
+                                start: span.start,
+                                length: span.length,
+                                inserted: replacement
+                            )
+                        }
+                        cell.type = Self.editedType(for: cell)
+                    }
+                }
+            }
+        }
+
+        if mode == .onceAndNext {
+            _ = findNext(
+                term: term,
+                caseSensitive: caseSensitive,
+                restrictToView: restrictToView,
+                reverse: false,
+                viewOptions: viewOptions,
+                variables: variables
+            )
+        }
+        return edits.count
+    }
+
+    private static func parseLocalDay(_ ymd: String, timeZone: TimeZone) -> Date? {
+        let parts = ymd.split(separator: "-")
+        guard parts.count == 3,
+              parts[0].count == 4,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]),
+              month >= 1 && month <= 12,
+              day >= 1 && day <= 31 else {
+            return nil
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        var comps = DateComponents()
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = 0
+        comps.minute = 0
+        comps.second = 0
+        guard let date = cal.date(from: comps) else { return nil }
+        // Verify calendar didn't roll invalid dates like Feb 31 into March
+        let check = cal.dateComponents([.year, .month, .day], from: date)
+        guard check.year == year && check.month == month && check.day == day else {
+            return nil
+        }
+        return date
+    }
+
+    /// Applies a filter to `self.filtered` (`R025`, `R061`, `R062`, `R063`).
+    /// On invalid input (missing single cell or reversed date range), throws an error and preserves `self.filtered`.
+    public func applyFilter(
+        _ kind: FilterKind,
+        options: FilterOptions = FilterOptions(),
+        variables: [String: Cell] = [:]
+    ) throws {
+        switch kind {
+        case .off:
+            filtered = nil
+            return
+        case .nextMatch:
+            _ = findNext(term: "", filterMatchesOnly: true, variables: variables)
+            return
+        default:
+            break
+        }
+
+        var items: [(cell: Cell, path: CellPath)] = []
+        doc.root.walk { cell, path in
+            if !path.isEmpty {
+                items.append((cell, path))
+            }
+        }
+
+        let predicate: (Cell, CellPath) -> Bool
+        switch kind {
+        case .byCellBackground:
+            guard let src = one else {
+                throw TreeSheetsError.invalidDimensions("Single cell required.")
+            }
+            let bg = src.background
+            predicate = { c, _ in c.background == bg }
+
+        case .byCellText:
+            guard let src = one else {
+                throw TreeSheetsError.invalidDimensions("Single cell required.")
+            }
+            let txt = src.text
+            predicate = { c, _ in c.text == txt }
+
+        case .byCellStyle:
+            guard let src = one else {
+                throw TreeSheetsError.invalidDimensions("Single cell required.")
+            }
+            let st = src.style
+            predicate = { c, _ in c.style == st }
+
+        case .hasNote:
+            predicate = { c, _ in !c.note.isEmpty }
+
+        case .search(let term, let caseSensitive):
+            let results = evaluatedFormulas(variables: variables)
+            predicate = { c, path in
+                TreeSheetsSearch.matches(text: results[path] ?? c.text, term: term, caseSensitive: caseSensitive)
+            }
+
+        case .tag(let tagName):
+            guard !doc.tags.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("No tags.")
+            }
+            let results = evaluatedFormulas(variables: variables)
+            predicate = { c, path in
+                (results[path] ?? c.text) == tagName
+            }
+
+        case .dateRange(let fromStr, let toStr, let timeZone):
+            guard let startDay = Self.parseLocalDay(fromStr, timeZone: timeZone),
+                  let endDayStart = Self.parseLocalDay(toStr, timeZone: timeZone),
+                  startDay <= endDayStart else {
+                throw TreeSheetsError.invalidDimensions("Choose a valid start and end date in chronological order.")
+            }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = timeZone
+            let endExclusive = cal.date(byAdding: .day, value: 1, to: endDayStart) ?? endDayStart.addingTimeInterval(86_400)
+            let startMs = Self.nowMillis(startDay)
+            let endMs = Self.nowMillis(endExclusive)
+            predicate = { c, _ in c.edited >= startMs && c.edited < endMs }
+
+        case .recentPercent(let pct):
+            filterPercent = max(1, min(100, pct))
+            let cutoff = recentCutoff(for: items, percent: filterPercent)
+            predicate = { c, _ in c.edited >= cutoff }
+
+        case .moreRecent:
+            filterPercent = max(1, min(100, filterPercent + 1))
+            let cutoff = recentCutoff(for: items, percent: filterPercent)
+            predicate = { c, _ in c.edited >= cutoff }
+
+        case .lessRecent:
+            filterPercent = max(1, min(100, filterPercent - 1))
+            let cutoff = recentCutoff(for: items, percent: filterPercent)
+            predicate = { c, _ in c.edited >= cutoff }
+
+        case .off, .nextMatch:
+            return
+        }
+
+        var keep: Set<CellPath> = (options.union && filtered != nil) ? filtered! : []
+        for (c, path) in items where predicate(c, path) {
+            keep.insert(path)
+            if options.showSubgrids {
+                c.walk(prefix: path) { _, subPath in
+                    keep.insert(subPath)
+                }
+            }
+            if options.showRows, let lastIdx = path.last {
+                let parentPath = Array(path.dropLast())
+                if let g = doc.cell(at: parentPath)?.grid, g.cols > 0 {
+                    let rowStart = (lastIdx / g.cols) * g.cols
+                    for col in 0..<g.cols {
+                        keep.insert(parentPath + [rowStart + col])
+                    }
+                }
+            }
+        }
+        filtered = keep
+    }
+
+    private func recentCutoff(for items: [(cell: Cell, path: CellPath)], percent: Int) -> Int64 {
+        guard !items.isEmpty else { return 0 }
+        let dates = items.map { $0.cell.edited }.sorted(by: >)
+        let idx = max(0, Int(ceil(Double(dates.count * percent) / 100.0)) - 1)
+        return dates[min(dates.count - 1, idx)]
+    }
+}
