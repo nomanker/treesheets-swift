@@ -1,0 +1,969 @@
+import Foundation
+import Combine
+
+/// Bilingual (`zh-Hans`, `zh-Hant`, `en`) and GNU gettext `.mo`-backed UI localization manager (`R054`, `R055`, `R056`).
+@MainActor
+final class AppLocalization: ObservableObject {
+    static let shared = AppLocalization()
+
+    /// User preference (`""` = System Default, `"en"`, `"zh-Hans"`, `"zh-Hant"`, or upstream catalog like `"ja_JP"`).
+    @Published private(set) var preference: String = ""
+    /// Active resolved catalog code (`"en"`, `"zh_CN"`, `"zh_TW"`, `"ja_JP"`, ...).
+    @Published private(set) var resolvedCatalog: String = "en"
+
+    private var moMessages: [String: String] = [:]
+
+    var isChinese: Bool {
+        resolvedCatalog.hasPrefix("zh")
+    }
+
+    var isTraditionalChinese: Bool {
+        resolvedCatalog == "zh_TW"
+    }
+
+    init() {
+        setLanguage("")
+    }
+
+    /// Resolves a preference or system language tag to a canonical catalog identifier (`R054`).
+    nonisolated static func resolveCatalogCode(preference: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let raw = preference.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateTag = raw.isEmpty ? (preferredLanguages.first ?? "en") : raw
+        let normalized = candidateTag.replacingOccurrences(of: "-", with: "_")
+        let lower = normalized.lowercased()
+
+        if lower == "en" || lower.hasPrefix("en_") {
+            return "en"
+        }
+
+        // Distinguish Traditional Chinese (`zh-Hant`, `zh_TW`, `zh_HK`, `zh_MO`) vs Simplified Chinese (`zh-Hans`, `zh_CN`, `zh_SG`, `zh`) (`R054`).
+        if lower == "zh" || lower.hasPrefix("zh_") {
+            if lower.contains("hant") || lower.contains("_tw") || lower.contains("_hk") || lower.contains("_mo") {
+                return "zh_TW"
+            }
+            return "zh_CN"
+        }
+
+        let available = AppResources.availableTranslationCatalogs()
+        if available.contains(normalized) {
+            return normalized
+        }
+        let base = normalized.split(separator: "_").first.map(String.init) ?? "en"
+        if let match = available.first(where: { $0 == base || $0.hasPrefix(base + "_") }) {
+            return match
+        }
+        return "en"
+    }
+
+    func setLanguage(_ nextPreference: String) {
+        let catalog = Self.resolveCatalogCode(preference: nextPreference)
+        var loaded: [String: String] = [:]
+        if catalog != "en",
+           let moURL = AppResources.translationMOFileURL(for: catalog),
+           let data = try? Data(contentsOf: moURL),
+           let parsed = Self.parseMOFile(data) {
+            loaded = parsed
+        }
+        self.preference = nextPreference
+        self.resolvedCatalog = catalog
+        self.moMessages = loaded
+    }
+
+    /// Translates `key` into the active language (`R054`, `R055`, `R056`).
+    func tr(_ key: String) -> String {
+        if resolvedCatalog == "en" {
+            return key
+        }
+        if resolvedCatalog == "zh_TW", let hit = Self.traditionalChineseDictionary[key] {
+            return hit
+        }
+        if resolvedCatalog == "zh_CN", let hit = Self.simplifiedChineseDictionary[key] {
+            return hit
+        }
+        if let moHit = moMessages[key], !moHit.isEmpty {
+            return moHit
+        }
+        if isChinese {
+            if let hit = Self.simplifiedChineseDictionary[key] {
+                return hit
+            }
+        }
+        return key
+    }
+
+    /// Translates `key` and strips `&` menu mnemonics (`&File` -> `File`, `&&` -> `&`).
+    func label(_ key: String) -> String {
+        Self.stripMnemonics(tr(key))
+    }
+
+    /// Formats the main macOS window title (`<DocName><modifiedMark> — TreeSheets` or `TreeSheets · 原生版 — <DocName><modifiedMark>`).
+    func windowTitle(documentName: String, modifiedMark: String) -> String {
+        let cleanName = documentName.isEmpty ? tr("Untitled") : documentName
+        if isChinese {
+            return "TreeSheets · 原生版 — \(cleanName)\(modifiedMark)"
+        }
+        return "\(cleanName)\(modifiedMark) — TreeSheets"
+    }
+
+    /// Chooses the localized interactive tutorial or operation-reference `.cts` filename.
+    func tutorialExampleName(reference: Bool = false) -> String {
+        let examples = Set(AppResources.allExampleNames())
+        let base = reference ? "operation-reference" : "tutorial"
+        let candidates: [String]
+        switch resolvedCatalog {
+        case "zh_TW":
+            candidates = ["\(base)-zh_TW.cts", "\(base)-zh.cts", "\(base).cts"]
+        case "zh_CN":
+            candidates = ["\(base)-zh.cts", "\(base).cts"]
+        case "ja_JP":
+            candidates = ["\(base)-ja.cts", "\(base).cts"]
+        case "fr_FR":
+            candidates = ["\(base)-fr.cts", "\(base).cts"]
+        case "ru_RU":
+            candidates = ["\(base)-ru.cts", "\(base).cts"]
+        case "ko":
+            candidates = ["\(base)-ko.cts", "\(base).cts"]
+        case "de":
+            candidates = ["\(base)-de.cts", "\(base).cts"]
+        case "pt_BR":
+            candidates = ["\(base)-pt_BR.cts", "\(base).cts"]
+        case "vi":
+            candidates = ["\(base)-vi.cts", "\(base).cts"]
+        default:
+            candidates = ["\(base).cts"]
+        }
+        for candidate in candidates where examples.contains(candidate) {
+            return candidate
+        }
+        return "\(base).cts"
+    }
+
+    nonisolated static func stripMnemonics(_ input: String) -> String {
+        var out = ""
+        out.reserveCapacity(input.count)
+        let scalars = Array(input.unicodeScalars)
+        var i = 0
+        while i < scalars.count {
+            if scalars[i] == "&" {
+                if i + 1 < scalars.count {
+                    if scalars[i + 1] == "&" {
+                        out.append("&")
+                        i += 2
+                        continue
+                    } else if scalars[i + 1] != " " {
+                        out.unicodeScalars.append(scalars[i + 1])
+                        i += 2
+                        continue
+                    }
+                }
+            }
+            out.unicodeScalars.append(scalars[i])
+            i += 1
+        }
+        return out
+    }
+
+    // MARK: - GNU Gettext `.mo` Binary Reader
+
+    nonisolated static func parseMOFile(_ data: Data) -> [String: String]? {
+        guard data.count >= 28 else { return nil }
+        let bytes = [UInt8](data)
+        func u32LE(_ offset: Int) -> UInt32 {
+            UInt32(bytes[offset])
+                | (UInt32(bytes[offset + 1]) << 8)
+                | (UInt32(bytes[offset + 2]) << 16)
+                | (UInt32(bytes[offset + 3]) << 24)
+        }
+        func u32BE(_ offset: Int) -> UInt32 {
+            (UInt32(bytes[offset]) << 24)
+                | (UInt32(bytes[offset + 1]) << 16)
+                | (UInt32(bytes[offset + 2]) << 8)
+                | UInt32(bytes[offset + 3])
+        }
+
+        let magicLE = u32LE(0)
+        let isLE: Bool
+        if magicLE == 0x950412de {
+            isLE = true
+        } else if u32BE(0) == 0x950412de {
+            isLE = false
+        } else {
+            return nil
+        }
+
+        let get: (Int) -> Int = { pos in
+            Int(isLE ? u32LE(pos) : u32BE(pos))
+        }
+        let count = get(8)
+        let originalsOffset = get(12)
+        let translationsOffset = get(16)
+        guard count >= 0,
+              originalsOffset >= 0,
+              translationsOffset >= 0,
+              originalsOffset + count * 8 <= bytes.count,
+              translationsOffset + count * 8 <= bytes.count else {
+            return nil
+        }
+
+        func readEntry(_ tableEntryOffset: Int) -> String? {
+            let length = get(tableEntryOffset)
+            let offset = get(tableEntryOffset + 4)
+            guard length >= 0, offset >= 0, offset + length <= bytes.count else { return nil }
+            let slice = bytes[offset..<(offset + length)]
+            let str = String(decoding: slice, as: UTF8.self)
+            if let nulIdx = str.firstIndex(of: "\0") {
+                return String(str[..<nulIdx])
+            }
+            return str
+        }
+
+        var catalog: [String: String] = [:]
+        catalog.reserveCapacity(count)
+        for i in 0..<count {
+            guard let orig = readEntry(originalsOffset + i * 8),
+                  !orig.isEmpty,
+                  let trans = readEntry(translationsOffset + i * 8),
+                  !trans.isEmpty else {
+                continue
+            }
+            catalog[orig] = trans
+        }
+        return catalog
+    }
+
+    // MARK: - Simplified Chinese (`zh_CN` / `zh-Hans`) Built-in Catalog
+
+    private static let simplifiedChineseDictionary: [String: String] = [
+        // Brand & Window
+        "TreeSheets": "TreeSheets",
+        "Untitled": "无标题",
+        "<unnamed>": "<未命名>",
+        "The Free Form Hierarchical Information Organizer": "自由形态层级信息整理工具",
+
+        // Top-level Menus
+        "File": "文件",
+        "&File": "文件",
+        "Edit": "编辑",
+        "&Edit": "编辑",
+        "Insert": "插入",
+        "&Insert": "插入",
+        "Format": "格式",
+        "&Format": "格式",
+        "Grid": "表格与层级",
+        "View": "视图",
+        "&View": "视图",
+        "Search": "查找",
+        "&Search": "查找",
+        "Filter": "筛选",
+        "&Filter": "筛选",
+        "Program": "程序",
+        "&Program": "程序",
+        "Script": "脚本",
+        "S&cript": "脚本",
+        "Options": "选项",
+        "&Options": "选项",
+        "Window": "窗口",
+        "&Window": "窗口",
+        "Help": "帮助",
+        "&Help": "帮助",
+
+        // App Menu
+        "About TreeSheets": "关于 TreeSheets",
+        "Services": "服务",
+        "Hide TreeSheets": "隐藏 TreeSheets",
+        "Hide Others": "隐藏其他",
+        "Show All": "全部显示",
+        "Quit TreeSheets": "退出 TreeSheets",
+
+        // File Menu & Operations
+        "New": "新建…",
+        "New Sheet": "新建工作表",
+        "Open…": "打开…",
+        "Open": "打开",
+        "Open Recent": "打开最近使用",
+        "Clear Recent": "清除最近记录",
+        "Open Example": "打开内置示例",
+        "Open example...": "打开示例…",
+        "Save": "保存",
+        "Save As…": "存储为…",
+        "Save as...": "存储为…",
+        "Save All": "全部保存",
+        "Set Password…": "设置密码保护…",
+        "Auto-Export": "保存时自动导出",
+        "No HTML Auto-Export": "不自动导出 HTML",
+        "Auto-Export HTML (With Images)": "自动导出 HTML（含图片）",
+        "Auto-Export HTML (Without Images)": "自动导出 HTML（不含图片）",
+        "Auto-Export Vector PDF": "自动导出矢量 PDF",
+        "Import": "导入",
+        "Import XML / OPML…": "导入 XML / OPML…",
+        "Import XML (Include Attributes)…": "导入 XML（包含属性）…",
+        "Import CSV…": "导入 CSV…",
+        "Import TSV…": "导入 TSV…",
+        "Import Indented Text…": "导入缩进大纲文本…",
+        "Export": "导出",
+        "Export HTML (Sidecar Images)…": "导出 HTML（附带图片文件）…",
+        "Export HTML (Embedded Images)…": "导出 HTML（内嵌 Base64 图片）…",
+        "Export HTML (Tables Only)…": "导出 HTML（仅表格）…",
+        "Export HTML (Bulleted List)…": "导出 HTML（项目符号列表）…",
+        "Export HTML (Headings Outline)…": "导出 HTML（标题大纲）…",
+        "Export Vector PDF…": "导出矢量 PDF…",
+        "Export 2x Retina PNG…": "导出 2x 视网膜 PNG 图片…",
+        "Export XML…": "导出 XML…",
+        "Export CSV…": "导出 CSV…",
+        "Export TSV…": "导出 TSV…",
+        "Export Indented Text…": "导出缩进文本…",
+        "Export Markdown…": "导出 Markdown…",
+        "Export JSON…": "导出 JSON…",
+        "Page Setup…": "页面设置…",
+        "Page setup": "页面设置",
+        "Print…": "打印…",
+        "Print": "打印",
+        "Close Tab": "关闭标签页",
+        "Close": "关闭",
+        "&Close": "关闭",
+        "Close Window": "关闭窗口",
+
+        // Edit & Clipboard
+        "Undo": "撤销",
+        "Redo": "重做",
+        "Cut": "剪切",
+        "Copy": "拷贝",
+        "Copy with Images": "拷贝（内嵌图片）",
+        "Copy as Continuous Text": "拷贝为连续文本",
+        "Copy Selection as PNG": "拷贝画布为 PNG 位图",
+        "Paste": "粘贴",
+        "Paste Style Only": "仅粘贴样式",
+        "Paste as Table (TSV)": "按表格粘贴（TSV）",
+        "Select All": "全选当前表格",
+        "Edit Cell": "编辑单元格",
+        "Delete": "删除单元格内容",
+
+        // Insert & Grid / Hierarchy
+        "Add Subgrid": "新建子表",
+        "New Subgrid (Custom Size)…": "新建指定尺寸子表…",
+        "New subgrid": "新建子表",
+        "Remove Subgrid": "移除子表",
+        "Add Image…": "插入图片…",
+        "Repeat Last Image": "重复插入上次图片",
+        "Remove Image": "移除图片",
+        "Edit Hyperlink…": "编辑链接…",
+        "Open Link": "打开链接",
+        "Jump to Matching Cell": "跳转到同名单元格",
+        "Jump to Matching Image": "跳转到同图单元格",
+        "Edit Note…": "编辑备注…",
+        "Toggle Checkbox": "切换复选框",
+        "Add Cell as Tag": "将当前文字设为标签",
+        "Remove Tag": "移除标签",
+        "Insert Row Above": "在上方插入行",
+        "Insert Row Below": "在下方插入行",
+        "Insert Column Left": "在左侧插入列",
+        "Insert Column Right": "在右侧插入列",
+        "Delete Row": "删除当前行",
+        "Delete Column": "删除当前列",
+        "Wrap in Parent": "外包父单元格",
+        "Collapse Cells": "合并选中单元格",
+        "Split Cell at Caret": "在光标处拆分单元格",
+        "Hierarchy Swap (F8)": "层级互换（F8）",
+        "Flatten Hierarchy": "展平层级",
+        "Hierarchify": "转为层级结构",
+        "Transpose Grid": "转置行列",
+        "Sort Ascending": "升序排列",
+        "Sort Descending": "降序排列",
+        "Fold / Unfold Subgrid": "折叠 / 展开子表",
+        "Fold All Subgrids": "折叠全部子表",
+        "Unfold All Subgrids": "展开全部子表",
+
+        // Format & Appearance
+        "Bold": "粗体",
+        "Italic": "斜体",
+        "Underline": "下划线",
+        "Strikethrough": "删除线",
+        "Monospace": "等宽字体",
+        "Reset Text Style": "重置文字样式",
+        "Reset Colors": "重置颜色",
+        "Increase Text Size": "增大字号",
+        "Decrease Text Size": "减小字号",
+        "Reset Text Size": "重置相对字号",
+        "Increase Column Width": "增加列宽",
+        "Decrease Column Width": "减小列宽",
+        "Reset Column Width": "重置列宽",
+        "Align Auto": "自动水平对齐",
+        "Align Left": "左对齐",
+        "Align Center": "居中对齐",
+        "Align Right": "右对齐",
+        "Vertical Align Auto": "自动垂直对齐",
+        "Align Top": "顶部对齐",
+        "Align Middle": "垂直居中",
+        "Align Bottom": "底部对齐",
+        "Toggle Child Orientation": "切换子表排列方向",
+        "Vertical Orientation": "纵向排列",
+        "Horizontal Orientation": "横向排列",
+        "Grid Draw Style": "网格样式",
+        "Bubble Draw Style": "气泡样式",
+        "Line Draw Style": "连线大纲样式",
+        "Image Operations": "图片处理",
+        "Resize Image in Current View…": "调整本层显示大小…",
+        "Scale Image in Current View (%)…": "按百分比缩放本层显示…",
+        "Reset Image View Scale": "重置本层图片缩放",
+        "Resample Image Pixels (Width)…": "重采样图片像素（按宽度）…",
+        "Resample Image Pixels (%)…": "重采样图片像素（按比例）…",
+        "Convert Image to PNG": "转换图片为 PNG",
+        "Convert Image to JPEG": "转换图片为 JPEG",
+        "Save Selected Image(s) to Disk…": "导出选中原图到磁盘…",
+        "Copy Selected Image Bitmap": "拷贝选中图片到剪贴板",
+
+        // View & Split Panes
+        "Zoom In": "进入下一层级",
+        "Zoom Out": "返回上一层级",
+        "Increase Base Font Size": "放大全局基准字号",
+        "Decrease Base Font Size": "缩小全局基准字号",
+        "Reset Base Font Size": "重置全局基准字号",
+        "Toggle Find Bar": "显示 / 隐藏查找栏",
+        "Toggle Find & Replace": "查找与替换",
+        "Toggle Format Inspector": "显示 / 隐藏格式检查器",
+        "Toggle Toolbar": "显示 / 隐藏工具栏",
+        "Toggle Status Bar": "显示 / 隐藏状态栏",
+        "Tabs at Bottom": "标签栏置于底部",
+        "Centered Document": "文档居中显示",
+        "Auto-Shrink Nested Text": "自动缩小深层文字",
+        "Fast Line Rendering": "快速线条渲染",
+        "Colored Inner Borders": "彩色内边框",
+        "Thin Insertion Selection": "启用细线插入选择",
+        "Fit Document to Viewport": "缩放至窗口宽度",
+        "Invert Dark Appearance": "反色显示",
+        "Hover Cell Shadow": "悬停阴影效果",
+        "Split Pane Right": "向右分栏",
+        "Split Pane Down": "向下分栏",
+        "Close Split Pane": "合并关闭当前分栏",
+        "Next Tab": "下一个标签页",
+        "Previous Tab": "上一个标签页",
+        "Toggle Full Screen": "进入 / 退出全屏",
+
+        // Search & Filter
+        "Find…": "查找…",
+        "Find & Replace…": "查找与替换…",
+        "Find Next": "查找下一个",
+        "Find Previous": "查找上一个",
+        "Case Sensitive": "区分大小写",
+        "Current View Only": "仅在当前层级内查找",
+        "Filter by Search Term": "仅显示匹配查找词的单元格",
+        "Filter by Tag…": "按标签筛选…",
+        "Filter by Date Range…": "按编辑日期范围筛选…",
+        "Filter Recent Edits (10%)": "显示最近 10% 编辑",
+        "Filter Recent Edits (25%)": "显示最近 25% 编辑",
+        "Filter Recent Edits (50%)": "显示最近 50% 编辑",
+        "More Recent Edits (+1%)": "扩大最近编辑范围 (+1%)",
+        "Fewer Recent Edits (-1%)": "缩小最近编辑范围 (-1%)",
+        "Filter Cells with Notes": "仅显示含备注的单元格",
+        "Filter Same Background": "仅显示相同背景色",
+        "Filter Same Text": "仅显示相同文本",
+        "Filter Same Style": "仅显示相同文字样式",
+        "Next Filtered Cell": "跳转到下一个筛选结果",
+        "Clear Filter": "清除筛选",
+        "Filter Union Mode": "叠加筛选结果（并集）",
+        "Show Matching Subgrids": "筛选时包含下级子表",
+        "Show Matching Full Rows": "筛选时显示整行",
+
+        // Program & Lobster Scripts
+        "Execute Program": "运行表格程序",
+        "Clear Program Views": "清空程序输出视图",
+        "Mark as Data": "标记为普通数据",
+        "Mark as Operation Code": "标记为程序指令",
+        "Mark as Variable Assign": "标记为变量赋值",
+        "Mark as Variable Read (Horizontal View)": "标记为变量读取（横向视图）",
+        "Mark as Horizontal View": "标记为横向视图",
+        "Mark as Vertical View": "标记为纵向视图",
+        "Mark as Formula (=)": "标记为计算公式 (=)",
+        "Freeze Formula to Data": "将公式结果固化为纯文本",
+        "Run Lobster Code…": "运行 Lobster 脚本代码…",
+        "Run Lobster Script File…": "运行外部 Lobster 脚本文件…",
+        "Add Script to Menu…": "添加脚本到菜单…",
+        "Remove Script from Menu…": "从菜单移除脚本…",
+        "Enable Agent Socket Server": "启用 Agent 自动化套接字服务",
+
+        // Options & Language
+        "Language": "界面语言",
+        "System Default": "跟随系统默认",
+        "English": "English（英文）",
+        "Simplified Chinese": "简体中文",
+        "Traditional Chinese": "繁體中文",
+        "Create .bak Backup on Save": "保存时生成 .bak 备份",
+        "Auto-Save Recovery Copies": "自动保存崩溃恢复副本",
+        "Auto-Reload Modified Files": "自动重新加载外部修改的文件",
+        "Auto-Save on Window Deactivate": "切换窗口时自动保存",
+        "Default Image Format: PNG": "默认图片格式：PNG",
+        "Default Image Format: JPEG": "默认图片格式：JPEG",
+        "Ctrl/Cmd Wheel Zooms View": "滚轮直接缩放视图",
+        "Default Column Width…": "设置默认列宽…",
+        "Document Background Color…": "设置文档背景色…",
+
+        // Help
+        "Interactive Tutorial": "交互式入门教程",
+        "Formula & Program Reference": "公式与程序操作参考",
+        "Tutorial Webpage": "打开网页版教程",
+        "Lobster Script Reference": "Lobster 脚本 API 参考",
+
+        // Toolbar, Breadcrumbs, FindBar, Inspector, StatusBar
+        "Overview": "总览",
+        "View path": "当前层级路径",
+        "Cell (%c, %r)": "单元格（%c，%r）",
+        "Document tools": "文档工具",
+        "Subgrid": "子表",
+        "Image": "图片",
+        "More actions": "更多操作",
+        "Find in document": "在文档中查找…",
+        "Previous match": "上一个匹配项",
+        "Next match": "下一个匹配项",
+        "Close search": "关闭查找栏",
+        "Replace": "替换",
+        "Replace with": "替换为…",
+        "Replace next": "替换下一个",
+        "Replace all": "全部替换",
+        "Close inspector": "关闭格式边栏",
+        "Select a cell to format it.": "选取一个或多个单元格以设置格式。",
+        "Text style": "文字样式",
+        "Relative size": "相对字号",
+        "Alignment": "对齐与布局",
+        "Horizontal alignment": "水平对齐",
+        "Vertical alignment": "垂直对齐",
+        "Child layout": "子表方向",
+        "Draw style": "绘制风格",
+        "Grid spacing": "边框间距",
+        "Column width": "当前列宽",
+        "Cell appearance": "单元格外观",
+        "Cell fill": "填充",
+        "Text color": "文字颜色",
+        "Grid border": "表格边框",
+        "Symbol": "图标",
+        "Custom color": "自定颜色",
+        "Size in this view": "本层显示尺寸",
+        "Original pixels": "原图尺寸",
+        "Resize in this view…": "调整本层显示大小…",
+        "Scale %": "缩放比例",
+        "Reset scale": "重置缩放",
+        "Resample…": "重采样…",
+        "Width (px)": "宽度（像素）",
+        "Formula bar": "公式与内容栏",
+        "Link": "链接",
+        "Note": "备注",
+        "Tags": "文档标签",
+        "Add tag": "设为标签",
+        "Filter active": "筛选已启用",
+        "Ready": "就绪",
+        "Saved": "已保存",
+        "Loaded": "已打开",
+        "Exported": "已导出",
+        "Export failed": "导出失败",
+        "No matching cell found.": "未找到匹配的单元格。",
+        "Open documents": "已打开的文档",
+        "Resize panes": "拖动调整分栏比例",
+
+        // Dialogs & Alerts
+        "OK": "好",
+        "Apply": "应用",
+        "Cancel": "取消",
+        "Run": "运行",
+        "Yes": "是",
+        "No": "否",
+        "Password": "密码",
+        "Confirm password": "确认密码",
+        "Enter the password for %s": "请输入“%s”的访问密码：",
+        "An empty password removes password protection.": "留空密码将移除当前文档的密码保护。",
+        "Passwords do not match.": "两次输入的密码不一致。",
+        "Save changes to \"%s\" before closing?": "关闭前是否保存对“%s”的更改？",
+        "Your changes will be lost if you don't save them.": "如果不保存，您所做的修改将会丢失。",
+        "Don't Save": "不保存",
+        "External File Modification": "文件已在外部被修改",
+        "\"%s\" was modified on disk while you have unsaved local edits.": "“%s”在磁盘上已被其他程序修改，而当前窗口仍有未保存的本地编辑。",
+        "Reload Disk Version": "重新加载磁盘版本",
+        "Keep Local Edits": "保留本地修改",
+        "Recovery File Found": "发现自动恢复副本",
+        "A newer auto-save recovery copy exists for \"%s\". Load the recovery copy?": "检测到“%s”存在自动保存的恢复副本，是否加载该恢复副本？",
+        "Load Recovery Copy": "加载恢复副本",
+        "Open Disk File": "打开原磁盘文件",
+        "File has been re-loaded because of modifications of another program / computer": "检测到外部修改，已自动重新加载文件。",
+        "Target URL or Cell Title": "目标网址、文件路径或单元格标题",
+        "Link Type": "链接类型",
+        "External URL or File": "外部网址或本地文件",
+        "Internal Cell Title": "文档内单元格标题",
+        "Remove Link": "移除链接",
+        "From (YYYY-MM-DD)": "起始日期 (YYYY-MM-DD)",
+        "To (YYYY-MM-DD)": "结束日期 (YYYY-MM-DD)",
+        "Rows": "行数",
+        "Columns": "列数",
+        "Paper size": "纸张大小",
+        "Orientation": "方向",
+        "Portrait": "纵向",
+        "Landscape": "横向",
+        "Margins (mm)": "页边距（毫米）",
+        "Print scale width (px, 0 = auto fit)": "打印页面像素宽度（0 表示自动适应）",
+        "The margins must leave space on the page.": "页边距必须小于纸张宽高的一半。"
+    ]
+
+    // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
+
+    private static let traditionalChineseDictionary: [String: String] = [
+        "TreeSheets": "TreeSheets",
+        "Untitled": "未命名",
+        "<unnamed>": "<未命名>",
+        "The Free Form Hierarchical Information Organizer": "自由形態階層資訊整理工具",
+
+        "File": "檔案",
+        "&File": "檔案",
+        "Edit": "編輯",
+        "&Edit": "編輯",
+        "Insert": "插入",
+        "&Insert": "插入",
+        "Format": "格式",
+        "&Format": "格式",
+        "Grid": "表格與階層",
+        "View": "顯示方式",
+        "&View": "顯示方式",
+        "Search": "尋找",
+        "&Search": "尋找",
+        "Filter": "篩選",
+        "&Filter": "篩選",
+        "Program": "程式",
+        "&Program": "程式",
+        "Script": "腳本",
+        "S&cript": "腳本",
+        "Options": "選項",
+        "&Options": "選項",
+        "Window": "視窗",
+        "&Window": "視窗",
+        "Help": "輔助說明",
+        "&Help": "輔助說明",
+
+        "About TreeSheets": "關於 TreeSheets",
+        "Services": "服務",
+        "Hide TreeSheets": "隱藏 TreeSheets",
+        "Hide Others": "隱藏其他",
+        "Show All": "顯示全部",
+        "Quit TreeSheets": "結束 TreeSheets",
+
+        "New": "新增…",
+        "New Sheet": "新增工作表",
+        "Open…": "打開…",
+        "Open": "打開",
+        "Open Recent": "打開最近使用過的檔案",
+        "Clear Recent": "清除最近記錄",
+        "Open Example": "打開內建範例",
+        "Open example...": "打開範例…",
+        "Save": "儲存",
+        "Save As…": "另存新檔…",
+        "Save as...": "另存新檔…",
+        "Save All": "全部儲存",
+        "Set Password…": "設定密碼保護…",
+        "Auto-Export": "儲存時自動匯出",
+        "No HTML Auto-Export": "不自動匯出 HTML",
+        "Auto-Export HTML (With Images)": "自動匯出 HTML（含圖片）",
+        "Auto-Export HTML (Without Images)": "自動匯出 HTML（不含圖片）",
+        "Auto-Export Vector PDF": "自動匯出向量 PDF",
+        "Import": "輸入",
+        "Import XML / OPML…": "輸入 XML / OPML…",
+        "Import XML (Include Attributes)…": "輸入 XML（包含屬性）…",
+        "Import CSV…": "輸入 CSV…",
+        "Import TSV…": "輸入 TSV…",
+        "Import Indented Text…": "輸入縮排大綱文字…",
+        "Export": "輸出",
+        "Export HTML (Sidecar Images)…": "輸出 HTML（附帶圖片檔案）…",
+        "Export HTML (Embedded Images)…": "輸出 HTML（內嵌 Base64 圖片）…",
+        "Export HTML (Tables Only)…": "輸出 HTML（僅表格）…",
+        "Export HTML (Bulleted List)…": "輸出 HTML（項目符號清單）…",
+        "Export HTML (Headings Outline)…": "輸出 HTML（標題大綱）…",
+        "Export Vector PDF…": "輸出向量 PDF…",
+        "Export 2x Retina PNG…": "輸出 2x Retina PNG 圖片…",
+        "Export XML…": "輸出 XML…",
+        "Export CSV…": "輸出 CSV…",
+        "Export TSV…": "輸出 TSV…",
+        "Export Indented Text…": "輸出縮排文字…",
+        "Export Markdown…": "輸出 Markdown…",
+        "Export JSON…": "輸出 JSON…",
+        "Page Setup…": "頁面設定…",
+        "Page setup": "頁面設定",
+        "Print…": "列印…",
+        "Print": "列印",
+        "Close Tab": "關閉標籤頁",
+        "Close": "關閉",
+        "&Close": "關閉",
+        "Close Window": "關閉視窗",
+
+        "Undo": "還原",
+        "Redo": "重做",
+        "Cut": "剪下",
+        "Copy": "拷貝",
+        "Copy with Images": "拷貝（內嵌圖片）",
+        "Copy as Continuous Text": "拷貝為連續文字",
+        "Copy Selection as PNG": "拷貝畫布為 PNG 點陣圖",
+        "Paste": "貼上",
+        "Paste Style Only": "僅貼上樣式",
+        "Paste as Table (TSV)": "按表格貼上（TSV）",
+        "Select All": "全選目前表格",
+        "Edit Cell": "編輯儲存格",
+        "Delete": "刪除儲存格內容",
+
+        "Add Subgrid": "新增子表",
+        "New Subgrid (Custom Size)…": "新增指定尺寸子表…",
+        "New subgrid": "新增子表",
+        "Remove Subgrid": "移除子表",
+        "Add Image…": "插入圖片…",
+        "Repeat Last Image": "重複插入上次圖片",
+        "Remove Image": "移除圖片",
+        "Edit Hyperlink…": "編輯連結…",
+        "Open Link": "打開連結",
+        "Jump to Matching Cell": "跳至同名儲存格",
+        "Jump to Matching Image": "跳至同圖儲存格",
+        "Edit Note…": "編輯備註…",
+        "Toggle Checkbox": "切換核取方塊",
+        "Add Cell as Tag": "將目前文字設為標籤",
+        "Remove Tag": "移除標籤",
+        "Insert Row Above": "在上方插入列",
+        "Insert Row Below": "在下方插入列",
+        "Insert Column Left": "在左側插入欄",
+        "Insert Column Right": "在右側插入欄",
+        "Delete Row": "刪除目前列",
+        "Delete Column": "刪除目前欄",
+        "Wrap in Parent": "外包父儲存格",
+        "Collapse Cells": "合併選取儲存格",
+        "Split Cell at Caret": "在游標處分割儲存格",
+        "Hierarchy Swap (F8)": "階層互換（F8）",
+        "Flatten Hierarchy": "展平階層",
+        "Hierarchify": "轉為階層結構",
+        "Transpose Grid": "轉置欄列",
+        "Sort Ascending": "遞增排序",
+        "Sort Descending": "遞減排序",
+        "Fold / Unfold Subgrid": "摺疊 / 展開子表",
+        "Fold All Subgrids": "摺疊全部子表",
+        "Unfold All Subgrids": "展開全部子表",
+
+        "Bold": "粗體",
+        "Italic": "斜體",
+        "Underline": "底線",
+        "Strikethrough": "刪除線",
+        "Monospace": "等寬字體",
+        "Reset Text Style": "重置文字樣式",
+        "Reset Colors": "重置顏色",
+        "Increase Text Size": "增大字級",
+        "Decrease Text Size": "減小字級",
+        "Reset Text Size": "重置相對字級",
+        "Increase Column Width": "增加欄寬",
+        "Decrease Column Width": "減小欄寬",
+        "Reset Column Width": "重置欄寬",
+        "Align Auto": "自動水平對齊",
+        "Align Left": "靠左對齊",
+        "Align Center": "置中對齊",
+        "Align Right": "靠右對齊",
+        "Vertical Align Auto": "自動垂直對齊",
+        "Align Top": "靠上對齊",
+        "Align Middle": "垂直置中",
+        "Align Bottom": "靠下對齊",
+        "Toggle Child Orientation": "切換子表排列方向",
+        "Vertical Orientation": "縱向排列",
+        "Horizontal Orientation": "橫向排列",
+        "Grid Draw Style": "網格樣式",
+        "Bubble Draw Style": "氣泡樣式",
+        "Line Draw Style": "連線大綱樣式",
+        "Image Operations": "圖片處理",
+        "Resize Image in Current View…": "調整本層顯示大小…",
+        "Scale Image in Current View (%)…": "按百分比縮放本層顯示…",
+        "Reset Image View Scale": "重置本層圖片縮放",
+        "Resample Image Pixels (Width)…": "重新取樣圖片像素（按寬度）…",
+        "Resample Image Pixels (%)…": "重新取樣圖片像素（按比例）…",
+        "Convert Image to PNG": "轉換圖片為 PNG",
+        "Convert Image to JPEG": "轉換圖片為 JPEG",
+        "Save Selected Image(s) to Disk…": "輸出選取原圖到磁碟…",
+        "Copy Selected Image Bitmap": "拷貝選取圖片到剪貼簿",
+
+        "Zoom In": "進入下一階層",
+        "Zoom Out": "返回上一階層",
+        "Increase Base Font Size": "放大全域基準字級",
+        "Decrease Base Font Size": "縮小全域基準字級",
+        "Reset Base Font Size": "重置全域基準字級",
+        "Toggle Find Bar": "顯示 / 隱藏尋找列",
+        "Toggle Find & Replace": "尋找與取代",
+        "Toggle Format Inspector": "顯示 / 隱藏格式檢閱器",
+        "Toggle Toolbar": "顯示 / 隱藏工具列",
+        "Toggle Status Bar": "顯示 / 隱藏狀態列",
+        "Tabs at Bottom": "標籤列置於底部",
+        "Centered Document": "文件置中顯示",
+        "Auto-Shrink Nested Text": "自動縮小深層文字",
+        "Fast Line Rendering": "快速線條算繪",
+        "Colored Inner Borders": "彩色內邊框",
+        "Thin Insertion Selection": "啟用細線插入選取",
+        "Fit Document to Viewport": "縮放至視窗寬度",
+        "Invert Dark Appearance": "反色顯示",
+        "Hover Cell Shadow": "游標懸停陰影",
+        "Split Pane Right": "向右分割窗格",
+        "Split Pane Down": "向下分割窗格",
+        "Close Split Pane": "合併關閉目前分欄",
+        "Next Tab": "下一個標籤頁",
+        "Previous Tab": "上一個標籤頁",
+        "Toggle Full Screen": "進入 / 離開全螢幕",
+
+        "Find…": "尋找…",
+        "Find & Replace…": "尋找與取代…",
+        "Find Next": "尋找下一個",
+        "Find Previous": "尋找上一個",
+        "Case Sensitive": "區分大小寫",
+        "Current View Only": "僅在目前階層內尋找",
+        "Filter by Search Term": "僅顯示符合尋找詞的儲存格",
+        "Filter by Tag…": "按標籤篩選…",
+        "Filter by Date Range…": "按編輯日期範圍篩選…",
+        "Filter Recent Edits (10%)": "顯示最近 10% 編輯",
+        "Filter Recent Edits (25%)": "顯示最近 25% 編輯",
+        "Filter Recent Edits (50%)": "顯示最近 50% 編輯",
+        "More Recent Edits (+1%)": "擴大最近編輯範圍 (+1%)",
+        "Fewer Recent Edits (-1%)": "縮小最近編輯範圍 (-1%)",
+        "Filter Cells with Notes": "僅顯示含備註的儲存格",
+        "Filter Same Background": "僅顯示相同背景色",
+        "Filter Same Text": "僅顯示相同文字",
+        "Filter Same Style": "僅顯示相同文字樣式",
+        "Next Filtered Cell": "跳至下一個篩選結果",
+        "Clear Filter": "清除篩選",
+        "Filter Union Mode": "疊加篩選結果（聯集）",
+        "Show Matching Subgrids": "篩選時包含下級子表",
+        "Show Matching Full Rows": "篩選時顯示整列",
+
+        "Execute Program": "執行表格程式",
+        "Clear Program Views": "清空程式輸出檢視",
+        "Mark as Data": "標記為一般資料",
+        "Mark as Operation Code": "標記為程式指令",
+        "Mark as Variable Assign": "標記為變數賦值",
+        "Mark as Variable Read (Horizontal View)": "標記為變數讀取（橫向檢視）",
+        "Mark as Horizontal View": "標記為橫向檢視",
+        "Mark as Vertical View": "標記為縱向檢視",
+        "Mark as Formula (=)": "標記為計算公式 (=)",
+        "Freeze Formula to Data": "將公式結果固化為純文字",
+        "Run Lobster Code…": "執行 Lobster 腳本程式碼…",
+        "Run Lobster Script File…": "執行外部 Lobster 腳本檔案…",
+        "Add Script to Menu…": "加入腳本至選單…",
+        "Remove Script from Menu…": "從選單移除腳本…",
+        "Enable Agent Socket Server": "啟用 Agent 自動化 Socket 服務",
+
+        "Language": "介面語言",
+        "System Default": "跟隨系統預設",
+        "English": "English（英文）",
+        "Simplified Chinese": "简体中文",
+        "Traditional Chinese": "繁體中文",
+        "Create .bak Backup on Save": "儲存時產生 .bak 備份",
+        "Auto-Save Recovery Copies": "自動儲存當機復原副本",
+        "Auto-Reload Modified Files": "自動重新載入外部修改的檔案",
+        "Auto-Save on Window Deactivate": "切換視窗時自動儲存",
+        "Default Image Format: PNG": "預設圖片格式：PNG",
+        "Default Image Format: JPEG": "預設圖片格式：JPEG",
+        "Ctrl/Cmd Wheel Zooms View": "滾輪直接縮放檢視",
+        "Default Column Width…": "設定預設欄寬…",
+        "Document Background Color…": "設定文件背景色…",
+
+        "Interactive Tutorial": "互動式入門教學",
+        "Formula & Program Reference": "公式與程式操作參考",
+        "Tutorial Webpage": "打開網頁版教學",
+        "Lobster Script Reference": "Lobster 腳本 API 參考",
+
+        "Overview": "總覽",
+        "View path": "目前階層路徑",
+        "Cell (%c, %r)": "儲存格（%c，%r）",
+        "Document tools": "文件工具",
+        "Subgrid": "子表",
+        "Image": "圖片",
+        "More actions": "更多操作",
+        "Find in document": "在文件中尋找…",
+        "Previous match": "上一個符合項目",
+        "Next match": "下一個符合項目",
+        "Close search": "關閉尋找列",
+        "Replace": "取代",
+        "Replace with": "取代為…",
+        "Replace next": "取代下一個",
+        "Replace all": "全部取代",
+        "Close inspector": "關閉格式側邊欄",
+        "Select a cell to format it.": "選取一個或多個儲存格以設定格式。",
+        "Text style": "文字樣式",
+        "Relative size": "相對字級",
+        "Alignment": "對齊與佈局",
+        "Horizontal alignment": "水平對齊",
+        "Vertical alignment": "垂直對齊",
+        "Child layout": "子表方向",
+        "Draw style": "繪製風格",
+        "Grid spacing": "邊框間距",
+        "Column width": "目前欄寬",
+        "Cell appearance": "儲存格外觀",
+        "Cell fill": "填滿",
+        "Text color": "文字顏色",
+        "Grid border": "表格邊框",
+        "Symbol": "圖示",
+        "Custom color": "自訂顏色",
+        "Size in this view": "本層顯示尺寸",
+        "Original pixels": "原圖尺寸",
+        "Resize in this view…": "調整本層顯示大小…",
+        "Scale %": "縮放比例",
+        "Reset scale": "重置縮放",
+        "Resample…": "重新取樣…",
+        "Width (px)": "寬度（像素）",
+        "Formula bar": "公式與內容列",
+        "Link": "連結",
+        "Note": "備註",
+        "Tags": "文件標籤",
+        "Add tag": "設為標籤",
+        "Filter active": "篩選已啟用",
+        "Ready": "就緒",
+        "Saved": "已儲存",
+        "Loaded": "已打開",
+        "Exported": "已輸出",
+        "Export failed": "輸出失敗",
+        "No matching cell found.": "找不到符合的儲存格。",
+        "Open documents": "已打開的文件",
+        "Resize panes": "拖移調整分欄比例",
+
+        "OK": "好",
+        "Apply": "套用",
+        "Cancel": "取消",
+        "Run": "執行",
+        "Yes": "是",
+        "No": "否",
+        "Password": "密碼",
+        "Confirm password": "確認密碼",
+        "Enter the password for %s": "請輸入「%s」的存取密碼：",
+        "An empty password removes password protection.": "留空密碼將移除目前文件的密碼保護。",
+        "Passwords do not match.": "兩次輸入的密碼不一致。",
+        "Save changes to \"%s\" before closing?": "關閉前是否儲存對「%s」的更改？",
+        "Your changes will be lost if you don't save them.": "如果不儲存，您所做的修改將會遺失。",
+        "Don't Save": "不儲存",
+        "External File Modification": "檔案已在外部被修改",
+        "\"%s\" was modified on disk while you have unsaved local edits.": "「%s」在磁碟上已被其他程式修改，而目前視窗仍有未儲存的本機編輯。",
+        "Reload Disk Version": "重新載入磁碟版本",
+        "Keep Local Edits": "保留本機修改",
+        "Recovery File Found": "發現自動復原副本",
+        "A newer auto-save recovery copy exists for \"%s\". Load the recovery copy?": "偵測到「%s」存在自動儲存的復原副本，是否載入該復原副本？",
+        "Load Recovery Copy": "載入復原副本",
+        "Open Disk File": "打開原磁碟檔案",
+        "File has been re-loaded because of modifications of another program / computer": "偵測到外部修改，已自動重新載入檔案。",
+        "Target URL or Cell Title": "目標網址、檔案路徑或儲存格標題",
+        "Link Type": "連結類型",
+        "External URL or File": "外部網址或本機檔案",
+        "Internal Cell Title": "文件內儲存格標題",
+        "Remove Link": "移除連結",
+        "From (YYYY-MM-DD)": "起始日期 (YYYY-MM-DD)",
+        "To (YYYY-MM-DD)": "結束日期 (YYYY-MM-DD)",
+        "Rows": "列數",
+        "Columns": "欄數",
+        "Paper size": "紙張大小",
+        "Orientation": "方向",
+        "Portrait": "直向",
+        "Landscape": "橫向",
+        "Margins (mm)": "頁邊距（公釐）",
+        "Print scale width (px, 0 = auto fit)": "列印頁面像素寬度（0 表示自動適應）",
+        "The margins must leave space on the page.": "頁邊距必須小於紙張寬高的一半。"
+    ]
+}
+
+@MainActor
+@inline(__always)
+func tr(_ key: String) -> String {
+    AppLocalization.shared.tr(key)
+}
+
+@MainActor
+@inline(__always)
+func trLabel(_ key: String) -> String {
+    AppLocalization.shared.label(key)
+}

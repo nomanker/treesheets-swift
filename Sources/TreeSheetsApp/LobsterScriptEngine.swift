@@ -1,0 +1,1734 @@
+import AppKit
+import Darwin
+import Foundation
+import Security
+import TreeSheetsCore
+import TreeSheetsMetal
+
+// MARK: - Lobster Native Script Engine (`R002`, `R094`, `R095`)
+
+@MainActor
+final class LobsterScriptEngine {
+    private unowned let workbench: WorkbenchState
+    private var isRunning: Bool = false
+
+    // Per-run cursor & state
+    private var currentPath: CellPath = []
+    private var cursorDocumentID: String? = nil
+    private var selectedDocumentID: String? = nil
+    private var drawnState: (documentID: String, cell: Cell, path: CellPath)? = nil
+    private var scriptClipboard: (cell: Cell, width: Int, images: [TreeSheetsCore.Picture])? = nil
+    private var agentResult: String = ""
+
+    /// Pre-script rollback snapshot per touched `SheetDocument` (`R002`).
+    private struct PreScriptSnapshot {
+        let document: SheetDocument
+        var initialDoc: Sheet
+        var initialFiltered: Set<CellPath>?
+        var initialEditing: (caret: Caret, changed: Bool)?
+        var initialSaved: String?
+        var initialExtraSelections: [GridSelection]
+        var mutated: Bool
+    }
+
+    private var rollbackSnapshots: [String: PreScriptSnapshot] = [:]
+
+    init(workbench: WorkbenchState) {
+        self.workbench = workbench
+    }
+
+    func runScript(file: String, code: String) async throws -> String {
+        guard !workbench.isTerminating else {
+            throw TreeSheetsError.scriptError("The documents are closing.")
+        }
+        guard !isRunning else {
+            throw TreeSheetsError.scriptError("busy")
+        }
+        guard let binaryURL = AppResources.lobsterExecutableURL() else {
+            throw TreeSheetsError.scriptError("treesheets-lobster runtime binary not found.")
+        }
+
+        isRunning = true
+        agentResult = ""
+        beginScriptSession()
+
+        var succeeded = false
+        defer {
+            finalizeScriptSession(commit: succeeded)
+            isRunning = false
+            workbench.bumpRevision()
+        }
+
+        let initialPayloadObj: [String: Any] = ["file": file, "code": code]
+        let initialPayloadData = try JSONSerialization.data(withJSONObject: initialPayloadObj)
+
+        let engineRef = self
+        try await Self.executeLobsterSubprocess(
+            binaryURL: binaryURL,
+            initialPayload: initialPayloadData,
+            rpcHandler: { method, args in
+                try await MainActor.run {
+                    try engineRef.handleRPC(method: method, args: args)
+                }
+            }
+        )
+
+        succeeded = true
+        return agentResult
+    }
+
+    // MARK: - Subprocess Pipe Transport (Off-MainActor Blocking I/O, Hopping to `@MainActor` per RPC)
+
+    nonisolated private static func executeLobsterSubprocess(
+        binaryURL: URL,
+        initialPayload: Data,
+        rpcHandler: @escaping @Sendable (String, [Any]) async throws -> Any?
+    ) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = binaryURL
+                let stdinPipe = Pipe()
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                proc.standardInput = stdinPipe
+                proc.standardOutput = stdoutPipe
+                proc.standardError = stderrPipe
+
+                let stderrLock = NSLock()
+                var stderrBuffer = Data()
+                stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    guard !chunk.isEmpty else { return }
+                    stderrLock.lock()
+                    stderrBuffer.append(chunk)
+                    if stderrBuffer.count > 8192 {
+                        stderrBuffer = Data(stderrBuffer.suffix(4096))
+                    }
+                    stderrLock.unlock()
+                }
+
+                do {
+                    try proc.run()
+                } catch {
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    continuation.resume(throwing: error)
+                    return
+                }
+
+                let stdinHandle = stdinPipe.fileHandleForWriting
+                let stdoutHandle = stdoutPipe.fileHandleForReading
+
+                func writeLine(_ data: Data) throws {
+                    var framed = data
+                    framed.append(0x0a)
+                    try stdinHandle.write(contentsOf: framed)
+                }
+
+                do {
+                    try writeLine(initialPayload)
+
+                    var readBuffer = Data()
+                    var sawDone = false
+                    var doneError = ""
+
+                    readLoop: while true {
+                        while let newlineIndex = readBuffer.firstIndex(of: 0x0a) {
+                            let lineData = Data(readBuffer[readBuffer.startIndex..<newlineIndex])
+                            readBuffer.removeSubrange(readBuffer.startIndex...newlineIndex)
+                            if lineData.isEmpty { continue }
+
+                            guard let msg = try JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                                continue
+                            }
+                            if (msg["done"] as? Bool) == true {
+                                sawDone = true
+                                doneError = (msg["error"] as? String) ?? ""
+                                break readLoop
+                            }
+
+                            let method = (msg["method"] as? String) ?? ""
+                            let args = (msg["args"] as? [Any]) ?? []
+
+                            let sema = DispatchSemaphore(value: 0)
+                            var replyPayload: [String: Any] = [:]
+                            Task {
+                                do {
+                                    let val = try await rpcHandler(method, args)
+                                    replyPayload = ["value": val ?? NSNull()]
+                                } catch {
+                                    replyPayload = ["error": error.localizedDescription]
+                                }
+                                sema.signal()
+                            }
+                            sema.wait()
+
+                            let replyData = try JSONSerialization.data(withJSONObject: replyPayload)
+                            try writeLine(replyData)
+                        }
+
+                        let chunk = stdoutHandle.availableData
+                        if chunk.isEmpty {
+                            break
+                        }
+                        readBuffer.append(chunk)
+                    }
+
+                    try? stdinHandle.close()
+                    proc.waitUntilExit()
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+
+                    stderrLock.lock()
+                    let diagnostic = String(decoding: stderrBuffer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    stderrLock.unlock()
+
+                    if !sawDone || proc.terminationStatus != 0 || !doneError.isEmpty {
+                        let msg = !doneError.isEmpty
+                            ? doneError
+                            : (!diagnostic.isEmpty ? diagnostic : "Lobster runtime exited with status \(proc.terminationStatus).")
+                        if proc.isRunning { proc.terminate() }
+                        continuation.resume(throwing: TreeSheetsError.scriptError(msg))
+                        return
+                    }
+
+                    continuation.resume(returning: ())
+                } catch {
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    if proc.isRunning { proc.terminate() }
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    // MARK: - Atomic Rollback Session Lifecycle (`R002`, `R094`)
+
+    private func beginScriptSession() {
+        currentPath = []
+        cursorDocumentID = workbench.activeDocument?.id
+        selectedDocumentID = nil
+        drawnState = nil
+        rollbackSnapshots.removeAll()
+        workbench.activeDocument?.finish()
+    }
+
+    private func captureSnapshotIfNeeded(for doc: SheetDocument) {
+        guard rollbackSnapshots[doc.id] == nil else { return }
+        doc.finish()
+        rollbackSnapshots[doc.id] = PreScriptSnapshot(
+            document: doc,
+            initialDoc: doc.doc,
+            initialFiltered: doc.filtered,
+            initialEditing: doc.editing,
+            initialSaved: doc.saved,
+            initialExtraSelections: doc.extraSelections,
+            mutated: false
+        )
+    }
+
+    /// Commits pending script mutations on `doc` as a single undoable `SheetDocument.change` transaction,
+    /// used either at successful script completion or immediately before an in-script `Undo` / `SaveDocument`.
+    private func commitPendingSnapshot(for doc: SheetDocument) {
+        guard var snap = rollbackSnapshots[doc.id], snap.mutated else { return }
+        let finalDoc = doc.doc
+        let finalFiltered = doc.filtered
+        guard finalDoc != snap.initialDoc || finalFiltered != snap.initialFiltered else {
+            doc.saved = snap.initialSaved
+            snap.mutated = false
+            rollbackSnapshots[doc.id] = snap
+            return
+        }
+        // Restore initial state and execute one atomic `doc.change` so undo/redo & revision are 100% consistent
+        doc.doc = snap.initialDoc
+        doc.filtered = snap.initialFiltered
+        doc.editing = snap.initialEditing
+        doc.saved = snap.initialSaved
+        doc.extraSelections = snap.initialExtraSelections
+        doc.change {
+            doc.doc = finalDoc
+            doc.filtered = finalFiltered
+        }
+        // Refresh baseline snapshot to current committed state
+        rollbackSnapshots[doc.id] = PreScriptSnapshot(
+            document: doc,
+            initialDoc: doc.doc,
+            initialFiltered: doc.filtered,
+            initialEditing: doc.editing,
+            initialSaved: doc.saved,
+            initialExtraSelections: doc.extraSelections,
+            mutated: false
+        )
+    }
+
+    private func finalizeScriptSession(commit: Bool) {
+        drawnState = nil
+        if commit {
+            for snap in rollbackSnapshots.values where snap.mutated {
+                commitPendingSnapshot(for: snap.document)
+            }
+            if let selDocID = selectedDocumentID,
+               let selDoc = workbench.documents.first(where: { $0.id == selDocID }),
+               let sel = selDoc.doc.selection {
+                if let ownerGrid = selDoc.doc.cell(at: sel.grid)?.grid,
+                   sel.x + sel.w <= ownerGrid.cols,
+                   sel.y + sel.h <= ownerGrid.rows {
+                    if selDoc.id == workbench.activeDocument?.id {
+                        selDoc.showSelection()
+                        selDoc.zoomTiny(options: workbench.settings.viewOptions)
+                    }
+                } else {
+                    selDoc.choose(nil)
+                }
+            }
+        } else {
+            // Atomic rollback on script error (`R002`)!
+            for snap in rollbackSnapshots.values where snap.mutated {
+                let d = snap.document
+                d.doc = snap.initialDoc
+                d.filtered = snap.initialFiltered
+                d.editing = snap.initialEditing
+                d.saved = snap.initialSaved
+                d.extraSelections = snap.initialExtraSelections
+            }
+        }
+        rollbackSnapshots.removeAll()
+        selectedDocumentID = nil
+        currentPath = []
+    }
+
+    private func mutateDocument(_ d: SheetDocument, _ action: (SheetDocument) throws -> Void) rethrows {
+        captureSnapshotIfNeeded(for: d)
+        d.extraSelections = []
+        try action(d)
+        if var snap = rollbackSnapshots[d.id] {
+            snap.mutated = true
+            rollbackSnapshots[d.id] = snap
+        }
+        // Temporarily mark `d.saved = nil` if `doc` diverged so `IsModified` returns `true` during script execution
+        if let snap = rollbackSnapshots[d.id], d.doc != snap.initialDoc {
+            d.saved = nil
+        }
+    }
+
+    private func mutateGrid(_ d: SheetDocument, targetCellSnapshot: Cell, _ action: (SheetDocument) throws -> Void) rethrows {
+        let oldSelection = d.doc.selection
+        let oldSelectedGrid = d.grid
+        let oldView = d.doc.view
+
+        var viewCoords: [(Int, Int)] = []
+        var owner = d.doc.root
+        for idx in oldView {
+            guard let g = owner.grid, idx >= 0, idx < g.cells.count else { break }
+            viewCoords.append((idx % g.cols, idx / g.cols))
+            owner = g.cells[idx]
+        }
+        let lastDrawn = (drawnState?.documentID == d.id)
+            ? drawnState!
+            : (documentID: d.id, cell: owner, path: oldView)
+
+        try mutateDocument(d, action)
+
+        currentPath = Self.findPath(in: d.doc.root, preferred: currentPath) { $0 == targetCellSnapshot } ?? []
+        if let sel = oldSelection, let selGrid = oldSelectedGrid, d.doc.selection == sel {
+            if let parentPath = Self.findPath(in: d.doc.root, preferred: sel.grid, where: { $0.grid == selGrid }),
+               sel.x + sel.w <= selGrid.cols,
+               sel.y + sel.h <= selGrid.rows {
+                var updatedSel = sel
+                updatedSel.grid = parentPath
+                d.doc.selection = updatedSel
+            } else {
+                d.choose(nil)
+            }
+        }
+
+        if oldView != d.doc.view {
+            drawnState = nil
+        } else if !viewCoords.isEmpty {
+            drawnState = lastDrawn
+            var newView: CellPath = []
+            var cur = d.doc.root
+            for (vx, vy) in viewCoords {
+                guard let g = cur.grid, vx >= 0, vx < g.cols, vy >= 0, vy < g.rows else { break }
+                let idx = vy * g.cols + vx
+                let next = g.cells[idx]
+                guard next.grid != nil else { break }
+                newView.append(idx)
+                cur = next
+            }
+            d.doc.view = newView
+        }
+    }
+
+    private static func findPath(in root: Cell, preferred: CellPath, where predicate: (Cell) -> Bool) -> CellPath? {
+        if let candidate = root.cell(at: preferred), predicate(candidate) {
+            return preferred
+        }
+        var found: CellPath? = nil
+        root.walk { cell, path in
+            if found == nil && predicate(cell) {
+                found = path
+            }
+        }
+        return found
+    }
+
+    /// Converts a UTF-8 byte offset inside `text` to a Unicode scalar offset (`pointAtByte` in `script-api.ts`).
+    private static func scalarIndexAtUTF8Byte(_ text: String, byteOffset: Int) -> Int {
+        guard byteOffset > 0 else { return 0 }
+        var scalarIndex = 0
+        var utf8Seen = 0
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            let width = (v <= 0x7f) ? 1 : ((v <= 0x7ff) ? 2 : ((v <= 0xffff) ? 3 : 4))
+            utf8Seen += width
+            if utf8Seen > byteOffset {
+                break
+            }
+            scalarIndex += 1
+        }
+        return scalarIndex
+    }
+
+    // MARK: - Complete JSON-RPC `ScriptInterface` Dispatcher
+
+    private func intArg(_ args: [Any], _ index: Int, default fallback: Int = 0) -> Int {
+        guard index < args.count else { return fallback }
+        if let n = args[index] as? NSNumber { return n.intValue }
+        if let s = args[index] as? String, let v = Int(s) { return v }
+        return fallback
+    }
+
+    private func uint32Arg(_ args: [Any], _ index: Int) -> UInt32 {
+        guard index < args.count else { return 0 }
+        if let n = args[index] as? NSNumber { return n.uint32Value & 0xffffff }
+        return 0
+    }
+
+    private func boolArg(_ args: [Any], _ index: Int) -> Bool {
+        guard index < args.count else { return false }
+        if let b = args[index] as? Bool { return b }
+        if let n = args[index] as? NSNumber { return n.boolValue }
+        return false
+    }
+
+    private func stringArg(_ args: [Any], _ index: Int) -> String? {
+        guard index < args.count else { return nil }
+        if args[index] is NSNull { return nil }
+        if let s = args[index] as? String { return s }
+        return "\(args[index])"
+    }
+
+    private func resolveFilePath(_ raw: String, defaultExtension: String? = nil) -> URL {
+        let expanded = (raw as NSString).expandingTildeInPath
+        var url: URL
+        if expanded.hasPrefix("/") {
+            url = URL(fileURLWithPath: expanded)
+        } else {
+            let base = workbench.activeDocument?.fileURL?.deletingLastPathComponent()
+                ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            url = URL(fileURLWithPath: expanded, relativeTo: base)
+        }
+        if let ext = defaultExtension, url.pathExtension.isEmpty {
+            url = url.appendingPathExtension(ext)
+        }
+        return url.standardizedFileURL
+    }
+
+    func handleRPC(method: String, args: [Any]) throws -> Any? {
+        guard !workbench.isTerminating else {
+            throw TreeSheetsError.scriptError("The documents are closing.")
+        }
+
+        // Host-level RPCs that don't require an active cell lookup
+        switch method {
+        case "BeginScript":
+            beginScriptSession()
+            return nil
+        case "EndScript":
+            return nil
+        case "SetAgentResult":
+            agentResult = stringArg(args, 0) ?? ""
+            return nil
+        case "CloseAgentSocket":
+            workbench.agentServer.stop()
+            workbench.agentServerRunning = false
+            return nil
+        case "SetWindowSize":
+            let w = max(320, intArg(args, 0, default: 1024))
+            let h = max(240, intArg(args, 1, default: 768))
+            if let win = workbench.mainWindow {
+                var frame = win.frame
+                frame.size = NSSize(width: w, height: h)
+                win.setFrame(frame, display: true)
+            }
+            return nil
+        case "GetVersion":
+            return "2.24.14"
+        case "GetExecutablePath":
+            return Bundle.main.executablePath ?? CommandLine.arguments.first ?? ""
+        case "GetDataPath", "GetDocPath":
+            let rel = stringArg(args, 0) ?? ""
+            if let root = AppResources.assetRoots().first {
+                return root.appendingPathComponent(rel).standardizedFileURL.path
+            }
+            return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(rel).path
+        case "GetFileNameFromUser":
+            guard !workbench.launchConfig.headless else { return "" }
+            let isSave = boolArg(args, 0)
+            if isSave {
+                let panel = NSSavePanel()
+                return (panel.runModal() == .OK) ? (panel.url?.path ?? "") : ""
+            } else {
+                let panel = NSOpenPanel()
+                panel.allowsMultipleSelection = false
+                panel.canChooseDirectories = false
+                return (panel.runModal() == .OK) ? (panel.url?.path ?? "") : ""
+            }
+        default:
+            break
+        }
+
+        guard let d = workbench.activeDocument else {
+            throw TreeSheetsError.scriptError("No document open.")
+        }
+
+        // R094: Safely reset cursor if active document changed or cursor path became invalid
+        if cursorDocumentID != d.id || d.doc.cell(at: currentPath) == nil {
+            currentPath = []
+            drawnState = nil
+            cursorDocumentID = d.id
+        }
+
+        if method == "GoToRoot" {
+            currentPath = []
+            return nil
+        }
+
+        let currentCell = d.doc.cell(at: currentPath) ?? d.doc.root
+        let currentGrid = currentCell.grid
+        let parentPath: CellPath? = currentPath.isEmpty ? nil : Array(currentPath.dropLast())
+        let parentGrid: Grid? = parentPath.flatMap { d.doc.cell(at: $0)?.grid }
+        let currentCol: Int = {
+            guard let pg = parentGrid, pg.cols > 0, let last = currentPath.last else { return 0 }
+            return last % pg.cols
+        }()
+
+        // R095: Reuse `SheetDocument`'s single-pass formula evaluation cache lazily
+        var cachedEvaluated: [CellPath: String]? = nil
+        func displayText(of cell: Cell, at path: CellPath) -> String {
+            if cell.type == 6 {
+                if cachedEvaluated == nil {
+                    cachedEvaluated = d.evaluatedFormulas(variables: workbench.variables(for: d))
+                }
+                return cachedEvaluated?[path] ?? cell.text
+            }
+            return cell.text
+        }
+
+        let x = intArg(args, 0)
+        let y = intArg(args, 1)
+        let w = intArg(args, 2)
+        let h = intArg(args, 3)
+        let str = stringArg(args, 0) ?? ""
+        let flag = boolArg(args, 0)
+
+        func inCurrentGridRange() -> Bool {
+            guard let g = currentGrid else { return false }
+            return x >= 0 && y >= 0 && w >= 0 && h >= 0 && (x + w) <= g.cols && (y + h) <= g.rows
+        }
+
+        switch method {
+        case "GoToView":
+            if let drawn = drawnState, drawn.documentID == d.id {
+                currentPath = Self.findPath(in: d.doc.root, preferred: drawn.path, where: { $0 == drawn.cell }) ?? d.doc.view
+            } else {
+                currentPath = d.doc.view
+            }
+            return nil
+
+        case "GoToSelection":
+            if let sel = d.doc.selection, sel.w > 0, sel.h > 0, let selPath = try? d.doc.selectedPath() {
+                currentPath = selPath
+            }
+            return nil
+
+        case "GoToParent":
+            if !currentPath.isEmpty {
+                currentPath.removeLast()
+            }
+            return nil
+
+        case "HasParent":
+            return !currentPath.isEmpty
+
+        case "HasSelection":
+            return d.doc.selection != nil
+
+        case "GoToChild":
+            if let g = currentGrid, x >= 0, x < g.cells.count {
+                currentPath.append(x)
+            }
+            return nil
+
+        case "GoToColumnRow":
+            if let g = currentGrid, x >= 0, x < g.cols, y >= 0, y < g.rows {
+                currentPath.append(y * g.cols + x)
+            }
+            return nil
+
+        case "GoToPath":
+            let rawPath = (args.first as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+            var node = d.doc.root
+            for (depthIdx, step) in rawPath.enumerated() {
+                guard let g = node.grid, step >= 0, step < g.cells.count else {
+                    return depthIdx
+                }
+                node = g.cells[step]
+            }
+            currentPath = rawPath
+            return -1
+
+        case "GetPath":
+            return currentPath
+
+        case "NumChildren":
+            return currentGrid?.cells.count ?? 0
+
+        case "NumColumnsRows":
+            return [currentGrid?.cols ?? 0, currentGrid?.rows ?? 0]
+
+        case "IsGrid":
+            return currentGrid != nil
+
+        case "SelectionBox":
+            let sel = d.doc.selection
+            return [
+                [sel?.x ?? 0, sel?.y ?? 0],
+                [sel?.w ?? 0, sel?.h ?? 0]
+            ]
+
+        case "SelectCurrent":
+            if !currentPath.isEmpty {
+                captureSnapshotIfNeeded(for: d)
+                d.choose(d.doc.selectionFor(path: currentPath))
+                selectedDocumentID = d.id
+            }
+            return nil
+
+        case "SelectRange":
+            if inCurrentGridRange() {
+                captureSnapshotIfNeeded(for: d)
+                d.choose(GridSelection(grid: currentPath, x: x, y: y, w: w, h: h))
+                selectedDocumentID = d.id
+            }
+            return nil
+
+        case "Zoom":
+            drawnState = nil
+            captureSnapshotIfNeeded(for: d)
+            return d.zoom(x, fromRoot: boolArg(args, 1))
+
+        case "GetText":
+            return displayText(of: currentCell, at: currentPath)
+
+        case "GetFormula":
+            return currentCell.type == 6 ? currentCell.text : ""
+
+        case "GetNote":
+            return currentCell.note
+
+        case "SetText", "SetFormula":
+            guard parentGrid != nil else { return nil }
+            let nextValue = (method == "SetFormula" && str.isEmpty)
+                ? displayText(of: currentCell, at: currentPath)
+                : cleanTreeSheetsText(str)
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            mutateDocument(d) { doc in
+                doc.doc.root.modifyCell(at: currentPath) { c in
+                    c.text = nextValue
+                    c.runs = []
+                    c.links = []
+                    c.edited = now
+                    if method == "SetFormula" {
+                        c.type = str.isEmpty ? 0 : 6
+                        if c.type == 6 && !nextValue.hasPrefix("=") {
+                            c.text = "=" + nextValue
+                        }
+                    } else if c.type == 6 {
+                        c.type = 0
+                    }
+                }
+            }
+            return nil
+
+        case "SetNote":
+            guard parentGrid != nil else { return nil }
+            mutateDocument(d) { doc in
+                doc.doc.root.modifyCell(at: currentPath) { $0.note = str }
+            }
+            return nil
+
+        case "GetCellType":
+            return Int(currentCell.type)
+
+        case "SetCellType":
+            let prevDisplay = displayText(of: currentCell, at: currentPath)
+            mutateDocument(d) { doc in
+                doc.doc.root.modifyCell(at: currentPath) { c in
+                    let clamped = UInt8(clamping: max(0, min(6, x)))
+                    c.type = (clamped == 1 && !TreeSheetsProgram.isOperation(c.text)) ? 0 : clamped
+                    if c.type == 6 && !c.text.hasPrefix("=") {
+                        c.text = "=" + c.text
+                    } else if c.type != 6 {
+                        c.text = prevDisplay
+                    }
+                }
+            }
+            return nil
+
+        case "CreateGrid":
+            if currentGrid == nil && x > 0 && y > 0 {
+                let colWidth = (parentGrid != nil && currentCol < parentGrid!.widths.count)
+                    ? parentGrid!.widths[currentCol]
+                    : workbench.settings.defaultColumnWidth
+                try mutateDocument(d) { doc in
+                    var sub = try Grid(cols: x, rows: y, styleCell: currentCell, defaultWidth: colWidth)
+                    if let pg = parentGrid {
+                        sub.spacing = pg.spacing
+                        sub.border = pg.border
+                    }
+                    doc.doc.root.modifyCell(at: currentPath) { $0.grid = sub }
+                }
+            }
+            return nil
+
+        case "InsertColumn", "InsertColumns", "InsertRow", "InsertRows":
+            let isColumn = method.hasPrefix("InsertColumn")
+            let count = max(1, args.count >= 2 ? intArg(args, 1, default: 1) : 1)
+            if let g = currentGrid, x >= 0, x <= (isColumn ? g.cols : g.rows) {
+                let colWidth = (parentGrid != nil && currentCol < parentGrid!.widths.count)
+                    ? parentGrid!.widths[currentCol]
+                    : workbench.settings.defaultColumnWidth
+                try mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+                    var updated = g
+                    try TreeSheetsGrids.insert(
+                        in: &updated,
+                        axis: isColumn ? .column : .row,
+                        index: x,
+                        count: count,
+                        colWidth: colWidth
+                    )
+                    doc.doc.root.modifyCell(at: currentPath) { $0.grid = updated }
+                }
+            }
+            return nil
+
+        case "Delete":
+            if inCurrentGridRange() && (w * h) > 0 {
+                let targetPath = currentPath
+                try mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+                    doc.choose(GridSelection(grid: targetPath, x: x, y: y, w: w, h: h))
+                    _ = try TreeSheetsGrids.removeCells(in: &doc.doc)
+                    doc.choose(nil)
+                    _ = doc.zoom(-1, fromRoot: true)
+                }
+            }
+            return nil
+
+        case "SortSelection":
+            guard let sel = d.doc.selection, (sel.w == 1 || sel.h > 1), let g = d.grid else {
+                return false
+            }
+            let evalResults = d.evaluatedFormulas(variables: workbench.variables(for: d))
+            mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+                var updated = g
+                var nextFilter = doc.filtered
+                TreeSheetsGrids.sortGrid(
+                    &updated,
+                    selection: sel,
+                    descending: flag,
+                    gridPath: sel.grid,
+                    evaluated: evalResults,
+                    filtered: &nextFilter
+                )
+                doc.doc.root.modifyCell(at: sel.grid) { $0.grid = updated }
+                doc.filtered = nextFilter
+            }
+            return true
+
+        case "GetRelativeSize":
+            return Int(-currentCell.size)
+
+        case "SetRelativeSize":
+            mutateDocument(d) { doc in
+                doc.doc.root.modifyCell(at: currentPath) { $0.size = Int32(-x) }
+            }
+            return nil
+
+        case "GetStyle":
+            return Int(currentCell.style)
+
+        case "SetStyle":
+            mutateDocument(d) { doc in
+                doc.doc.root.modifyCell(at: currentPath) { c in
+                    c.style = UInt32(max(0, x))
+                    c.runs = []
+                }
+            }
+            return nil
+
+        case "GetRenderStyle":
+            return Int(currentCell.draw)
+
+        case "IsVerticalLayout":
+            return currentCell.vertical
+
+        case "GetTextAlignment":
+            return Int(currentCell.align)
+
+        case "GetVerticalAlignment":
+            return Int(currentCell.valign)
+
+        case "SetTextAlignment":
+            mutateDocument(d) { doc in
+                doc.doc.root.modifyCell(at: currentPath) { $0.align = UInt8(clamping: max(0, min(3, x))) }
+            }
+            return nil
+
+        case "SetVerticalAlignment":
+            mutateDocument(d) { doc in
+                doc.doc.root.modifyCell(at: currentPath) { $0.valign = UInt8(clamping: max(0, min(3, x))) }
+            }
+            return nil
+
+        case "GetBackgroundColor":
+            return currentCell.background
+
+        case "GetTextColor":
+            return currentCell.color
+
+        case "GetBorderColor":
+            return currentGrid?.border ?? 0
+
+        case "SetBackgroundColor", "SetTextColor", "SetBorderColor":
+            let col = uint32Arg(args, 0)
+            let recursive = boolArg(args, 1)
+            mutateDocument(d) { doc in
+                func apply(to cell: inout Cell) {
+                    if method == "SetBackgroundColor" {
+                        cell.background = col
+                    } else if method == "SetTextColor" {
+                        cell.color = col
+                    } else if cell.grid != nil {
+                        cell.grid!.border = col
+                    }
+                    if recursive, cell.grid != nil {
+                        for idx in cell.grid!.cells.indices {
+                            apply(to: &cell.grid!.cells[idx])
+                        }
+                    }
+                }
+                doc.doc.root.modifyCell(at: currentPath) { apply(to: &$0) }
+            }
+            return nil
+
+        case "SetTextFiltered":
+            if parentGrid != nil {
+                let targetPath = currentPath
+                mutateDocument(d) { doc in
+                    if doc.filtered == nil && flag {
+                        var allPaths = Set<CellPath>()
+                        doc.doc.root.walk { _, p in allPaths.insert(p) }
+                        doc.filtered = allPaths
+                    }
+                    if flag {
+                        doc.filtered?.remove(targetPath)
+                    } else {
+                        doc.filtered?.insert(targetPath)
+                    }
+                }
+            }
+            return nil
+
+        case "IsTextFiltered":
+            guard let f = d.filtered else { return false }
+            return !f.contains(currentPath)
+
+        case "GetColWidth":
+            guard let pg = parentGrid, currentCol < pg.widths.count else { return 0 }
+            return pg.widths[currentCol]
+
+        case "SetColWidth":
+            if let pPath = parentPath, parentGrid != nil {
+                mutateDocument(d) { doc in
+                    doc.doc.root.modifyCell(at: pPath) { owner in
+                        if owner.grid != nil && currentCol < owner.grid!.widths.count {
+                            owner.grid!.widths[currentCol] = max(5, x)
+                        }
+                    }
+                }
+            }
+            return nil
+
+        case "SetSpanStyle", "SetSpanTextColor", "SetLink":
+            let startScalar = Self.scalarIndexAtUTF8Byte(currentCell.text, byteOffset: x)
+            let endScalar = Self.scalarIndexAtUTF8Byte(currentCell.text, byteOffset: x + y)
+            if startScalar < endScalar {
+                mutateDocument(d) { doc in
+                    doc.doc.root.modifyCell(at: currentPath) { c in
+                        if method == "SetLink" {
+                            TreeSheetsRichText.setLink(
+                                &c,
+                                start: startScalar,
+                                end: endScalar,
+                                target: stringArg(args, 2) ?? "",
+                                internalLink: boolArg(args, 3)
+                            )
+                        } else {
+                            let val = UInt32(max(0, w))
+                            TreeSheetsRichText.formatRange(&c, start: startScalar, end: endScalar) { run in
+                                if method == "SetSpanStyle" {
+                                    run.style = val
+                                } else {
+                                    run.color = val & 0xffffff
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return nil
+
+        case "GetSpanStyle", "GetSpanTextColor", "GetLink":
+            let pos = Self.scalarIndexAtUTF8Byte(currentCell.text, byteOffset: x)
+            if method == "GetLink" {
+                let link = currentCell.links.first { $0.start <= pos && pos < $0.start + $0.length }
+                return [link?.target ?? "", link?.internalLink ?? false]
+            }
+            let run = currentCell.runs.first { $0.start <= pos && pos < $0.start + $0.length }
+            if method == "GetSpanStyle" {
+                return Int(run?.style ?? currentCell.style)
+            } else {
+                return run?.color ?? currentCell.color
+            }
+
+        case "IsFolded":
+            return currentGrid?.folded ?? false
+
+        case "SetFolded":
+            if currentGrid != nil {
+                mutateDocument(d) { doc in
+                    doc.doc.root.modifyCell(at: currentPath) { $0.grid?.folded = flag }
+                }
+            }
+            return nil
+
+        case "IsTag":
+            return d.doc.tagColors(for: currentCell.text) != nil
+
+        case "GetLastEdit", "LastEdit":
+            return currentCell.edited
+
+        case "IsModified":
+            return d.dirty
+
+        case "FindExact":
+            var matchedPath: CellPath? = nil
+            currentCell.walk(prefix: currentPath) { child, p in
+                if matchedPath == nil && displayText(of: child, at: p) == str {
+                    matchedPath = p
+                }
+            }
+            if let matchedPath {
+                currentPath = matchedPath
+                return true
+            }
+            return false
+
+        case "FindText":
+            let ignoreCase = boolArg(args, 1)
+            let needle = ignoreCase ? str.lowercased() : str
+            var matches: [[Int]] = []
+            currentCell.walk(prefix: currentPath) { child, p in
+                let hay = ignoreCase ? displayText(of: child, at: p).lowercased() : displayText(of: child, at: p)
+                if needle.isEmpty || hay.contains(needle) {
+                    matches.append(p)
+                }
+            }
+            return matches
+
+        case "HasImage":
+            return currentCell.image >= 0
+
+        case "RemoveImage":
+            mutateDocument(d) { doc in
+                doc.doc.root.modifyCell(at: currentPath) { $0.image = -1 }
+            }
+            return nil
+
+        case "SetImage":
+            let imgURL = resolveFilePath(str)
+            guard let bytes = try? Data(contentsOf: imgURL),
+                  let pic = try? workbench.makePicture(fromImageData: bytes) else {
+                return false
+            }
+            let targetPath = currentPath
+            mutateDocument(d) { doc in
+                let idx = TreeSheetsPictures.pictureIndex(in: &doc.doc, picture: pic)
+                doc.doc.root.modifyCell(at: targetPath) { $0.image = idx }
+            }
+            return true
+
+        case "SetImageDisplayScale", "SetImageScale":
+            if currentCell.image >= 0, currentCell.image < d.doc.images.count, x > 0, x != 100 {
+                let targetPath = currentPath
+                let pct = Double(x)
+                mutateDocument(d) { doc in
+                    let pic = doc.doc.images[currentCell.image]
+                    let depth = targetPath.count
+                    let viewDepth = doc.doc.view.count
+                    let maxScale = TreeSheetsPictures.maximumPictureScale(pic, pathDepth: depth, viewDepth: viewDepth)
+                    let curScale = TreeSheetsPictures.pictureViewScale(pic, pathDepth: depth, viewDepth: viewDepth)
+                    let nextScale = max(1.0 / 16.0, min(maxScale, curScale * 100.0 / pct))
+                    let resized = TreeSheetsPictures.resizePictureInView(pic, pathDepth: depth, viewDepth: viewDepth, next: nextScale)
+                    let idx = TreeSheetsPictures.pictureIndex(in: &doc.doc, picture: resized)
+                    doc.doc.root.modifyCell(at: targetPath) { $0.image = idx }
+                }
+            }
+            return nil
+
+        case "GetFileName":
+            return d.fileURL?.path ?? ""
+
+        case "GetOpenFileNames":
+            return workbench.documents.map { $0.fileURL?.path ?? "" }
+
+        case "GetAutoExport":
+            return [Int(d.doc.autoExport & 3), (d.doc.autoExport & 4) != 0]
+
+        case "SetAutoExport":
+            let val = UInt8(x & 3) | (boolArg(args, 1) ? 4 : 0)
+            d.setAutoExport(val)
+            return nil
+
+        case "SetPassword":
+            let pw = stringArg(args, 0) ?? ""
+            let prot = pw.isEmpty ? nil : try TreeSheetsEncryption.deriveProtection(password: pw)
+            d.setProtection(prot)
+            return true
+
+        case "NewDocument":
+            drawnState = nil
+            let newDoc = SheetDocument(
+                doc: Sheet.makeEmpty(cols: max(1, x), rows: max(1, y), defaultWidth: workbench.settings.defaultColumnWidth),
+                name: ""
+            )
+            workbench.addDocument(newDoc, insertFirst: true, activate: true)
+            currentPath = []
+            cursorDocumentID = newDoc.id
+            return nil
+
+        case "LoadDocument":
+            guard let rawFile = stringArg(args, 0), !rawFile.isEmpty else { return false }
+            let fileURL = resolveFilePath(rawFile)
+            let pw = stringArg(args, 1)
+            do {
+                guard let opened = try workbench.openDocument(at: fileURL, password: pw) else {
+                    return false
+                }
+                drawnState = nil
+                currentPath = []
+                cursorDocumentID = opened.id
+                return opened.fileURL?.standardizedFileURL.path == fileURL.path
+            } catch {
+                return false
+            }
+
+        case "SaveDocument", "SaveDocumentAs":
+            commitPendingSnapshot(for: d)
+            if method == "SaveDocumentAs" {
+                guard let rawTarget = stringArg(args, 0), !rawTarget.isEmpty else { return false }
+                let destURL = resolveFilePath(rawTarget, defaultExtension: "cts")
+                return workbench.saveDocument(d, saveAs: false, explicitURL: destURL)
+            } else {
+                return workbench.saveDocument(d, saveAs: flag)
+            }
+
+        case "Undo", "Redo":
+            commitPendingSnapshot(for: d)
+            let isUndo = (method == "Undo")
+            guard isUndo ? d.canUndo : d.canRedo else { return false }
+            drawnState = nil
+            if isUndo { d.undo() } else { d.redo() }
+            currentPath = []
+            rollbackSnapshots.removeValue(forKey: d.id)
+            return true
+
+        case "CopyCurrent":
+            let colW = (parentGrid != nil && currentCol < parentGrid!.widths.count) ? parentGrid!.widths[currentCol] : 0
+            scriptClipboard = (cell: currentCell, width: colW, images: d.doc.images)
+            return nil
+
+        case "PasteIntoCurrent":
+            guard let clip = scriptClipboard, let pg = parentGrid else { return false }
+            var sourceCopy = clip.cell
+            let slot = d.doc.selectionFor(path: currentPath)
+            try mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+                func remapImages(_ cell: inout Cell) {
+                    if cell.image >= 0 && cell.image < clip.images.count {
+                        cell.image = TreeSheetsPictures.pictureIndex(in: &doc.doc, picture: clip.images[cell.image])
+                    }
+                    if cell.grid != nil {
+                        for idx in cell.grid!.cells.indices {
+                            remapImages(&cell.grid!.cells[idx])
+                        }
+                    }
+                }
+                remapImages(&sourceCopy)
+                _ = try TreeSheetsGrids.pasteCell(in: &doc.doc, source: sourceCopy, selection: slot, width: clip.width)
+            }
+            currentPath = slot.grid + [slot.y * pg.cols + slot.x]
+            return true
+
+        case "GetSubtreeText":
+            let evalResults = d.evaluatedFormulas(variables: workbench.variables(for: d))
+            return TreeSheetsExchange.subtreeText(currentCell, format: x, path: currentPath, evaluated: evalResults)
+
+        case "Evaluate":
+            var value = ""
+            let targetPath = currentPath
+            mutateGrid(d, targetCellSnapshot: currentCell) { doc in
+                let currentVars = workbench.variables(for: doc)
+                let evalResult = TreeSheetsProgram.evaluate(in: &doc.doc, previous: currentVars, rootPath: targetPath)
+                workbench.setVariables(evalResult.vars, for: doc)
+                if let resCell = evalResult.result {
+                    value = TreeSheetsExchange.subtreeText(resCell, format: x)
+                }
+            }
+            return value
+
+        case "GridNumbers":
+            return d.gridNumbers(at: currentPath, variables: workbench.variables(for: d))
+
+        case "SetStatusMessage":
+            workbench.statusMessage = str
+            return nil
+
+        case "ScreenRect", "ExportImage":
+            drawnState = nil
+            let evalResults = d.evaluatedFormulas(variables: workbench.variables(for: d))
+            let layoutRoot = TreeSheetsLayout.layout(
+                sheet: d.doc,
+                options: workbench.settings.viewOptions,
+                filter: d.filtered,
+                formulaResults: evalResults
+            )
+            let box = currentPath.isEmpty
+                ? layoutRoot
+                : TreeSheetsLayout.box(for: currentPath, in: layoutRoot)
+            guard let box else {
+                return (method == "ScreenRect") ? [[0, 0], [0, 0]] : false
+            }
+            if method == "ScreenRect" {
+                let winOrigin = workbench.mainWindow?.frame.origin ?? .zero
+                return [
+                    [Int(winOrigin.x) + Int(box.x.rounded()), Int(winOrigin.y) + Int(box.y.rounded())],
+                    [Int(box.w.rounded()), Int(box.h.rounded())]
+                ]
+            }
+            let outURL = resolveFilePath(str, defaultExtension: "png")
+            do {
+                let crop: CellPath? = (box.path == layoutRoot.path) ? nil : currentPath
+                let pngData = try workbench.renderRetinaPNGData(for: d, scale: 2.0, cropPath: crop)
+                try WorkbenchState.writeDataAtomically(pngData, to: outURL)
+                return true
+            } catch {
+                return false
+            }
+
+        default:
+            throw TreeSheetsError.scriptError("Unknown script method \(method)")
+        }
+    }
+}
+
+// MARK: - Agent Unix Domain Socket Server (`/tmp/TreeSheets-agent-<username>-<pid>.sock`)
+
+@MainActor
+final class AgentSocketServer {
+    private unowned let workbench: WorkbenchState
+    private(set) var socketPath: String? = nil
+    private(set) var tokenPath: String? = nil
+    private var authToken: String = ""
+    private var listenFD: Int32 = -1
+    private var acceptSource: DispatchSourceRead? = nil
+    private let socketQueue = DispatchQueue(label: "org.treesheets.swift.agent-socket", qos: .userInitiated)
+    private var clientSources: [Int32: DispatchSourceRead] = [:]
+
+    init(workbench: WorkbenchState) {
+        self.workbench = workbench
+    }
+
+    func start() throws {
+        if listenFD >= 0 { return }
+
+        let username = NSUserName()
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let endpoint = "/tmp/TreeSheets-agent-\(username)-\(pid).sock"
+        let tokFile = endpoint + ".token"
+
+        // Clean up any stale socket at this exact PID path
+        unlink(endpoint)
+        unlink(tokFile)
+
+        var randomBytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes)
+        let token = randomBytes.map { String(format: "%02x", $0) }.joined()
+
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw TreeSheetsError.scriptError("Failed to create AF_UNIX socket (errno \(errno)).")
+        }
+
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathUTF8 = Array(endpoint.utf8CString)
+        let maxSunLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard pathUTF8.count <= maxSunLen else {
+            close(fd)
+            throw TreeSheetsError.scriptError("Agent socket path exceeds sun_path capacity.")
+        }
+        withUnsafeMutablePointer(to: &addr.sun_path) { sunPathPtr in
+            sunPathPtr.withMemoryRebound(to: CChar.self, capacity: maxSunLen) { dst in
+                for (idx, ch) in pathUTF8.enumerated() {
+                    dst[idx] = ch
+                }
+            }
+        }
+
+        let bindResult = withUnsafePointer(to: &addr) { addrPtr in
+            addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                bind(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bindResult == 0 else {
+            let err = errno
+            close(fd)
+            throw TreeSheetsError.scriptError("Failed to bind agent socket at \(endpoint) (errno \(err)).")
+        }
+
+        _ = chmod(endpoint, mode_t(0o600))
+        guard listen(fd, 16) == 0 else {
+            let err = errno
+            close(fd)
+            unlink(endpoint)
+            throw TreeSheetsError.scriptError("Failed to listen on agent socket (errno \(err)).")
+        }
+
+        // Write `.sock.token` with strict `0600` permissions
+        let tokenFD = open(tokFile, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
+        guard tokenFD >= 0 else {
+            let err = errno
+            close(fd)
+            unlink(endpoint)
+            throw TreeSheetsError.scriptError("Failed to create token file \(tokFile) (errno \(err)).")
+        }
+        _ = token.withCString { ptr in
+            Darwin.write(tokenFD, ptr, strlen(ptr))
+        }
+        _ = fchmod(tokenFD, mode_t(0o600))
+        close(tokenFD)
+
+        self.listenFD = fd
+        self.socketPath = endpoint
+        self.tokenPath = tokFile
+        self.authToken = token
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: socketQueue)
+        let expectedToken = token
+        let serverRef = self
+        source.setEventHandler {
+            while true {
+                var clientAddr = sockaddr_un()
+                var clientLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+                let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                        accept(fd, saPtr, &clientLen)
+                    }
+                }
+                if clientFD < 0 { break }
+                var noSigPipe: Int32 = 1
+                _ = setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+                let cFlags = fcntl(clientFD, F_GETFL, 0)
+                if cFlags >= 0 {
+                    _ = fcntl(clientFD, F_SETFL, cFlags | O_NONBLOCK)
+                }
+                Self.attachClientReader(
+                    clientFD: clientFD,
+                    expectedToken: expectedToken,
+                    queue: serverRef.socketQueue,
+                    server: serverRef
+                )
+            }
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        self.acceptSource = source
+        source.resume()
+    }
+
+    func stop() {
+        let sock = socketPath
+        let tok = tokenPath
+        socketPath = nil
+        tokenPath = nil
+        authToken = ""
+
+        if let src = acceptSource {
+            acceptSource = nil
+            src.cancel()
+        } else if listenFD >= 0 {
+            close(listenFD)
+        }
+        listenFD = -1
+
+        for (_, cSrc) in clientSources {
+            cSrc.cancel()
+        }
+        clientSources.removeAll()
+
+        if let tok { unlink(tok) }
+        if let sock { unlink(sock) }
+    }
+
+    private final class OnceFDCloser: @unchecked Sendable {
+        private let lock = NSLock()
+        private var closed = false
+        private let fd: Int32
+
+        init(fd: Int32) {
+            self.fd = fd
+        }
+
+        func closeIfNeeded() {
+            lock.lock()
+            defer { lock.unlock() }
+            if !closed {
+                closed = true
+                Darwin.close(fd)
+            }
+        }
+    }
+
+    nonisolated private static func attachClientReader(
+        clientFD: Int32,
+        expectedToken: String,
+        queue: DispatchQueue,
+        server: AgentSocketServer
+    ) {
+        var buffer = Data()
+        let readSource = DispatchSource.makeReadSource(fileDescriptor: clientFD, queue: queue)
+        let (lineStream, lineContinuation) = AsyncStream<Data>.makeStream()
+        let closer = OnceFDCloser(fd: clientFD)
+
+        Task { @MainActor in
+            server.clientSources[clientFD] = readSource
+        }
+
+        Task {
+            for await lineData in lineStream {
+                let responseData = await server.processClientLine(lineData, expectedToken: expectedToken)
+                Self.writeAll(fd: clientFD, data: responseData)
+            }
+            closer.closeIfNeeded()
+            _ = await MainActor.run {
+                server.clientSources.removeValue(forKey: clientFD)
+            }
+        }
+
+        readSource.setEventHandler {
+            var temp = [UInt8](repeating: 0, count: 16384)
+            while true {
+                let n = Darwin.read(clientFD, &temp, temp.count)
+                if n > 0 {
+                    buffer.append(temp, count: n)
+                    if buffer.count > 4 * 1024 * 1024 {
+                        lineContinuation.finish()
+                        readSource.cancel()
+                        return
+                    }
+                    while let nl = buffer.firstIndex(of: 0x0a) {
+                        let lineData = Data(buffer[buffer.startIndex..<nl])
+                        buffer.removeSubrange(buffer.startIndex...nl)
+                        if !lineData.isEmpty {
+                            lineContinuation.yield(lineData)
+                        }
+                    }
+                } else if n == 0 {
+                    lineContinuation.finish()
+                    readSource.cancel()
+                    return
+                } else {
+                    if errno == EAGAIN || errno == EWOULDBLOCK {
+                        break
+                    }
+                    lineContinuation.finish()
+                    readSource.cancel()
+                    return
+                }
+            }
+        }
+
+        readSource.setCancelHandler {
+            lineContinuation.finish()
+        }
+        readSource.resume()
+    }
+
+    nonisolated private static func writeAll(fd: Int32, data: Data) {
+        var framed = data
+        framed.append(0x0a)
+        framed.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var sent = 0
+            while sent < framed.count {
+                let written = Darwin.write(fd, base.advanced(by: sent), framed.count - sent)
+                if written > 0 {
+                    sent += written
+                } else if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                    usleep(1000)
+                } else {
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: - Agent JSON Command Execution & State Inspection
+
+    func processClientLine(_ lineData: Data, expectedToken: String) async -> Data {
+        var replyID = ""
+        do {
+            guard let req = try JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                throw TreeSheetsError.scriptError("Invalid JSON request.")
+            }
+            if let rawID = req["id"] {
+                replyID = "\(rawID)"
+            }
+            let providedToken = (req["token"] as? String) ?? ""
+            guard providedToken == expectedToken else {
+                throw TreeSheetsError.scriptError("bad token")
+            }
+
+            let cmd = (req["cmd"] as? String) ?? ""
+            let resultValue: Any
+
+            switch cmd {
+            case "ping":
+                resultValue = "pong"
+
+            case "eval":
+                let file = (req["file"] as? String) ?? "agent.lobster"
+                let code = (req["code"] as? String) ?? ""
+                resultValue = try await workbench.lobsterEngine.runScript(file: file, code: code)
+
+            case "command":
+                let name = (req["name"] as? String) ?? ""
+                let args = (req["args"] as? [String: Any]) ?? [:]
+                resultValue = try executeAutomationCommand(name: name, args: args)
+
+            default:
+                throw TreeSheetsError.scriptError("unknown command")
+            }
+
+            let okPayload: [String: Any] = [
+                "id": replyID,
+                "ok": true,
+                "error": "",
+                "result": resultValue
+            ]
+            return (try? JSONSerialization.data(withJSONObject: okPayload)) ?? Data("{\"ok\":false}".utf8)
+        } catch {
+            let errPayload: [String: Any] = [
+                "id": replyID,
+                "ok": false,
+                "error": error.localizedDescription,
+                "result": ""
+            ]
+            return (try? JSONSerialization.data(withJSONObject: errPayload)) ?? Data("{\"ok\":false}".utf8)
+        }
+    }
+
+    private static func parseCellPath(_ raw: Any?) -> CellPath? {
+        guard let raw else { return nil }
+        if let arr = raw as? [Any] {
+            let ints = arr.compactMap { ($0 as? NSNumber)?.intValue }
+            return ints.count == arr.count ? ints : nil
+        }
+        if let str = raw as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return [] }
+            let parts = trimmed.split(separator: ".")
+            let ints = parts.compactMap { Int($0) }
+            return ints.count == parts.count ? ints : nil
+        }
+        return nil
+    }
+
+    private func executeAutomationCommand(name: String, args: [String: Any]) throws -> [String: Any] {
+        var inspectedPath = Self.parseCellPath(args["path"])
+
+        switch name {
+        case "getState":
+            break
+
+        case "checkMaintenance":
+            workbench.handlePeriodicMaintenance()
+
+        case "checkAutoSaveRecovery":
+            workbench.performAutoSaveRecoveryCheck(forceInactive: true)
+
+        case "open":
+            guard let filePath = args["path"] as? String, !filePath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing file path.")
+            }
+            inspectedPath = nil
+            let pw = args["password"] as? String
+            _ = try workbench.openDocument(at: URL(fileURLWithPath: filePath), password: pw)
+
+        case "openExample":
+            guard let exName = args["name"] as? String, !exName.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing example name.")
+            }
+            _ = try workbench.openExample(named: exName)
+
+        case "save":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let explicitURL = (args["path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            if explicitURL != nil { inspectedPath = nil }
+            guard workbench.saveDocument(doc, saveAs: false, explicitURL: explicitURL) else {
+                throw TreeSheetsError.corruptedFile("Save failed.")
+            }
+
+        case "zoom":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let dir = (args["dir"] as? NSNumber)?.intValue ?? (args["levels"] as? NSNumber)?.intValue ?? 1
+            let fromRoot = (args["fromRoot"] as? Bool) ?? false
+            _ = doc.zoom(dir, fromRoot: fromRoot)
+            workbench.bumpRevision(persistSession: true)
+
+        case "select":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let path = inspectedPath, !path.isEmpty {
+                doc.reveal(path)
+            } else {
+                let gridPath = Self.parseCellPath(args["grid"]) ?? []
+                let x = (args["x"] as? NSNumber)?.intValue ?? 0
+                let y = (args["y"] as? NSNumber)?.intValue ?? 0
+                let w = (args["w"] as? NSNumber)?.intValue ?? 1
+                let h = (args["h"] as? NSNumber)?.intValue ?? 1
+                doc.choose(GridSelection(grid: gridPath, x: x, y: y, w: w, h: h))
+            }
+            workbench.bumpRevision()
+
+        case "editText":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let path = inspectedPath, !path.isEmpty {
+                doc.reveal(path)
+            }
+            let newText = (args["text"] as? String) ?? ""
+            let keepEditing = (args["keepEditing"] as? Bool) ?? false
+            let cancel = (args["cancel"] as? Bool) ?? false
+            if doc.editing == nil {
+                doc.begin(.end)
+            }
+            doc.edit(newText)
+            if !keepEditing {
+                doc.finish(cancel: cancel)
+            }
+            workbench.bumpRevision()
+
+        case "find":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let term = (args["term"] as? String) ?? workbench.settings.viewOptions.search
+            workbench.settings.viewOptions.search = term
+            let caseSensitive = (args["caseSensitive"] as? Bool) ?? workbench.settings.viewOptions.caseSensitive
+            let restrictToView = (args["restrictToView"] as? Bool) ?? workbench.settings.restrictSearchToView
+            let reverse = (args["reverse"] as? Bool) ?? false
+            let matched = doc.findNext(
+                term: term,
+                caseSensitive: caseSensitive,
+                restrictToView: restrictToView,
+                reverse: reverse,
+                viewOptions: workbench.settings.viewOptions,
+                variables: workbench.variables(for: doc)
+            )
+            if (args["clearHighlight"] as? Bool) == true {
+                workbench.settings.viewOptions.search = ""
+            }
+            inspectedPath = matched ?? doc.onePath
+            workbench.bumpRevision()
+
+        case "replace":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let term = (args["term"] as? String) ?? workbench.settings.viewOptions.search
+            let replacement = (args["replacement"] as? String) ?? workbench.replaceText
+            let modeRaw = (args["mode"] as? String) ?? "REPLACEALL"
+            let mode = ReplaceMode(rawValue: modeRaw) ?? .all
+            _ = doc.replace(
+                mode: mode,
+                term: term,
+                replacement: replacement,
+                caseSensitive: (args["caseSensitive"] as? Bool) ?? workbench.settings.viewOptions.caseSensitive,
+                restrictToView: (args["restrictToView"] as? Bool) ?? workbench.settings.restrictSearchToView,
+                viewOptions: workbench.settings.viewOptions,
+                variables: workbench.variables(for: doc)
+            )
+            workbench.bumpRevision()
+
+        case "resizePhotoInView":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let path = inspectedPath, !path.isEmpty {
+                doc.choose(doc.doc.selectionFor(path: path))
+            }
+            guard let targetWidth = (args["width"] as? NSNumber)?.doubleValue, targetWidth > 0 else {
+                throw TreeSheetsError.invalidDimensions("Missing target width.")
+            }
+            doc.resizePictureInView(toPixelWidth: targetWidth)
+            workbench.bumpRevision()
+
+        case "exportPNG", "exportPDF", "exportHTML":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            guard let outPath = args["path"] as? String, !outPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing export destination path.")
+            }
+            inspectedPath = nil
+            let cmdID: String
+            if name == "exportPNG" {
+                cmdID = "EXPIMAGE"
+            } else if name == "exportPDF" {
+                cmdID = "EXPPDF"
+            } else {
+                cmdID = (args["mode"] as? String) ?? "EXPHTMLTE"
+            }
+            _ = try workbench.exportDocument(doc, commandID: cmdID, destinationURL: URL(fileURLWithPath: outPath))
+
+        case "setLanguage":
+            let lang = (args["lang"] as? String) ?? ""
+            workbench.runCommand("lang:\(lang)")
+
+        case "setPassword":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let pw = (args["password"] as? String) ?? ""
+            let prot = pw.isEmpty ? nil : try TreeSheetsEncryption.deriveProtection(password: pw)
+            doc.setProtection(prot)
+            workbench.bumpRevision()
+
+        case "runCommand":
+            let cmdID = (args["id"] as? String) ?? ""
+            let recursive = (args["recursive"] as? Bool) ?? false
+            workbench.runCommand(cmdID, recursive: recursive)
+
+        default:
+            // Treat `name` directly as a workbench command ID (e.g. "ZOOMIN", "ZOOMOUT", "ENTERCELL_JUMPTOEND", "SAVE")
+            let recursive = (args["recursive"] as? Bool) ?? false
+            workbench.runCommand(name, recursive: recursive)
+        }
+
+        return buildStateInspection(inspectedPath: inspectedPath)
+    }
+
+    private func buildStateInspection(inspectedPath: CellPath?) -> [String: Any] {
+        guard let doc = workbench.activeDocument else {
+            return [
+                "windowTitle": workbench.windowTitle,
+                "openCount": 0,
+                "statusMessage": workbench.statusMessage
+            ]
+        }
+
+        let evaluated = doc.evaluatedFormulas(variables: workbench.variables(for: doc))
+        let selDict: Any = {
+            guard let s = doc.doc.selection else { return NSNull() }
+            return [
+                "grid": s.grid,
+                "x": s.x,
+                "y": s.y,
+                "w": s.w,
+                "h": s.h
+            ] as [String: Any]
+        }()
+
+        let targetPath = inspectedPath ?? doc.onePath
+        var photoDict: Any = NSNull()
+        var targetText = ""
+        var targetDisplay = ""
+        var targetNote = ""
+        if let p = targetPath, let c = doc.doc.cell(at: p) {
+            targetText = c.text
+            targetDisplay = evaluated[p] ?? c.text
+            targetNote = c.note
+            if let pm = workbench.photoMetrics(in: doc, at: p) {
+                photoDict = [
+                    "path": p,
+                    "shownWidth": pm.shownWidth,
+                    "shownHeight": pm.shownHeight,
+                    "pixelWidth": pm.pixelWidth,
+                    "pixelHeight": pm.pixelHeight,
+                    "viewScale": pm.viewScale
+                ] as [String: Any]
+            }
+        }
+
+        let crumbs = TreeSheetsLayout.breadcrumbs(for: doc.doc, formulaResults: evaluated)
+
+        return [
+            "windowTitle": workbench.windowTitle,
+            "language": workbench.localization.resolvedCatalog,
+            "openCount": workbench.documents.count,
+            "paneCount": workbench.tabLayout?.groups.count ?? 1,
+            "documentID": doc.id,
+            "documentName": doc.name,
+            "filePath": doc.fileURL?.path ?? "",
+            "dirty": doc.dirty,
+            "modifiedMark": doc.modifiedMark,
+            "protected": doc.protection != nil,
+            "view": doc.doc.view,
+            "breadcrumbs": crumbs,
+            "selection": selDict,
+            "selectedPath": doc.onePath ?? [],
+            "inspectedPath": targetPath ?? [],
+            "cellText": targetText,
+            "displayText": targetDisplay,
+            "note": targetNote,
+            "isEditing": doc.editing != nil,
+            "editingText": (doc.editing != nil) ? (doc.one?.text ?? "") : NSNull(),
+            "photo": photoDict,
+            "statusMessage": workbench.statusMessage
+        ]
+    }
+}

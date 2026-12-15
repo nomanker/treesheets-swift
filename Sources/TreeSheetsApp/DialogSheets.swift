@@ -1,0 +1,511 @@
+import AppKit
+import SwiftUI
+import TreeSheetsCore
+import TreeSheetsMetal
+
+struct WorkbenchDialogSheetView: View {
+    @ObservedObject var workbench: WorkbenchState
+    @ObservedObject var localization: AppLocalization
+    let dialog: WorkbenchDialog
+
+    @State private var passwordInput: String = ""
+    @State private var confirmPasswordInput: String = ""
+    @State private var textFieldInput: String = ""
+    @State private var secondaryTextInput: String = ""
+    @State private var internalLinkToggle: Bool = false
+    @State private var noteText: String = ""
+    @State private var intValue1: Int = 10
+    @State private var intValue2: Int = 10
+    @State private var selectedPaper: PrintPaperSize = .a4
+    @State private var landscapeToggle: Bool = false
+    @State private var marginText: String = "0"
+    @State private var printScaleText: String = "0"
+    @State private var selectedTag: String = ""
+    @State private var colorSelection: Color = .white
+    @State private var scriptCode: String = ""
+    @State private var errorBanner: String = ""
+    @State private var isRunningScript: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            dialogBody
+
+            if !errorBanner.isEmpty {
+                Text(errorBanner)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: minDialogWidth)
+        .onAppear {
+            initializeFields()
+        }
+    }
+
+    private var minDialogWidth: CGFloat {
+        switch dialog {
+        case .lobsterScriptRunner: return 540
+        case .editNote: return 440
+        default: return 380
+        }
+    }
+
+    private func closeSheet() {
+        workbench.activeDialog = nil
+    }
+
+    private func initializeFields() {
+        errorBanner = ""
+        switch dialog {
+        case .openEncryptedPassword:
+            passwordInput = ""
+        case .setPassword:
+            passwordInput = ""
+            confirmPasswordInput = ""
+        case .editHyperlink(let target, let isInternal):
+            textFieldInput = target
+            internalLinkToggle = isInternal
+        case .editNote(let initialNote):
+            noteText = initialNote
+        case .resizeImageInView(let currentW, _, _):
+            textFieldInput = "\(currentW)"
+        case .scaleOrResampleImage(_, let initialVal):
+            textFieldInput = "\(initialVal)"
+        case .filterDateRange(let from, let to):
+            textFieldInput = from
+            secondaryTextInput = to
+        case .filterByTag(let tags):
+            selectedTag = tags.first ?? ""
+        case .gridSizePrompt:
+            intValue1 = 10
+            intValue2 = 10
+        case .pageSetup(let settings):
+            selectedPaper = settings.paper
+            landscapeToggle = settings.landscape
+            marginText = String(format: "%.0f", settings.marginMM)
+            printScaleText = String(format: "%.0f", settings.scaleWidthPixels)
+        case .numberPrompt(_, let val):
+            textFieldInput = "\(val)"
+        case .backgroundColorPrompt(let current):
+            colorSelection = FormatInspectorView.swiftUIColor(from: current)
+        case .lobsterScriptRunner(let initialCode):
+            scriptCode = initialCode
+        case .dirtyReloadConflict:
+            break
+        }
+    }
+
+    @ViewBuilder
+    private var dialogBody: some View {
+        switch dialog {
+        case .openEncryptedPassword(let fileURL, let data, let isReload):
+            Text(localization.tr("Password"))
+                .font(.headline)
+            Text(localization.tr("Enter the password for %s").replacingOccurrences(of: "%s", with: fileURL.lastPathComponent))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            SecureField(localization.tr("Password"), text: $passwordInput)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    submitOpenEncrypted(fileURL: fileURL, data: data, isReload: isReload)
+                }
+            dialogButtons(primaryTitle: localization.tr("OK")) {
+                submitOpenEncrypted(fileURL: fileURL, data: data, isReload: isReload)
+            }
+
+        case .setPassword:
+            Text(localization.tr("Set Password…"))
+                .font(.headline)
+            Text(localization.tr("An empty password removes password protection."))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            SecureField(localization.tr("Password"), text: $passwordInput)
+                .textFieldStyle(.roundedBorder)
+            SecureField(localization.tr("Confirm password"), text: $confirmPasswordInput)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { submitSetPassword() }
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                submitSetPassword()
+            }
+
+        case .editHyperlink:
+            Text(localization.tr("Edit Hyperlink…"))
+                .font(.headline)
+            TextField(localization.tr("Target URL or Cell Title"), text: $textFieldInput)
+                .textFieldStyle(.roundedBorder)
+            Picker(localization.tr("Link Type"), selection: $internalLinkToggle) {
+                Text(localization.tr("External URL or File")).tag(false)
+                Text(localization.tr("Internal Cell Title")).tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            HStack {
+                Button(localization.tr("Remove Link"), role: .destructive) {
+                    try? workbench.activeDocument?.applyHyperlink(target: "", internalLink: false)
+                    workbench.bumpRevision()
+                    closeSheet()
+                }
+                Spacer()
+                Button(localization.tr("Cancel"), role: .cancel) { closeSheet() }
+                Button(localization.tr("Apply")) {
+                    do {
+                        try workbench.activeDocument?.applyHyperlink(target: textFieldInput, internalLink: internalLinkToggle)
+                        workbench.bumpRevision()
+                        closeSheet()
+                    } catch {
+                        errorBanner = error.localizedDescription
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+
+        case .editNote:
+            Text(localization.tr("Edit Note…"))
+                .font(.headline)
+            TextEditor(text: $noteText)
+                .font(.system(size: 12.5))
+                .frame(minHeight: 150)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.primary.opacity(0.15), lineWidth: 1)
+                )
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                do {
+                    try workbench.activeDocument?.setNote(noteText)
+                    workbench.bumpRevision()
+                    closeSheet()
+                } catch {
+                    errorBanner = error.localizedDescription
+                }
+            }
+
+        case .resizeImageInView(_, let minW, let maxW):
+            Text(localization.tr("Resize in this view…"))
+                .font(.headline)
+            Text("\(localization.tr("Width (px)")) (\(minW) – \(maxW))")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField(localization.tr("Width (px)"), text: $textFieldInput)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { submitResizeImageInView(minW: minW, maxW: maxW) }
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                submitResizeImageInView(minW: minW, maxW: maxW)
+            }
+
+        case .scaleOrResampleImage(let mode, _):
+            let title: String = {
+                switch mode {
+                case .viewScalePercent: return localization.tr("Scale Image in Current View (%)…")
+                case .resampleWidth: return localization.tr("Resample Image Pixels (Width)…")
+                case .resamplePercent: return localization.tr("Resample Image Pixels (%)…")
+                }
+            }()
+            Text(title)
+                .font(.headline)
+            TextField(mode == .resampleWidth ? localization.tr("Width (px)") : "%", text: $textFieldInput)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { submitScaleOrResample(mode: mode) }
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                submitScaleOrResample(mode: mode)
+            }
+
+        case .filterDateRange:
+            Text(localization.tr("Filter by Date Range…"))
+                .font(.headline)
+            TextField(localization.tr("From (YYYY-MM-DD)"), text: $textFieldInput)
+                .textFieldStyle(.roundedBorder)
+            TextField(localization.tr("To (YYYY-MM-DD)"), text: $secondaryTextInput)
+                .textFieldStyle(.roundedBorder)
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                guard let doc = workbench.activeDocument else { closeSheet(); return }
+                do {
+                    let fOpts = FilterOptions(
+                        union: workbench.settings.filterUnion,
+                        showSubgrids: workbench.settings.filterShowSubgrids,
+                        showRows: workbench.settings.filterShowRows
+                    )
+                    try doc.applyFilter(
+                        .dateRange(from: textFieldInput, to: secondaryTextInput),
+                        options: fOpts,
+                        variables: workbench.variables(for: doc)
+                    )
+                    workbench.bumpRevision()
+                    closeSheet()
+                } catch {
+                    errorBanner = localization.tr(error.localizedDescription)
+                }
+            }
+
+        case .filterByTag(let tags):
+            Text(localization.tr("Filter by Tag…"))
+                .font(.headline)
+            Picker(localization.tr("Tags"), selection: $selectedTag) {
+                ForEach(tags, id: \.self) { t in
+                    Text(t).tag(t)
+                }
+            }
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                guard let doc = workbench.activeDocument else { closeSheet(); return }
+                do {
+                    let fOpts = FilterOptions(
+                        union: workbench.settings.filterUnion,
+                        showSubgrids: workbench.settings.filterShowSubgrids,
+                        showRows: workbench.settings.filterShowRows
+                    )
+                    try doc.applyFilter(.tag(selectedTag), options: fOpts, variables: workbench.variables(for: doc))
+                    workbench.bumpRevision()
+                    closeSheet()
+                } catch {
+                    errorBanner = error.localizedDescription
+                }
+            }
+
+        case .gridSizePrompt(let isSubgrid):
+            Text(isSubgrid ? localization.tr("New subgrid") : localization.tr("New Sheet"))
+                .font(.headline)
+            Stepper("\(localization.tr("Columns")): \(intValue1)", value: $intValue1, in: 1...50)
+            Stepper("\(localization.tr("Rows")): \(intValue2)", value: $intValue2, in: 1...50)
+            dialogButtons(primaryTitle: localization.tr("OK")) {
+                if isSubgrid {
+                    try? workbench.activeDocument?.enterGrid(
+                        cols: intValue1,
+                        rows: intValue2,
+                        width: workbench.settings.defaultColumnWidth
+                    )
+                    workbench.activeDocument?.zoomTiny(options: workbench.settings.viewOptions)
+                } else {
+                    workbench.createNewDocument(cols: intValue1, rows: intValue2)
+                }
+                workbench.bumpRevision()
+                closeSheet()
+            }
+
+        case .pageSetup:
+            Text(localization.tr("Page setup"))
+                .font(.headline)
+            Picker(localization.tr("Paper size"), selection: $selectedPaper) {
+                ForEach(PrintPaperSize.allCases, id: \.self) { paper in
+                    Text(paper.rawValue).tag(paper)
+                }
+            }
+            Picker(localization.tr("Orientation"), selection: $landscapeToggle) {
+                Text(localization.tr("Portrait")).tag(false)
+                Text(localization.tr("Landscape")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            TextField(localization.tr("Margins (mm)"), text: $marginText)
+                .textFieldStyle(.roundedBorder)
+            TextField(localization.tr("Print scale width (px, 0 = auto fit)"), text: $printScaleText)
+                .textFieldStyle(.roundedBorder)
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                guard let doc = workbench.activeDocument else { closeSheet(); return }
+                let marginVal = Double(marginText) ?? 0.0
+                let scaleVal = Double(printScaleText) ?? 0.0
+                let candidate = PrintSettings(
+                    paper: selectedPaper,
+                    landscape: landscapeToggle,
+                    marginMM: max(0.0, marginVal),
+                    scaleWidthPixels: max(0.0, scaleVal)
+                )
+                do {
+                    _ = try TreeSheetsVectorPDFRenderer.computePageMetrics(
+                        documentSize: CGSize(width: 400, height: 400),
+                        settings: candidate
+                    )
+                    doc.printing = candidate
+                    workbench.bumpRevision()
+                    closeSheet()
+                } catch {
+                    errorBanner = localization.tr("The margins must leave space on the page.")
+                }
+            }
+
+        case .numberPrompt(let kind, _):
+            Text(kind == .defaultColumnWidth ? localization.tr("Default Column Width…") : localization.tr("Print scale width (px, 0 = auto fit)"))
+                .font(.headline)
+            TextField("", text: $textFieldInput)
+                .textFieldStyle(.roundedBorder)
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                if let val = Int(textFieldInput) {
+                    if kind == .defaultColumnWidth {
+                        workbench.settings.defaultColumnWidth = max(5, min(1000, val))
+                        workbench.savePreferences()
+                    } else {
+                        workbench.activeDocument?.printing.scaleWidthPixels = Double(max(0, min(5000, val)))
+                    }
+                    workbench.bumpRevision()
+                    closeSheet()
+                }
+            }
+
+        case .backgroundColorPrompt:
+            Text(localization.tr("Document Background Color…"))
+                .font(.headline)
+            ColorPicker(localization.tr("Custom color"), selection: $colorSelection, supportsOpacity: false)
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                if let doc = workbench.activeDocument {
+                    let native = FormatInspectorView.nativeColor(from: colorSelection)
+                    doc.change {
+                        doc.doc.root.background = native
+                    }
+                    workbench.bumpRevision()
+                }
+                closeSheet()
+            }
+
+        case .lobsterScriptRunner:
+            HStack {
+                Text(localization.tr("Run Lobster Code…"))
+                    .font(.headline)
+                Spacer()
+                Menu("Load Example Script") {
+                    ForEach(AppResources.allBundledScriptNames(), id: \.self) { name in
+                        Button(name) {
+                            if let url = AppResources.bundledScriptURL(named: name),
+                               let code = try? String(contentsOf: url, encoding: .utf8) {
+                                scriptCode = code
+                            }
+                        }
+                    }
+                }
+                .fixedSize()
+            }
+
+            TextEditor(text: $scriptCode)
+                .font(.system(size: 12, design: .monospaced))
+                .frame(minHeight: 220)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.primary.opacity(0.16), lineWidth: 1)
+                )
+
+            HStack {
+                if !workbench.statusMessage.isEmpty {
+                    Text(workbench.statusMessage)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button(localization.tr("Close"), role: .cancel) {
+                    closeSheet()
+                }
+                Button(localization.tr("Run")) {
+                    runLobsterSnippet()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(isRunningScript)
+            }
+
+        case .dirtyReloadConflict(let documentID, let fileURL):
+            Text(localization.tr("External File Modification"))
+                .font(.headline)
+            Text(localization.tr("\"%s\" was modified on disk while you have unsaved local edits.").replacingOccurrences(of: "%s", with: fileURL.lastPathComponent))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button(localization.tr("Keep Local Edits")) {
+                    workbench.resolveDirtyReloadConflict(documentID: documentID, fileURL: fileURL, reloadFromDisk: false)
+                    closeSheet()
+                }
+                Button(localization.tr("Reload Disk Version"), role: .destructive) {
+                    workbench.resolveDirtyReloadConflict(documentID: documentID, fileURL: fileURL, reloadFromDisk: true)
+                    closeSheet()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func dialogButtons(primaryTitle: String, onPrimary: @escaping () -> Void) -> some View {
+        HStack {
+            Spacer()
+            Button(localization.tr("Cancel"), role: .cancel) {
+                closeSheet()
+            }
+            Button(primaryTitle) {
+                onPrimary()
+            }
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func submitOpenEncrypted(fileURL: URL, data: Data, isReload: Bool) {
+        do {
+            try workbench.completeEncryptedOpen(fileURL: fileURL, encryptedData: data, password: passwordInput, isReload: isReload)
+            closeSheet()
+        } catch {
+            errorBanner = localization.tr(error.localizedDescription)
+        }
+    }
+
+    private func submitSetPassword() {
+        guard passwordInput == confirmPasswordInput else {
+            errorBanner = localization.tr("Passwords do not match.")
+            return
+        }
+        guard let doc = workbench.activeDocument else { closeSheet(); return }
+        do {
+            let prot = passwordInput.isEmpty ? nil : try TreeSheetsEncryption.deriveProtection(password: passwordInput)
+            doc.setProtection(prot)
+            workbench.bumpRevision()
+            closeSheet()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    private func submitResizeImageInView(minW: Int, maxW: Int) {
+        guard let val = Double(textFieldInput), val >= Double(minW), val <= Double(maxW) else {
+            errorBanner = "Enter a width between \(minW) and \(maxW) px."
+            return
+        }
+        workbench.activeDocument?.resizePictureInView(toPixelWidth: val)
+        workbench.bumpRevision()
+        closeSheet()
+    }
+
+    private func submitScaleOrResample(mode: ImageSizePromptMode) {
+        guard let doc = workbench.activeDocument,
+              let val = Double(textFieldInput), val > 0 else {
+            errorBanner = "Enter a positive number."
+            return
+        }
+        do {
+            switch mode {
+            case .viewScalePercent:
+                doc.scaleSelectedPicturesInView(percent: val)
+            case .resampleWidth:
+                try workbench.resampleSelectedImages(in: doc, targetWidth: max(1, Int(val.rounded())))
+            case .resamplePercent:
+                try workbench.resampleSelectedImages(in: doc, percent: val)
+            }
+            workbench.bumpRevision()
+            closeSheet()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    private func runLobsterSnippet() {
+        errorBanner = ""
+        isRunningScript = true
+        workbench.settings.lastLobsterScript = scriptCode
+        workbench.savePreferences()
+        let codeToRun = scriptCode
+        Task { @MainActor in
+            defer { isRunningScript = false }
+            do {
+                let res = try await workbench.lobsterEngine.runScript(file: "editor.lobster", code: codeToRun)
+                if !res.isEmpty {
+                    workbench.statusMessage = res
+                }
+                workbench.bumpRevision()
+            } catch {
+                errorBanner = error.localizedDescription
+            }
+        }
+    }
+}
