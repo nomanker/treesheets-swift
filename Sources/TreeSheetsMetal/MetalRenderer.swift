@@ -1,0 +1,1339 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+import Metal
+import QuartzCore
+import simd
+import TreeSheetsCore
+
+// MARK: - Camera & Interactive Overlay State
+
+public struct CanvasCamera: Hashable, Codable, Sendable {
+    public var panX: Double
+    public var panY: Double
+    public var zoom: Double
+
+    public init(panX: Double = 0.0, panY: Double = 0.0, zoom: Double = 1.0) {
+        self.panX = panX
+        self.panY = panY
+        self.zoom = max(0.05, min(64.0, zoom))
+    }
+
+    public func screenToDocument(_ screenPoint: CGPoint) -> CGPoint {
+        let z = max(1e-6, zoom)
+        return CGPoint(
+            x: (Double(screenPoint.x) - panX) / z,
+            y: (Double(screenPoint.y) - panY) / z
+        )
+    }
+
+    public func documentToScreen(_ documentPoint: CGPoint) -> CGPoint {
+        CGPoint(
+            x: Double(documentPoint.x) * zoom + panX,
+            y: Double(documentPoint.y) * zoom + panY
+        )
+    }
+
+    public func screenToDocument(_ screenRect: CGRect) -> CGRect {
+        let origin = screenToDocument(screenRect.origin)
+        let z = max(1e-6, zoom)
+        return CGRect(
+            x: origin.x,
+            y: origin.y,
+            width: screenRect.width / z,
+            height: screenRect.height / z
+        )
+    }
+
+    public func documentToScreen(_ documentRect: CGRect) -> CGRect {
+        let origin = documentToScreen(documentRect.origin)
+        return CGRect(
+            x: origin.x,
+            y: origin.y,
+            width: documentRect.width * zoom,
+            height: documentRect.height * zoom
+        )
+    }
+
+    public func visibleDocumentRect(viewportSize: CGSize) -> CGRect {
+        screenToDocument(CGRect(origin: .zero, size: viewportSize))
+    }
+}
+
+public struct InlineEditRenderState: Hashable, Sendable {
+    public var cellPath: CellPath
+    public var scalarStart: Int
+    public var scalarEnd: Int
+    public var markedScalarRange: Range<Int>?
+    public var caretVisible: Bool
+
+    public init(
+        cellPath: CellPath,
+        scalarStart: Int,
+        scalarEnd: Int? = nil,
+        markedScalarRange: Range<Int>? = nil,
+        caretVisible: Bool = true
+    ) {
+        self.cellPath = cellPath
+        self.scalarStart = scalarStart
+        self.scalarEnd = scalarEnd ?? scalarStart
+        self.markedScalarRange = markedScalarRange
+        self.caretVisible = caretVisible
+    }
+}
+
+public struct PictureResizePreview: Hashable, Sendable {
+    public var cellPath: CellPath
+    public var previewRect: CGRect
+
+    public init(cellPath: CellPath, previewRect: CGRect) {
+        self.cellPath = cellPath
+        self.previewRect = previewRect
+    }
+}
+
+public struct DragDropIndicator: Hashable, Sendable {
+    public var rect: CGRect
+    public var isCopy: Bool
+
+    public init(rect: CGRect, isCopy: Bool = false) {
+        self.rect = rect
+        self.isCopy = isCopy
+    }
+}
+
+public struct CanvasRenderScene: Sendable {
+    public var sheet: Sheet
+    public var layoutRoot: LayoutBox
+    public var options: ViewOptions
+    public var viewportSize: CGSize
+    public var contentsScale: CGFloat
+    public var camera: CanvasCamera
+    public var extraSelections: [GridSelection]
+    public var hoveredPath: CellPath?
+    public var inlineEdit: InlineEditRenderState?
+    public var picturePreview: PictureResizePreview?
+    public var dragIndicator: DragDropIndicator?
+    public var canvasBackground: UInt32
+
+    public init(
+        sheet: Sheet,
+        layoutRoot: LayoutBox,
+        options: ViewOptions = ViewOptions(),
+        viewportSize: CGSize,
+        contentsScale: CGFloat = 2.0,
+        camera: CanvasCamera = CanvasCamera(),
+        extraSelections: [GridSelection] = [],
+        hoveredPath: CellPath? = nil,
+        inlineEdit: InlineEditRenderState? = nil,
+        picturePreview: PictureResizePreview? = nil,
+        dragIndicator: DragDropIndicator? = nil,
+        canvasBackground: UInt32? = nil
+    ) {
+        self.sheet = sheet
+        self.layoutRoot = layoutRoot
+        self.options = options
+        self.viewportSize = viewportSize
+        self.contentsScale = max(1.0, contentsScale)
+        self.camera = camera
+        self.extraSelections = extraSelections
+        self.hoveredPath = hoveredPath
+        self.inlineEdit = inlineEdit
+        self.picturePreview = picturePreview
+        self.dragIndicator = dragIndicator
+        self.canvasBackground = canvasBackground ?? sheet.root.background
+    }
+}
+
+// MARK: - TreeSheetsMetalRenderer
+
+public final class TreeSheetsMetalRenderer {
+    public let device: MTLDevice
+    public let commandQueue: MTLCommandQueue
+    public let pipelines: TreeSheetsMetalPipelines
+    public let glyphAtlas: TreeSheetsGlyphAtlas
+    public let imageCache: TreeSheetsImageTextureCache
+
+    private static let ringBufferCount = 3
+
+    private final class FrameBufferSlot {
+        let uniformBuffer: MTLBuffer
+        var sdfBuffer: MTLBuffer?
+        var sdfCapacity: Int = 0
+        var glyphBuffer: MTLBuffer?
+        var glyphCapacity: Int = 0
+        var imageBuffer: MTLBuffer?
+        var imageCapacity: Int = 0
+
+        init(device: MTLDevice, index: Int) throws {
+            guard let uBuf = device.makeBuffer(
+                length: MemoryLayout<MetalUniforms>.stride,
+                options: .storageModeShared
+            ) else {
+                throw TreeSheetsMetalError.textureCreationFailed
+            }
+            uBuf.label = "TreeSheets.Uniforms.\(index)"
+            self.uniformBuffer = uBuf
+        }
+
+        func uploadSDF(_ items: [SDFRectInstance], device: MTLDevice) -> MTLBuffer? {
+            guard !items.isEmpty else { return nil }
+            ensureBuffer(
+                buffer: &sdfBuffer,
+                capacity: &sdfCapacity,
+                requiredCount: items.count,
+                stride: MemoryLayout<SDFRectInstance>.stride,
+                device: device,
+                label: "TreeSheets.SDFBuffer"
+            )
+            guard let buf = sdfBuffer else { return nil }
+            items.withUnsafeBytes { src in
+                if let base = src.baseAddress {
+                    memcpy(buf.contents(), base, src.count)
+                }
+            }
+            return buf
+        }
+
+        func uploadGlyphs(_ items: [GlyphInstance], device: MTLDevice) -> MTLBuffer? {
+            guard !items.isEmpty else { return nil }
+            ensureBuffer(
+                buffer: &glyphBuffer,
+                capacity: &glyphCapacity,
+                requiredCount: items.count,
+                stride: MemoryLayout<GlyphInstance>.stride,
+                device: device,
+                label: "TreeSheets.GlyphBuffer"
+            )
+            guard let buf = glyphBuffer else { return nil }
+            items.withUnsafeBytes { src in
+                if let base = src.baseAddress {
+                    memcpy(buf.contents(), base, src.count)
+                }
+            }
+            return buf
+        }
+
+        func uploadImages(_ items: [ImageQuadInstance], device: MTLDevice) -> MTLBuffer? {
+            guard !items.isEmpty else { return nil }
+            ensureBuffer(
+                buffer: &imageBuffer,
+                capacity: &imageCapacity,
+                requiredCount: items.count,
+                stride: MemoryLayout<ImageQuadInstance>.stride,
+                device: device,
+                label: "TreeSheets.ImageBuffer"
+            )
+            guard let buf = imageBuffer else { return nil }
+            items.withUnsafeBytes { src in
+                if let base = src.baseAddress {
+                    memcpy(buf.contents(), base, src.count)
+                }
+            }
+            return buf
+        }
+
+        private func ensureBuffer(
+            buffer: inout MTLBuffer?,
+            capacity: inout Int,
+            requiredCount: Int,
+            stride: Int,
+            device: MTLDevice,
+            label: String
+        ) {
+            if requiredCount <= capacity, buffer != nil {
+                return
+            }
+            var nextCap = max(256, capacity > 0 ? capacity : 256)
+            while nextCap < requiredCount {
+                nextCap *= 2
+            }
+            let newBuf = device.makeBuffer(length: nextCap * stride, options: .storageModeShared)
+            newBuf?.label = label
+            buffer = newBuf
+            capacity = newBuf != nil ? nextCap : 0
+        }
+    }
+
+    private enum DrawBatch {
+        case sdf(start: Int, count: Int)
+        case monoGlyph(pageIndex: Int, start: Int, count: Int)
+        case colorGlyph(pageIndex: Int, start: Int, count: Int)
+        case image(texture: MTLTexture, start: Int, count: Int)
+    }
+
+    private struct PreparedFrame {
+        var sdfInstances: [SDFRectInstance] = []
+        var glyphInstances: [GlyphInstance] = []
+        var imageInstances: [ImageQuadInstance] = []
+        var batches: [DrawBatch] = []
+
+        mutating func addSDF(_ instance: SDFRectInstance) {
+            let idx = sdfInstances.count
+            sdfInstances.append(instance)
+            if case .sdf(let start, let count) = batches.last {
+                batches[batches.count - 1] = .sdf(start: start, count: count + 1)
+            } else {
+                batches.append(.sdf(start: idx, count: 1))
+            }
+        }
+
+        mutating func addGlyph(_ quad: PositionedGlyphQuad) {
+            let idx = glyphInstances.count
+            glyphInstances.append(quad.instance)
+            if quad.isColor {
+                if case .colorGlyph(let page, let start, let count) = batches.last, page == quad.pageIndex {
+                    batches[batches.count - 1] = .colorGlyph(pageIndex: page, start: start, count: count + 1)
+                } else {
+                    batches.append(.colorGlyph(pageIndex: quad.pageIndex, start: idx, count: 1))
+                }
+            } else {
+                if case .monoGlyph(let page, let start, let count) = batches.last, page == quad.pageIndex {
+                    batches[batches.count - 1] = .monoGlyph(pageIndex: page, start: start, count: count + 1)
+                } else {
+                    batches.append(.monoGlyph(pageIndex: quad.pageIndex, start: idx, count: 1))
+                }
+            }
+        }
+
+        mutating func addImage(_ instance: ImageQuadInstance, texture: MTLTexture) {
+            let idx = imageInstances.count
+            imageInstances.append(instance)
+            if case .image(let prevTex, let start, let count) = batches.last, prevTex === texture {
+                batches[batches.count - 1] = .image(texture: prevTex, start: start, count: count + 1)
+            } else {
+                batches.append(.image(texture: texture, start: idx, count: 1))
+            }
+        }
+    }
+
+    private let frameSemaphore = DispatchSemaphore(value: ringBufferCount)
+    private var ringSlots: [FrameBufferSlot] = []
+    private var ringCursor: Int = 0
+    private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    public init(device: MTLDevice? = MTLCreateSystemDefaultDevice(), pixelFormat: MTLPixelFormat = .bgra8Unorm) throws {
+        guard let dev = device else {
+            throw TreeSheetsMetalError.metalDeviceUnavailable
+        }
+        guard let queue = dev.makeCommandQueue() else {
+            throw TreeSheetsMetalError.commandQueueCreationFailed
+        }
+        self.device = dev
+        self.commandQueue = queue
+        self.pipelines = try TreeSheetsMetalPipelines(device: dev, pixelFormat: pixelFormat)
+        self.glyphAtlas = try TreeSheetsGlyphAtlas(device: dev)
+        self.imageCache = TreeSheetsImageTextureCache(device: dev, commandQueue: queue)
+        for i in 0..<Self.ringBufferCount {
+            self.ringSlots.append(try FrameBufferSlot(device: dev, index: i))
+        }
+    }
+
+    // MARK: - 120Hz Interactive CAMetalDrawable Rendering
+
+    public func render(scene: CanvasRenderScene, to drawable: CAMetalDrawable) {
+        frameSemaphore.wait()
+        let slotIndex = ringCursor
+        ringCursor = (ringCursor + 1) % Self.ringBufferCount
+        let slot = ringSlots[slotIndex]
+
+        guard let prepared = try? buildPreparedFrame(for: scene),
+              let cmdBuf = commandQueue.makeCommandBuffer() else {
+            frameSemaphore.signal()
+            return
+        }
+        cmdBuf.label = "TreeSheets.InteractiveFrame"
+        let sem = frameSemaphore
+        cmdBuf.addCompletedHandler { _ in
+            sem.signal()
+        }
+
+        encodeRenderPass(
+            scene: scene,
+            prepared: prepared,
+            slot: slot,
+            targetTexture: drawable.texture,
+            commandBuffer: cmdBuf
+        )
+        cmdBuf.present(drawable)
+        cmdBuf.commit()
+    }
+
+    // MARK: - Offscreen CGImage & PNG Export / GPU Pixel Testing
+
+    public func renderOffscreen(scene: CanvasRenderScene) throws -> CGImage {
+        let pixelW = max(1, Int(ceil(scene.viewportSize.width * scene.contentsScale)))
+        let pixelH = max(1, Int(ceil(scene.viewportSize.height * scene.contentsScale)))
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: pixelW,
+            height: pixelH,
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .shared
+        guard let offscreenTex = device.makeTexture(descriptor: desc) else {
+            throw TreeSheetsMetalError.textureCreationFailed
+        }
+        offscreenTex.label = "TreeSheets.OffscreenTarget"
+
+        let prepared = try buildPreparedFrame(for: scene)
+
+        frameSemaphore.wait()
+        let slotIndex = ringCursor
+        ringCursor = (ringCursor + 1) % Self.ringBufferCount
+        let slot = ringSlots[slotIndex]
+        defer { frameSemaphore.signal() }
+
+        guard let cmdBuf = commandQueue.makeCommandBuffer() else {
+            throw TreeSheetsMetalError.commandQueueCreationFailed
+        }
+        cmdBuf.label = "TreeSheets.OffscreenFrame"
+
+        encodeRenderPass(
+            scene: scene,
+            prepared: prepared,
+            slot: slot,
+            targetTexture: offscreenTex,
+            commandBuffer: cmdBuf
+        )
+        cmdBuf.commit()
+        cmdBuf.waitUntilCompleted()
+
+        let stride = pixelW * 4
+        var rawBytes = Array<UInt8>(repeating: 0, count: stride * pixelH)
+        rawBytes.withUnsafeMutableBytes { buf in
+            if let base = buf.baseAddress {
+                offscreenTex.getBytes(
+                    base,
+                    bytesPerRow: stride,
+                    from: MTLRegionMake2D(0, 0, pixelW, pixelH),
+                    mipmapLevel: 0
+                )
+            }
+        }
+
+        let data = Data(rawBytes)
+        guard let provider = CGDataProvider(data: data as CFData) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        let bitmapInfo = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        guard let cgImage = CGImage(
+            width: pixelW,
+            height: pixelH,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: stride,
+            space: srgbColorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        ) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        return cgImage
+    }
+
+    public func renderPNGData(scene: CanvasRenderScene) throws -> Data {
+        let cgImage = try renderOffscreen(scene: scene)
+        let mutableData = CFDataCreateMutable(kCFAllocatorDefault, 0)!
+        guard let dest = CGImageDestinationCreateWithData(mutableData, "public.png" as CFString, 1, nil) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        return mutableData as Data
+    }
+
+    // MARK: - Render Pass Encoding
+
+    private func encodeRenderPass(
+        scene: CanvasRenderScene,
+        prepared: PreparedFrame,
+        slot: FrameBufferSlot,
+        targetTexture: MTLTexture,
+        commandBuffer: MTLCommandBuffer
+    ) {
+        var uniforms = MetalUniforms(
+            viewportWidth: Float(max(1.0, scene.viewportSize.width)),
+            viewportHeight: Float(max(1.0, scene.viewportSize.height)),
+            panX: Float(scene.camera.panX),
+            panY: Float(scene.camera.panY),
+            zoom: Float(scene.camera.zoom),
+            contentsScale: Float(scene.contentsScale)
+        )
+        memcpy(slot.uniformBuffer.contents(), &uniforms, MemoryLayout<MetalUniforms>.stride)
+
+        let sdfBuf = slot.uploadSDF(prepared.sdfInstances, device: device)
+        let glyphBuf = slot.uploadGlyphs(prepared.glyphInstances, device: device)
+        let imageBuf = slot.uploadImages(prepared.imageInstances, device: device)
+
+        let (bgR, bgG, bgB) = TreeSheetsColor.normalizedComponents(scene.canvasBackground)
+        let passDesc = MTLRenderPassDescriptor()
+        passDesc.colorAttachments[0].texture = targetTexture
+        passDesc.colorAttachments[0].loadAction = .clear
+        passDesc.colorAttachments[0].storeAction = .store
+        passDesc.colorAttachments[0].clearColor = MTLClearColor(
+            red: Double(bgR),
+            green: Double(bgG),
+            blue: Double(bgB),
+            alpha: 1.0
+        )
+
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDesc) else {
+            return
+        }
+        encoder.label = "TreeSheets.2DRenderPass"
+        encoder.setViewport(
+            MTLViewport(
+                originX: 0,
+                originY: 0,
+                width: Double(targetTexture.width),
+                height: Double(targetTexture.height),
+                znear: 0.0,
+                zfar: 1.0
+            )
+        )
+
+        let sdfStride = MemoryLayout<SDFRectInstance>.stride
+        let glyphStride = MemoryLayout<GlyphInstance>.stride
+        let imageStride = MemoryLayout<ImageQuadInstance>.stride
+
+        for batch in prepared.batches {
+            switch batch {
+            case .sdf(let start, let count):
+                guard let sdfBuf, count > 0 else { continue }
+                encoder.setRenderPipelineState(pipelines.sdfPipeline)
+                encoder.setVertexBuffer(sdfBuf, offset: start * sdfStride, index: 0)
+                encoder.setVertexBuffer(slot.uniformBuffer, offset: 0, index: 1)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
+
+            case .monoGlyph(let pageIndex, let start, let count):
+                guard let glyphBuf, let tex = glyphAtlas.monoTexture(at: pageIndex), count > 0 else { continue }
+                encoder.setRenderPipelineState(pipelines.monoGlyphPipeline)
+                encoder.setVertexBuffer(glyphBuf, offset: start * glyphStride, index: 0)
+                encoder.setVertexBuffer(slot.uniformBuffer, offset: 0, index: 1)
+                encoder.setFragmentTexture(tex, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
+
+            case .colorGlyph(let pageIndex, let start, let count):
+                guard let glyphBuf, let tex = glyphAtlas.colorTexture(at: pageIndex), count > 0 else { continue }
+                encoder.setRenderPipelineState(pipelines.colorGlyphPipeline)
+                encoder.setVertexBuffer(glyphBuf, offset: start * glyphStride, index: 0)
+                encoder.setVertexBuffer(slot.uniformBuffer, offset: 0, index: 1)
+                encoder.setFragmentTexture(tex, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
+
+            case .image(let texture, let start, let count):
+                guard let imageBuf, count > 0 else { continue }
+                encoder.setRenderPipelineState(pipelines.imagePipeline)
+                encoder.setVertexBuffer(imageBuf, offset: start * imageStride, index: 0)
+                encoder.setVertexBuffer(slot.uniformBuffer, offset: 0, index: 1)
+                encoder.setFragmentTexture(texture, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
+            }
+        }
+
+        encoder.endEncoding()
+    }
+
+    // MARK: - Scene Traversal, Frustum Culling & Batch Assembly
+
+    private struct DeferredPhoto {
+        let texture: MTLTexture
+        let instance: ImageQuadInstance
+    }
+
+    private func buildPreparedFrame(for scene: CanvasRenderScene) throws -> PreparedFrame {
+        try glyphAtlas.beginFrame()
+
+        let cullRect = scene.camera
+            .visibleDocumentRect(viewportSize: scene.viewportSize)
+            .insetBy(dx: -24.0, dy: -24.0)
+        let effectivePixelScale = scene.camera.zoom * Double(scene.contentsScale)
+
+        var frame = PreparedFrame()
+        var deferredPhotos: [DeferredPhoto] = []
+        var glyphQuads: [PositionedGlyphQuad] = []
+        var decorations: [TextDecorationSegment] = []
+        var deferredCheckboxes: [LayoutBox] = []
+        var deferredNotes: [LayoutBox] = []
+
+        // Document page backdrop if parentBg differs from outer canvasBackground
+        let docSize = TreeSheetsLayout.documentSize(for: scene.layoutRoot)
+        if scene.layoutRoot.parentBg != scene.canvasBackground {
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(0.0, 0.0, Float(docSize.width), Float(docSize.height)),
+                    fillColor: rgba(scene.layoutRoot.parentBg, alpha: 1.0)
+                )
+            )
+        }
+
+        // Breadcrumbs when zoomed into a sub-view
+        let crumbs = TreeSheetsLayout.breadcrumbs(for: scene.sheet)
+        for (idx, crumb) in crumbs.enumerated() {
+            let cx = 6.0 + Double(idx) * 12.0
+            let cy = 14.0 + Double(idx) * 14.0
+            try glyphAtlas.layoutPlainTextQuads(
+                text: crumb,
+                originX: cx,
+                baselineY: cy,
+                fontSize: 12.0,
+                color: 0x888888,
+                options: scene.options,
+                effectivePixelScale: effectivePixelScale,
+                intoQuads: &glyphQuads
+            )
+        }
+
+        // Recursive frustum-culled tree walk
+        func visit(box: LayoutBox, parentGap: Double, isRoot: Bool) throws {
+            guard box.frame.insetBy(dx: -6.0, dy: -6.0).intersects(cullRect) else {
+                return
+            }
+
+            let c = box.cell
+            let hasHeader = !c.text.isEmpty || c.image >= 0 || !box.lines.isEmpty
+
+            // 1. Cell background
+            if c.draw == 0 && box.bg != box.parentBg {
+                frame.addSDF(
+                    SDFRectInstance(
+                        rect: SIMD4<Float>(
+                            Float(box.x - 1.0),
+                            Float(box.y - 1.0),
+                            Float(box.w + 2.0),
+                            Float(box.h + 2.0)
+                        ),
+                        fillColor: rgba(box.bg, alpha: 1.0)
+                    )
+                )
+            } else if c.draw != 0 && !box.tiny && (hasHeader || c.grid != nil) {
+                let isHovered = (scene.options.hoverShadow && scene.hoveredPath == box.path)
+                let shadowCol = isHovered ? SIMD4<Float>(0.0, 0.0, 0.0, 0.22) : .zero
+                let shadowBlur: Float = isHovered ? 5.0 : 0.0
+                let shadowOffY: Float = isHovered ? 1.5 : 0.0
+                if c.draw == 1 {
+                    frame.addSDF(
+                        SDFRectInstance(
+                            rect: SIMD4<Float>(
+                                Float(box.x - parentGap),
+                                Float(box.y - parentGap),
+                                Float(box.minW + 2.0 * parentGap),
+                                Float(box.minH + 2.0 * parentGap)
+                            ),
+                            fillColor: rgba(box.bg, alpha: 1.0),
+                            shadowColor: shadowCol,
+                            cornerRadius: Float(scene.options.roundness),
+                            shadowBlur: shadowBlur,
+                            shadowOffsetY: shadowOffY
+                        )
+                    )
+                } else if hasHeader {
+                    frame.addSDF(
+                        SDFRectInstance(
+                            rect: SIMD4<Float>(
+                                Float(box.x + 1.0 - parentGap),
+                                Float(box.y + 1.0 - parentGap + box.vshift),
+                                Float(box.tw + 2.0 * parentGap + 2.0),
+                                Float(box.th + 2.0 * parentGap + 2.0)
+                            ),
+                            fillColor: rgba(box.bg, alpha: 1.0),
+                            shadowColor: shadowCol,
+                            cornerRadius: Float(scene.options.roundness),
+                            shadowBlur: shadowBlur,
+                            shadowOffsetY: shadowOffY
+                        )
+                    )
+                }
+            }
+
+            // 2. Folded grid plus badge OR embedded photo
+            if let img = box.image, let imgFrame = TreeSheetsLayout.imageOrBadgeFrame(in: box) {
+                if img.imageIndex == TreeSheetsLayout.foldedGridImageIndex {
+                    emitFoldBadge(in: imgFrame, into: &frame)
+                } else if img.imageIndex >= 0,
+                          img.imageIndex < scene.sheet.images.count,
+                          scene.picturePreview?.cellPath != box.path {
+                    let pic = scene.sheet.images[img.imageIndex]
+                    if let tex = imageCache.texture(for: pic) {
+                        let opacity: Float = box.filtered ? 0.35 : 1.0
+                        deferredPhotos.append(
+                            DeferredPhoto(
+                                texture: tex,
+                                instance: ImageQuadInstance(
+                                    rect: simdRect(imgFrame),
+                                    cornerRadius: 0.0,
+                                    opacity: opacity
+                                )
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 3. Inline editing selection highlight (drawn behind glyphs)
+            let isEditingThisCell = (scene.inlineEdit?.cellPath == box.path)
+            if let edit = scene.inlineEdit, isEditingThisCell, edit.scalarStart != edit.scalarEnd {
+                let hiRects = TreeSheetsLayout.selectionHighlightRects(
+                    in: box,
+                    scalarStart: edit.scalarStart,
+                    scalarEnd: edit.scalarEnd,
+                    options: scene.options
+                )
+                let selFill = SIMD4<Float>(0.18, 0.52, 0.96, 0.30)
+                for hr in hiRects {
+                    frame.addSDF(
+                        SDFRectInstance(
+                            rect: simdRect(hr),
+                            fillColor: selFill,
+                            cornerRadius: 1.5
+                        )
+                    )
+                }
+            }
+
+            // 4. Text lines (or tiny micro-bars)
+            for (lineIdx, line) in box.lines.enumerated() {
+                let ty = box.vshift + Double(lineIdx) * box.lineH
+                if box.tiny {
+                    if line.width > 0 {
+                        let barColor: UInt32 = box.found ? 0x0000ff : 0x808080
+                        let y = box.y + ty + 0.5
+                        frame.addSDF(
+                            SDFRectInstance(
+                                rect: SIMD4<Float>(
+                                    Float(box.x),
+                                    Float(y),
+                                    Float(box.x + line.width),
+                                    Float(y)
+                                ),
+                                strokeColor: rgba(barColor, alpha: 1.0),
+                                strokeWidth: 1.0,
+                                shapeKind: .lineSegment
+                            )
+                        )
+                    }
+                } else {
+                    let textX = box.x + TreeSheetsLayout.textOffset(in: box, line: line)
+                    let baselineY = box.y + ty + 2.0 + box.ascent
+                    try glyphAtlas.layoutLineQuads(
+                        line: line,
+                        originX: textX,
+                        baselineY: baselineY,
+                        fontSize: box.fontSize,
+                        ascent: box.ascent,
+                        options: scene.options,
+                        found: box.found,
+                        filtered: box.filtered,
+                        effectivePixelScale: effectivePixelScale,
+                        intoQuads: &glyphQuads,
+                        intoDecorations: &decorations
+                    )
+                }
+            }
+
+            // 5. Checkbox & Note indicators
+            if !isEditingThisCell,
+               !box.tiny,
+               !box.lines.isEmpty,
+               let firstScalar = c.text.unicodeScalars.first,
+               (firstScalar.value == 0x2610 || firstScalar.value == 0x2611) {
+                deferredCheckboxes.append(box)
+            }
+            if !c.note.isEmpty && !box.tiny && !isRoot {
+                deferredNotes.append(box)
+            }
+
+            // 6. Recurse into children, then draw grid lines & rounded grid border
+            if !box.children.isEmpty {
+                for child in box.children {
+                    try visit(box: child, parentGap: box.gap, isRoot: false)
+                }
+                emitGridLines(for: box, options: scene.options, cullRect: cullRect, into: &frame)
+            }
+        }
+
+        try visit(box: scene.layoutRoot, parentGap: 0.0, isRoot: true)
+
+        // Emit Pass 2: Photos
+        for photo in deferredPhotos {
+            frame.addImage(photo.instance, texture: photo.texture)
+        }
+
+        // Emit Pass 3: Glyphs (monochrome & Apple Color Emoji)
+        for quad in glyphQuads {
+            frame.addGlyph(quad)
+        }
+
+        // Emit Pass 4: Overlays (underlines, strikethroughs, checkboxes, notes, selections, inline caret/IME, picture resizer, drag indicator)
+        for dec in decorations {
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: simdRect(dec.rect),
+                    fillColor: rgba(dec.color, alpha: 1.0)
+                )
+            )
+        }
+
+        for cbBox in deferredCheckboxes {
+            emitCheckbox(for: cbBox, options: scene.options, into: &frame)
+        }
+
+        for noteBox in deferredNotes {
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(
+                        Float(noteBox.x + noteBox.w - 6.0),
+                        Float(noteBox.y - 1.0),
+                        7.0,
+                        7.0
+                    ),
+                    fillColor: rgba(noteBox.cell.color, alpha: 1.0),
+                    shapeKind: .noteTriangle
+                )
+            )
+        }
+
+        // Hover overlay
+        if let hoveredPath = scene.hoveredPath, hoveredPath != scene.layoutRoot.path {
+            let hoverSel = scene.sheet.selectionFor(path: hoveredPath)
+            emitSelectionMark(
+                selection: hoverSel,
+                in: scene.layoutRoot,
+                sheet: scene.sheet,
+                primary: false,
+                editing: false,
+                hover: true,
+                hoverShadow: scene.options.hoverShadow,
+                into: &frame
+            )
+        }
+
+        // Extra selections
+        for extra in scene.extraSelections {
+            emitSelectionMark(
+                selection: extra,
+                in: scene.layoutRoot,
+                sheet: scene.sheet,
+                primary: false,
+                editing: false,
+                hover: false,
+                hoverShadow: false,
+                into: &frame
+            )
+        }
+
+        // Primary selection
+        if let primarySel = scene.sheet.selection, scene.picturePreview == nil {
+            let isEditing = (scene.inlineEdit != nil)
+            emitSelectionMark(
+                selection: primarySel,
+                in: scene.layoutRoot,
+                sheet: scene.sheet,
+                primary: true,
+                editing: isEditing,
+                hover: false,
+                hoverShadow: false,
+                into: &frame
+            )
+        }
+
+        // Inline editing IME marked underline & caret beam
+        if let edit = scene.inlineEdit,
+           let editBox = TreeSheetsLayout.box(for: edit.cellPath, in: scene.layoutRoot) {
+            if let marked = edit.markedScalarRange, !marked.isEmpty {
+                let markedRects = TreeSheetsLayout.selectionHighlightRects(
+                    in: editBox,
+                    scalarStart: marked.lowerBound,
+                    scalarEnd: marked.upperBound,
+                    options: scene.options
+                )
+                let imeColor = SIMD4<Float>(0.95, 0.55, 0.05, 0.95)
+                for mr in markedRects {
+                    let underlineRect = CGRect(
+                        x: mr.minX,
+                        y: mr.maxY - 2.0,
+                        width: mr.width,
+                        height: 2.0
+                    )
+                    frame.addSDF(
+                        SDFRectInstance(
+                            rect: simdRect(underlineRect),
+                            fillColor: imeColor,
+                            cornerRadius: 0.75
+                        )
+                    )
+                }
+            }
+
+            if edit.caretVisible {
+                let caretIndex = edit.scalarEnd
+                let caretRect = TreeSheetsLayout.caretRect(
+                    in: editBox,
+                    scalarIndex: caretIndex,
+                    options: scene.options
+                )
+                // TreeSheets signature crisp green caret (#00bc00)
+                frame.addSDF(
+                    SDFRectInstance(
+                        rect: simdRect(caretRect),
+                        fillColor: SIMD4<Float>(0.0, 0.737, 0.0, 1.0),
+                        cornerRadius: 0.5
+                    )
+                )
+            }
+        }
+
+        // Picture resize preview OR selected cell picture resize handles
+        if let preview = scene.picturePreview {
+            if let cell = scene.sheet.cell(at: preview.cellPath),
+               cell.image >= 0,
+               cell.image < scene.sheet.images.count,
+               let tex = imageCache.texture(for: scene.sheet.images[cell.image]) {
+                frame.addImage(
+                    ImageQuadInstance(rect: simdRect(preview.previewRect), cornerRadius: 0.0, opacity: 0.92),
+                    texture: tex
+                )
+            }
+            emitPictureResizeHandles(around: preview.previewRect, into: &frame)
+        } else if scene.inlineEdit == nil,
+                  scene.extraSelections.isEmpty,
+                  let sel = scene.sheet.selection,
+                  sel.w == 1 && sel.h == 1,
+                  let selPath = try? scene.sheet.selectedPath(),
+                  let selBox = TreeSheetsLayout.box(for: selPath, in: scene.layoutRoot),
+                  let picRect = TreeSheetsLayout.pictureFrame(in: selBox) {
+            emitPictureResizeHandles(around: picRect, into: &frame)
+        }
+
+        // Drag & drop target indicator
+        if let drag = scene.dragIndicator {
+            let accent = drag.isCopy
+                ? SIMD4<Float>(0.12, 0.72, 0.30, 0.90)
+                : SIMD4<Float>(0.08, 0.48, 0.96, 0.90)
+            let tint = drag.isCopy
+                ? SIMD4<Float>(0.12, 0.72, 0.30, 0.14)
+                : SIMD4<Float>(0.08, 0.48, 0.96, 0.14)
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: simdRect(drag.rect),
+                    fillColor: tint,
+                    strokeColor: accent,
+                    shadowColor: SIMD4<Float>(accent.x, accent.y, accent.z, 0.28),
+                    cornerRadius: Float(scene.options.roundness),
+                    strokeWidth: 2.0,
+                    shadowBlur: 4.0,
+                    dashOn: drag.isCopy ? 4.0 : 0.0,
+                    dashOff: drag.isCopy ? 3.0 : 0.0
+                )
+            )
+        }
+
+        return frame
+    }
+
+    // MARK: - Primitive Visual Helpers
+
+    private func emitGridLines(
+        for b: LayoutBox,
+        options: ViewOptions,
+        cullRect: CGRect,
+        into frame: inout PreparedFrame
+    ) {
+        guard let g = b.cell.grid, !b.children.isEmpty else { return }
+        let first = b.children[0]
+        let last = b.children[b.children.count - 1]
+        let right = last.x + last.w
+        let bottom = last.y + last.h
+        let m = b.gridMargin
+        let hasBorder = (b.spacing != 0.0)
+
+        if b.cell.draw != 0 && !b.children.allSatisfy(\.tiny) {
+            guard b.cell.draw == 2 && (!b.cell.text.isEmpty || b.cell.image >= 0) && !b.tiny else {
+                return
+            }
+            let sx = b.x + (b.cell.vertical ? 10.0 : b.tw + 6.0)
+            let sy = b.y + b.vshift + (b.cell.vertical ? b.th + 4.0 : floor(b.th / 2.0) + 2.0)
+            let connectorCol = rgba(0x808080, alpha: 1.0)
+            for (idx, child) in b.children.enumerated() where idx % g.cols == 0 && !child.tiny {
+                guard child.cell.grid != nil || !child.cell.text.isEmpty || child.cell.image >= 0 else {
+                    continue
+                }
+                let dx = child.x
+                let dy = child.y + child.vshift + floor(child.th / 2.0) + 2.0
+                frame.addSDF(
+                    SDFRectInstance(
+                        rect: SIMD4<Float>(Float(sx), Float(sy), Float(sx), Float(dy)),
+                        strokeColor: connectorCol,
+                        strokeWidth: 1.0,
+                        shapeKind: .lineSegment,
+                        roundCap: true
+                    )
+                )
+                frame.addSDF(
+                    SDFRectInstance(
+                        rect: SIMD4<Float>(Float(sx), Float(dy), Float(dx), Float(dy)),
+                        strokeColor: connectorCol,
+                        strokeWidth: 1.0,
+                        shapeKind: .lineSegment,
+                        roundCap: true
+                    )
+                )
+            }
+            return
+        }
+
+        let s = hasBorder ? 1 : 0
+        let innerColorNative: UInt32 = options.innerBorder
+            ? g.border
+            : (!options.fast && hasBorder ? 0xe5b7b0 : 0xf2dcd8)
+        let innerColor = rgba(innerColorNative, alpha: 1.0)
+        let dashOn: Float = (!options.fast && hasBorder) ? 1.0 : 0.0
+        let dashOff: Float = (!options.fast && hasBorder) ? 3.0 : 0.0
+
+        if s <= g.cols - s {
+            let y1 = first.y - m - Double(s)
+            let y2 = bottom + m + Double(s)
+            if y2 >= Double(cullRect.minY) && y1 <= Double(cullRect.maxY) {
+                for col in s...(g.cols - s) {
+                    let at = (col == g.cols ? right : b.children[col].x - 1.0) + 0.5
+                    guard at >= Double(cullRect.minX) - 2.0 && at <= Double(cullRect.maxX) + 2.0 else {
+                        continue
+                    }
+                    frame.addSDF(
+                        SDFRectInstance(
+                            rect: SIMD4<Float>(Float(at), Float(y1), Float(at), Float(y2)),
+                            strokeColor: innerColor,
+                            strokeWidth: 1.0,
+                            dashOn: dashOn,
+                            dashOff: dashOff,
+                            shapeKind: .lineSegment
+                        )
+                    )
+                }
+            }
+        }
+
+        if s <= g.rows - s {
+            let x1 = first.x - m - Double(s)
+            let x2 = right + m + Double(s)
+            if x2 >= Double(cullRect.minX) && x1 <= Double(cullRect.maxX) {
+                for row in s...(g.rows - s) {
+                    let at = (row == g.rows ? bottom : b.children[row * g.cols].y - 1.0) + 0.5
+                    guard at >= Double(cullRect.minY) - 2.0 && at <= Double(cullRect.maxY) + 2.0 else {
+                        continue
+                    }
+                    frame.addSDF(
+                        SDFRectInstance(
+                            rect: SIMD4<Float>(Float(x1), Float(at), Float(x2), Float(at)),
+                            strokeColor: innerColor,
+                            strokeWidth: 1.0,
+                            dashOn: dashOn,
+                            dashOff: dashOff,
+                            shapeKind: .lineSegment
+                        )
+                    )
+                }
+            }
+        }
+
+        let thickness = max(0.0, b.spacing - 1.0)
+        if thickness > 0.0 {
+            let half = thickness * 0.5
+            let gx = first.x - m - 1.0
+            let gy = first.y - m - 1.0
+            let bx = gx + 1.0 - half
+            let by = gy + 1.0 - half
+            let bw = right - gx + m + thickness - 1.0
+            let bh = bottom - gy + m + thickness - 1.0
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(Float(bx), Float(by), Float(bw), Float(bh)),
+                    fillColor: .zero,
+                    strokeColor: rgba(g.border, alpha: 1.0),
+                    cornerRadius: Float(options.roundness + half),
+                    strokeWidth: Float(thickness)
+                )
+            )
+        }
+    }
+
+    private func emitFoldBadge(in rect: CGRect, into frame: inout PreparedFrame) {
+        let u = Double(min(rect.width, rect.height)) / 16.0
+        let ox = Double(rect.minX)
+        let oy = Double(rect.minY)
+        let darkBorder = rgba(0x2e2e2e, alpha: 1.0)
+        let whiteFill = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+        let innerFill = rgba(0x505050, alpha: 1.0)
+
+        // Seamless 3-layer cross matching fold.svg (viewBox 0 0 16 16)
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(ox + 1.0 * u), Float(oy + 4.0 * u), Float(14.0 * u), Float(8.0 * u)),
+            fillColor: darkBorder,
+            cornerRadius: Float(0.8 * u)
+        ))
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(ox + 4.0 * u), Float(oy + 1.0 * u), Float(8.0 * u), Float(14.0 * u)),
+            fillColor: darkBorder,
+            cornerRadius: Float(0.8 * u)
+        ))
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(ox + 2.0 * u), Float(oy + 5.0 * u), Float(12.0 * u), Float(6.0 * u)),
+            fillColor: whiteFill
+        ))
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(ox + 5.0 * u), Float(oy + 2.0 * u), Float(6.0 * u), Float(12.0 * u)),
+            fillColor: whiteFill
+        ))
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(ox + 3.0 * u), Float(oy + 6.0 * u), Float(10.0 * u), Float(4.0 * u)),
+            fillColor: innerFill
+        ))
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(ox + 6.0 * u), Float(oy + 3.0 * u), Float(4.0 * u), Float(10.0 * u)),
+            fillColor: innerFill
+        ))
+    }
+
+    private func emitCheckbox(for box: LayoutBox, options: ViewOptions, into frame: inout PreparedFrame) {
+        guard let line = box.lines.first else { return }
+        let glyphW = TreeSheetsLayout.checkGlyphWidth(in: box, options: options)
+        let size = max(5.0, floor((box.lineH * 3.0) / 5.0))
+        let x = box.x + TreeSheetsLayout.textOffset(in: box, line: line)
+        let y = box.y + box.vshift + 2.0
+        let left = x + max(0.0, floor((glyphW - size) / 2.0))
+        let top = y + floor((box.lineH - size) / 2.0)
+        let color = line.pieces.first?.color ?? box.cell.color
+        let checked = (box.cell.text.unicodeScalars.first?.value == 0x2611)
+
+        // Mask underlying ☐/☑ glyph
+        frame.addSDF(
+            SDFRectInstance(
+                rect: SIMD4<Float>(Float(x), Float(y), Float(glyphW), Float(box.lineH + 1.0)),
+                fillColor: rgba(box.bg, alpha: 1.0)
+            )
+        )
+
+        // Analytical SDF circle
+        let fg = rgba(color, alpha: 1.0)
+        let bg = rgba(box.bg, alpha: 1.0)
+        frame.addSDF(
+            SDFRectInstance(
+                rect: SIMD4<Float>(Float(left), Float(top), Float(size), Float(size)),
+                fillColor: checked ? fg : bg,
+                strokeColor: fg,
+                cornerRadius: Float(size * 0.5),
+                strokeWidth: Float(max(1.0, size / 9.0))
+            )
+        )
+
+        if checked {
+            let (r, g, b) = TreeSheetsColor.components(color)
+            let lum = Double(r) * 0.2126 + Double(g) * 0.7152 + Double(b) * 0.0722
+            let tickCol: SIMD4<Float> = (lum > 127.0)
+                ? SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
+                : SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+            let p0 = (x: left + size * 0.27, y: top + size * 0.50)
+            let p1 = (x: left + size * 0.43, y: top + size * 0.68)
+            let p2 = (x: left + size * 0.75, y: top + size * 0.30)
+            let strokeW = Float(max(1.0, size / 8.0))
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(Float(p0.x), Float(p0.y), Float(p1.x), Float(p1.y)),
+                    strokeColor: tickCol,
+                    strokeWidth: strokeW,
+                    shapeKind: .lineSegment,
+                    roundCap: true
+                )
+            )
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(Float(p1.x), Float(p1.y), Float(p2.x), Float(p2.y)),
+                    strokeColor: tickCol,
+                    strokeWidth: strokeW,
+                    shapeKind: .lineSegment,
+                    roundCap: true
+                )
+            )
+        }
+    }
+
+    private func emitSelectionMark(
+        selection s: GridSelection,
+        in root: LayoutBox,
+        sheet: Sheet,
+        primary: Bool,
+        editing: Bool,
+        hover: Bool,
+        hoverShadow: Bool,
+        into frame: inout PreparedFrame
+    ) {
+        guard let rect = TreeSheetsLayout.selectionRect(for: s, in: root, sheet: sheet) else { return }
+
+        if s.w == 0 || s.h == 0 {
+            guard let parent = TreeSheetsLayout.box(for: s.grid, in: root),
+                  let g = parent.cell.grid,
+                  !parent.children.isEmpty else {
+                return
+            }
+            let idx = min(max(0, s.y), g.rows - 1) * g.cols + min(max(0, s.x), g.cols - 1)
+            guard idx >= 0 && idx < parent.children.count else { return }
+            let p = parent.children[idx]
+            let vertical = (s.w == 0)
+            let at = vertical
+                ? (p.x + (s.x == g.cols ? p.w : -1.0 - parent.gap))
+                : (p.y + (s.y == g.rows ? p.h : -1.0 - parent.gap))
+
+            // Dashed guide across parent grid
+            let x1 = vertical ? at : parent.x
+            let y1 = vertical ? parent.y : at
+            let x2 = vertical ? at : parent.x + parent.w
+            let y2 = vertical ? parent.y + parent.h : at
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(Float(x1), Float(y1), Float(x2), Float(y2)),
+                    strokeColor: rgba(0xc0c0c0, alpha: 1.0),
+                    strokeWidth: 1.0,
+                    dashOn: 2.0,
+                    dashOff: 4.0,
+                    shapeKind: .lineSegment
+                )
+            )
+
+            let expand = hover ? 1.0 : 0.0
+            let bx = (vertical ? at - 1.0 : p.x) - expand
+            let by = (vertical ? p.y : at - 1.0) - expand
+            let bw = (vertical ? 3.0 : p.w) + 2.0 * expand
+            let bh = (vertical ? p.h : 3.0) + 2.0 * expand
+            let fill = hover
+                ? SIMD4<Float>(0.5, 0.5, 0.5, 0.22)
+                : SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
+            let glow = hover
+                ? SIMD4<Float>.zero
+                : SIMD4<Float>(0.05, 0.48, 1.0, 0.35)
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(Float(bx), Float(by), Float(bw), Float(bh)),
+                    fillColor: fill,
+                    shadowColor: glow,
+                    cornerRadius: 0.5,
+                    shadowBlur: hover ? 0.0 : 2.5
+                )
+            )
+            return
+        }
+
+        let x = Double(rect.minX)
+        let y = Double(rect.minY)
+        let w = Double(rect.width)
+        let h = Double(rect.height)
+
+        if hover {
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: SIMD4<Float>(Float(x - 1.0), Float(y - 1.0), Float(w + 2.0), Float(h + 2.0)),
+                    fillColor: SIMD4<Float>(0.5, 0.5, 0.5, 0.22),
+                    shadowColor: hoverShadow ? SIMD4<Float>(0.0, 0.0, 0.0, 0.20) : .zero,
+                    cornerRadius: 1.5,
+                    shadowBlur: hoverShadow ? 4.0 : 0.0,
+                    shadowOffsetY: hoverShadow ? 1.0 : 0.0
+                )
+            )
+            return
+        }
+
+        let te = editing ? 1.0 : 0.0
+        let knob = primary ? 1.0 : 0.0
+        let black = SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
+
+        // Exact TreeSheets 4-edge selection frame + primary bottom-right fill knob
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(x - 2.0), Float(y - 2.0), Float(w + 4.0), Float(3.0 - te)),
+            fillColor: black
+        ))
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(x - 2.0), Float(y - 1.0 + h + te), Float(max(0.0, w + 4.0 - 5.0 * knob)), Float(3.0 - te)),
+            fillColor: black
+        ))
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(Float(x - 2.0), Float(y + 1.0 - te), Float(3.0 - te), Float(max(0.0, h - 2.0 + 2.0 * te))),
+            fillColor: black
+        ))
+        frame.addSDF(SDFRectInstance(
+            rect: SIMD4<Float>(
+                Float(x - 1.0 + w + te),
+                Float(y + 1.0 - te),
+                Float(3.0 - te),
+                Float(max(0.0, h - 2.0 + 2.0 * te - (2.0 + te) * knob))
+            ),
+            fillColor: black
+        ))
+        if primary {
+            frame.addSDF(SDFRectInstance(
+                rect: SIMD4<Float>(Float(x + w), Float(y + h - 2.0), 3.0, 5.0),
+                fillColor: black
+            ))
+            frame.addSDF(SDFRectInstance(
+                rect: SIMD4<Float>(Float(x + w - 2.0), Float(y + h - 2.0 + 2.0 * te), 2.0, Float(5.0 - 2.0 * te)),
+                fillColor: black
+            ))
+        }
+    }
+
+    private func emitPictureResizeHandles(around rect: CGRect, into frame: inout PreparedFrame) {
+        // Thin selection frame around photo
+        frame.addSDF(
+            SDFRectInstance(
+                rect: simdRect(rect),
+                fillColor: .zero,
+                strokeColor: SIMD4<Float>(0.10, 0.48, 0.96, 0.80),
+                strokeWidth: 1.0
+            )
+        )
+        let handleSize: Double = 7.0
+        let half = handleSize * 0.5
+        let white = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+        let darkStroke = SIMD4<Float>(0.12, 0.12, 0.14, 1.0)
+        let shadow = SIMD4<Float>(0.0, 0.0, 0.0, 0.25)
+
+        for handle in PictureResizeHandle.allCases {
+            let center = handle.position(in: rect)
+            let hRect = SIMD4<Float>(
+                Float(Double(center.x) - half),
+                Float(Double(center.y) - half),
+                Float(handleSize),
+                Float(handleSize)
+            )
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: hRect,
+                    fillColor: white,
+                    strokeColor: darkStroke,
+                    shadowColor: shadow,
+                    cornerRadius: 2.0,
+                    strokeWidth: 1.5,
+                    shadowBlur: 1.5,
+                    shadowOffsetY: 0.5
+                )
+            )
+        }
+    }
+
+    @inline(__always)
+    private func rgba(_ native: UInt32, alpha: Float) -> SIMD4<Float> {
+        let (r, g, b) = TreeSheetsColor.normalizedComponents(native)
+        return SIMD4<Float>(r, g, b, alpha)
+    }
+
+    @inline(__always)
+    private func simdRect(_ r: CGRect) -> SIMD4<Float> {
+        SIMD4<Float>(Float(r.origin.x), Float(r.origin.y), Float(r.size.width), Float(r.size.height))
+    }
+}

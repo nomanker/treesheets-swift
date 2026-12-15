@@ -1,0 +1,576 @@
+import Foundation
+import CoreGraphics
+import CoreText
+import TreeSheetsCore
+
+/// Vector PDF exporter rendering `LayoutBox` + `Sheet` via CoreGraphics PDF context with selectable `CTLineDraw` text and clickable links.
+public enum TreeSheetsVectorPDFRenderer {
+    private static let pieceIndexAttributeKey: CFString = "TreeSheetsPDFPieceIndex" as CFString
+
+    /// Computes final PDF page size, scale, and centered document offset matching `printPage()` in `printing.ts`.
+    public static func computePageMetrics(
+        documentSize: CGSize,
+        settings: PrintSettings?
+    ) throws -> (pageSize: CGSize, scale: Double, offsetX: Double, offsetY: Double) {
+        let docW = max(1.0, Double(documentSize.width))
+        let docH = max(1.0, Double(documentSize.height))
+        guard let settings else {
+            return (
+                pageSize: CGSize(width: docW, height: docH),
+                scale: 1.0,
+                offsetX: 0.0,
+                offsetY: 0.0
+            )
+        }
+
+        let rawPaper = settings.paper.sizeInPoints
+        let pageW = settings.landscape ? Double(rawPaper.height) : Double(rawPaper.width)
+        let pageH = settings.landscape ? Double(rawPaper.width) : Double(rawPaper.height)
+        let marginPts = (settings.marginMM * 72.0) / 25.4
+        guard marginPts.isFinite, marginPts >= 0.0, 2.0 * marginPts < min(pageW, pageH) else {
+            throw TreeSheetsError.invalidDimensions("The margins must leave space on the page.")
+        }
+
+        let printableW = pageW - 2.0 * marginPts
+        let printableH = pageH - 2.0 * marginPts
+        let scale: Double
+        if settings.scaleWidthPixels > 0.0 {
+            scale = printableW / settings.scaleWidthPixels
+        } else {
+            scale = min(printableW / docW, printableH / docH)
+        }
+        let offsetX = (pageW - scale * docW) * 0.5
+        let offsetY = (pageH - scale * docH) * 0.5
+        return (
+            pageSize: CGSize(width: pageW, height: pageH),
+            scale: scale,
+            offsetX: offsetX,
+            offsetY: offsetY
+        )
+    }
+
+    /// Convenience entry point that performs PDF-mode `TreeSheetsLayout.layout` and renders vector PDF `Data`.
+    public static func renderPDF(
+        sheet: Sheet,
+        options: ViewOptions = ViewOptions(),
+        settings: PrintSettings? = nil,
+        filter: Set<CellPath>? = nil,
+        formulaResults: [CellPath: String] = [:]
+    ) throws -> Data {
+        var pdfOptions = options
+        pdfOptions.pdf = true
+        let root = TreeSheetsLayout.layout(
+            sheet: sheet,
+            options: pdfOptions,
+            filter: filter,
+            formulaResults: formulaResults
+        )
+        return try renderPDF(
+            sheet: sheet,
+            layoutRoot: root,
+            options: pdfOptions,
+            settings: settings,
+            formulaResults: formulaResults
+        )
+    }
+
+    /// Renders a precomputed `LayoutBox` + `Sheet` into single-page vector PDF `Data`.
+    public static func renderPDF(
+        sheet: Sheet,
+        layoutRoot: LayoutBox,
+        options: ViewOptions = ViewOptions(),
+        settings: PrintSettings? = nil,
+        formulaResults: [CellPath: String] = [:]
+    ) throws -> Data {
+        let docSize = TreeSheetsLayout.documentSize(for: layoutRoot)
+        let metrics = try computePageMetrics(documentSize: docSize, settings: settings)
+        let pageW = Double(metrics.pageSize.width)
+        let pageH = Double(metrics.pageSize.height)
+
+        let pdfData = CFDataCreateMutable(kCFAllocatorDefault, 0)!
+        guard let consumer = CGDataConsumer(data: pdfData) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        var mediaBox = CGRect(x: 0.0, y: 0.0, width: pageW, height: pageH)
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+        func cgColor(_ native: UInt32, alpha: CGFloat = 1.0) -> CGColor {
+            let (r, g, b) = TreeSheetsColor.normalizedComponents(native)
+            let comps: [CGFloat] = [CGFloat(r), CGFloat(g), CGFloat(b), alpha]
+            return CGColor(colorSpace: srgb, components: comps) ?? CGColor(gray: 0.0, alpha: alpha)
+        }
+
+        func docRectToPDFPageRect(_ docRect: CGRect) -> CGRect {
+            let px = metrics.offsetX + Double(docRect.minX) * metrics.scale
+            let pyTop = metrics.offsetY + Double(docRect.minY) * metrics.scale
+            let pw = Double(docRect.width) * metrics.scale
+            let ph = Double(docRect.height) * metrics.scale
+            return CGRect(x: px, y: pageH - (pyTop + ph), width: pw, height: ph)
+        }
+
+        func docPointToPDFPagePoint(_ docPoint: CGPoint) -> CGPoint {
+            let px = metrics.offsetX + Double(docPoint.x) * metrics.scale
+            let pyTop = metrics.offsetY + Double(docPoint.y) * metrics.scale
+            return CGPoint(x: px, y: pageH - pyTop)
+        }
+
+        ctx.beginPDFPage(nil)
+
+        // Register named destinations for cells with nodeId / non-empty text so internal links resolve inside PDF viewers.
+        var registeredDestinations = Set<String>()
+        func registerDestinations(in box: LayoutBox) {
+            let anchorPt = docPointToPDFPagePoint(CGPoint(x: box.x, y: box.y))
+            if let nodeId = box.cell.nodeId, !nodeId.isEmpty {
+                for key in [nodeId, "#\(nodeId)"] where registeredDestinations.insert(key).inserted {
+                    ctx.addDestination(key as CFString, at: anchorPt)
+                }
+            }
+            if !box.cell.text.isEmpty && box.cell.text.count <= 128 {
+                let key = "#\(box.cell.text)"
+                if registeredDestinations.insert(key).inserted {
+                    ctx.addDestination(key as CFString, at: anchorPt)
+                }
+            }
+            for child in box.children {
+                registerDestinations(in: child)
+            }
+        }
+        registerDestinations(in: layoutRoot)
+
+        // Flip coordinate system to top-left document space with print scale & centering offset
+        ctx.saveGState()
+        ctx.translateBy(x: 0.0, y: CGFloat(pageH))
+        ctx.scaleBy(x: 1.0, y: -1.0)
+        ctx.translateBy(x: CGFloat(metrics.offsetX), y: CGFloat(metrics.offsetY))
+        ctx.scaleBy(x: CGFloat(metrics.scale), y: CGFloat(metrics.scale))
+
+        // Document backdrop
+        ctx.setFillColor(cgColor(layoutRoot.parentBg))
+        ctx.fill(CGRect(origin: .zero, size: docSize))
+
+        // Breadcrumbs
+        let crumbs = TreeSheetsLayout.breadcrumbs(for: sheet, formulaResults: formulaResults)
+        for (idx, crumb) in crumbs.enumerated() {
+            let piece = LayoutPiece(text: crumb, style: 0, color: 0x888888)
+            let ctLine = TreeSheetsLayout.makePieceCTLine(
+                piece: piece,
+                fontSize: 12.0,
+                options: options,
+                foregroundColor: cgColor(0x888888)
+            )
+            let cx = 6.0 + Double(idx) * 12.0
+            let cy = 14.0 + Double(idx) * 14.0
+            drawCTLineUpright(ctLine, atX: cx, baselineY: cy, in: ctx)
+        }
+
+        // Decode each unique embedded image at most once per PDF export
+        var decodedImages: [Int: CGImage] = [:]
+
+        struct PendingLinkAnnotation {
+            let docRect: CGRect
+            let target: String
+            let internalLink: Bool
+        }
+        var linkAnnotations: [PendingLinkAnnotation] = []
+
+        func drawBox(_ box: LayoutBox, parentGap: Double, isRoot: Bool) {
+            let c = box.cell
+            let hasHeader = !c.text.isEmpty || c.image >= 0 || !box.lines.isEmpty
+
+            // 1. Cell background
+            if c.draw == 0 && box.bg != box.parentBg {
+                ctx.setFillColor(cgColor(box.bg))
+                ctx.fill(CGRect(x: box.x - 1.0, y: box.y - 1.0, width: box.w + 2.0, height: box.h + 2.0))
+            } else if c.draw != 0 && !box.tiny && (hasHeader || c.grid != nil) {
+                if c.draw == 1 {
+                    let r = CGRect(
+                        x: box.x - parentGap,
+                        y: box.y - parentGap,
+                        width: box.minW + 2.0 * parentGap,
+                        height: box.minH + 2.0 * parentGap
+                    )
+                    fillRoundedRect(r, radius: options.roundness, color: cgColor(box.bg), in: ctx)
+                } else if hasHeader {
+                    let r = CGRect(
+                        x: box.x + 1.0 - parentGap,
+                        y: box.y + 1.0 - parentGap + box.vshift,
+                        width: box.tw + 2.0 * parentGap + 2.0,
+                        height: box.th + 2.0 * parentGap + 2.0
+                    )
+                    fillRoundedRect(r, radius: options.roundness, color: cgColor(box.bg), in: ctx)
+                }
+            }
+
+            // 2. Folded grid badge or embedded CGImage photo
+            if let img = box.image, let imgFrame = TreeSheetsLayout.imageOrBadgeFrame(in: box) {
+                if img.imageIndex == TreeSheetsLayout.foldedGridImageIndex {
+                    drawFoldBadge(in: imgFrame, cgColor: cgColor, ctx: ctx)
+                } else if img.imageIndex >= 0 && img.imageIndex < sheet.images.count {
+                    let cgImg: CGImage?
+                    if let existing = decodedImages[img.imageIndex] {
+                        cgImg = existing
+                    } else {
+                        let decoded = TreeSheetsImageTextureCache.decodeOrientedCGImage(from: sheet.images[img.imageIndex])
+                        if let decoded {
+                            decodedImages[img.imageIndex] = decoded
+                        }
+                        cgImg = decoded
+                    }
+                    if let cgImg {
+                        ctx.saveGState()
+                        if box.filtered {
+                            ctx.setAlpha(0.35)
+                        }
+                        ctx.translateBy(x: imgFrame.minX, y: imgFrame.maxY)
+                        ctx.scaleBy(x: 1.0, y: -1.0)
+                        ctx.interpolationQuality = .high
+                        ctx.draw(cgImg, in: CGRect(x: 0.0, y: 0.0, width: imgFrame.width, height: imgFrame.height))
+                        ctx.restoreGState()
+                    }
+                }
+            }
+
+            // 3. Vector CoreText lines (100% selectable & searchable in PDF)
+            for (lineIdx, line) in box.lines.enumerated() {
+                let ty = box.vshift + Double(lineIdx) * box.lineH
+                if box.tiny {
+                    if line.width > 0 {
+                        ctx.setStrokeColor(cgColor(box.found ? 0x0000ff : 0x808080))
+                        ctx.setLineWidth(1.0)
+                        let y = CGFloat(box.y + ty + 0.5)
+                        ctx.move(to: CGPoint(x: CGFloat(box.x), y: y))
+                        ctx.addLine(to: CGPoint(x: CGFloat(box.x + line.width), y: y))
+                        ctx.strokePath()
+                    }
+                } else if !line.pieces.isEmpty {
+                    let textX = box.x + TreeSheetsLayout.textOffset(in: box, line: line)
+                    let baselineY = box.y + ty + 2.0 + box.ascent
+
+                    let mutableAttr = CFAttributedStringCreateMutable(kCFAllocatorDefault, 0)!
+                    for (pIdx, piece) in line.pieces.enumerated() where !piece.text.isEmpty {
+                        let resolvedColor: UInt32 = box.found ? 0x0000ff : (box.filtered ? 0xc0c0c0 : piece.color)
+                        let font = TreeSheetsLayout.ctFont(options: options, fontSize: box.fontSize, style: piece.style)
+                        let attrs: [CFString: Any] = [
+                            kCTFontAttributeName: font,
+                            kCTForegroundColorAttributeName: cgColor(resolvedColor),
+                            Self.pieceIndexAttributeKey: pIdx as NSNumber
+                        ]
+                        let seg = CFAttributedStringCreate(kCFAllocatorDefault, piece.text as CFString, attrs as CFDictionary)!
+                        let len = CFAttributedStringGetLength(mutableAttr)
+                        CFAttributedStringReplaceAttributedString(mutableAttr, CFRange(location: len, length: 0), seg)
+                    }
+
+                    if CFAttributedStringGetLength(mutableAttr) > 0 {
+                        let ctLine = CTLineCreateWithAttributedString(mutableAttr)
+                        drawCTLineUpright(ctLine, atX: textX, baselineY: baselineY, in: ctx)
+
+                        let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
+                        for run in runs {
+                            let count = CTRunGetGlyphCount(run)
+                            guard count > 0 else { continue }
+                            let attrs = CTRunGetAttributes(run) as NSDictionary
+                            let pIdx = (attrs[Self.pieceIndexAttributeKey as String] as? NSNumber)?.intValue ?? 0
+                            let piece = (pIdx >= 0 && pIdx < line.pieces.count) ? line.pieces[pIdx] : line.pieces[0]
+                            var firstPos = CGPoint.zero
+                            CTRunGetPositions(run, CFRange(location: 0, length: 1), &firstPos)
+                            let runW = Double(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil))
+                            guard runW > 0.25 else { continue }
+                            let runX = textX + Double(firstPos.x)
+                            let resolvedColor: UInt32 = box.found ? 0x0000ff : (box.filtered ? 0xc0c0c0 : piece.color)
+                            let flags = TextStyleFlags(rawValue: piece.style)
+                            let thick = max(1.0, box.fontSize * 0.08)
+
+                            if flags.contains(.underline) {
+                                ctx.setFillColor(cgColor(resolvedColor))
+                                ctx.fill(
+                                    CGRect(
+                                        x: runX,
+                                        y: baselineY + max(1.0, box.fontSize * 0.11),
+                                        width: runW,
+                                        height: thick
+                                    )
+                                )
+                            }
+                            if flags.contains(.strikethrough) {
+                                ctx.setFillColor(cgColor(resolvedColor))
+                                ctx.fill(
+                                    CGRect(
+                                        x: runX,
+                                        y: baselineY - box.ascent * 0.34,
+                                        width: runW,
+                                        height: thick
+                                    )
+                                )
+                            }
+                            if let linkTarget = piece.link, !linkTarget.isEmpty {
+                                let linkDocRect = CGRect(
+                                    x: runX,
+                                    y: box.y + ty + 2.0,
+                                    width: runW,
+                                    height: max(1.0, box.lineH)
+                                )
+                                linkAnnotations.append(
+                                    PendingLinkAnnotation(
+                                        docRect: linkDocRect,
+                                        target: linkTarget,
+                                        internalLink: piece.internalLink
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Checkbox vector overlay
+            if !box.tiny,
+               let firstLine = box.lines.first,
+               let firstScalar = c.text.unicodeScalars.first,
+               (firstScalar.value == 0x2610 || firstScalar.value == 0x2611) {
+                let glyphW = TreeSheetsLayout.checkGlyphWidth(in: box, options: options)
+                let size = max(5.0, floor((box.lineH * 3.0) / 5.0))
+                let x = box.x + TreeSheetsLayout.textOffset(in: box, line: firstLine)
+                let y = box.y + box.vshift + 2.0
+                let left = x + max(0.0, floor((glyphW - size) / 2.0))
+                let top = y + floor((box.lineH - size) / 2.0)
+                let color = firstLine.pieces.first?.color ?? c.color
+                let checked = (firstScalar.value == 0x2611)
+
+                ctx.setFillColor(cgColor(box.bg))
+                ctx.fill(CGRect(x: x, y: y, width: glyphW, height: box.lineH + 1.0))
+
+                let circleRect = CGRect(x: left, y: top, width: size, height: size)
+                ctx.setFillColor(cgColor(checked ? color : box.bg))
+                ctx.fillEllipse(in: circleRect)
+                ctx.setStrokeColor(cgColor(color))
+                ctx.setLineWidth(CGFloat(max(1.0, size / 9.0)))
+                ctx.strokeEllipse(in: circleRect)
+
+                if checked {
+                    let (r, g, b) = TreeSheetsColor.components(color)
+                    let lum = Double(r) * 0.2126 + Double(g) * 0.7152 + Double(b) * 0.0722
+                    ctx.setStrokeColor(cgColor(lum > 127.0 ? 0x000000 : 0xffffff))
+                    ctx.setLineWidth(CGFloat(max(1.0, size / 8.0)))
+                    ctx.setLineCap(.round)
+                    ctx.setLineJoin(.round)
+                    ctx.move(to: CGPoint(x: left + size * 0.27, y: top + size * 0.50))
+                    ctx.addLine(to: CGPoint(x: left + size * 0.43, y: top + size * 0.68))
+                    ctx.addLine(to: CGPoint(x: left + size * 0.75, y: top + size * 0.30))
+                    ctx.strokePath()
+                }
+            }
+
+            // 5. Child sub-grid & grid lines
+            if !box.children.isEmpty {
+                for child in box.children {
+                    drawBox(child, parentGap: box.gap, isRoot: false)
+                }
+                drawGridLines(for: box, options: options, cgColor: cgColor, ctx: ctx)
+            }
+
+            // 6. Note corner triangle
+            if !c.note.isEmpty && !box.tiny && !isRoot {
+                ctx.setFillColor(cgColor(c.color))
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: box.x + box.w - 6.0, y: box.y - 1.0))
+                ctx.addLine(to: CGPoint(x: box.x + box.w + 1.0, y: box.y - 1.0))
+                ctx.addLine(to: CGPoint(x: box.x + box.w + 1.0, y: box.y + 6.0))
+                ctx.closePath()
+                ctx.fillPath()
+            }
+        }
+
+        drawBox(layoutRoot, parentGap: 0.0, isRoot: true)
+        ctx.restoreGState()
+
+        // Emit clickable PDF link annotations in unflipped mediaBox page space
+        for link in linkAnnotations {
+            let pdfRect = docRectToPDFPageRect(link.docRect)
+            if link.internalLink {
+                let normalized = registeredDestinations.contains(link.target)
+                    ? link.target
+                    : (registeredDestinations.contains("#\(link.target)") ? "#\(link.target)" : link.target)
+                ctx.setDestination(normalized as CFString, for: pdfRect)
+            } else if let url = URL(string: link.target) {
+                ctx.setURL(url as CFURL, for: pdfRect)
+            }
+        }
+
+        ctx.endPDFPage()
+        ctx.closePDF()
+        return pdfData as Data
+    }
+
+    // MARK: - CoreGraphics Vector Helpers
+
+    private static func drawCTLineUpright(
+        _ ctLine: CTLine,
+        atX x: Double,
+        baselineY: Double,
+        in ctx: CGContext
+    ) {
+        ctx.saveGState()
+        ctx.translateBy(x: CGFloat(x), y: CGFloat(baselineY))
+        ctx.scaleBy(x: 1.0, y: -1.0)
+        ctx.textMatrix = .identity
+        ctx.textPosition = .zero
+        CTLineDraw(ctLine, ctx)
+        ctx.restoreGState()
+    }
+
+    private static func fillRoundedRect(
+        _ rect: CGRect,
+        radius: Double,
+        color: CGColor,
+        in ctx: CGContext
+    ) {
+        let clampedR = CGFloat(max(0.0, min(radius, Double(min(rect.width, rect.height)) * 0.5)))
+        let path = CGPath(roundedRect: rect, cornerWidth: clampedR, cornerHeight: clampedR, transform: nil)
+        ctx.setFillColor(color)
+        ctx.addPath(path)
+        ctx.fillPath()
+    }
+
+    private static func strokeRoundedRect(
+        _ rect: CGRect,
+        radius: Double,
+        lineWidth: Double,
+        color: CGColor,
+        in ctx: CGContext
+    ) {
+        let clampedR = CGFloat(max(0.0, min(radius, Double(min(rect.width, rect.height)) * 0.5)))
+        let path = CGPath(roundedRect: rect, cornerWidth: clampedR, cornerHeight: clampedR, transform: nil)
+        ctx.setStrokeColor(color)
+        ctx.setLineWidth(CGFloat(lineWidth))
+        ctx.addPath(path)
+        ctx.strokePath()
+    }
+
+    private static func drawFoldBadge(
+        in rect: CGRect,
+        cgColor: (UInt32, CGFloat) -> CGColor,
+        ctx: CGContext
+    ) {
+        let u = Double(min(rect.width, rect.height)) / 16.0
+        let ox = Double(rect.minX)
+        let oy = Double(rect.minY)
+        fillRoundedRect(
+            CGRect(x: ox + 1.0 * u, y: oy + 4.0 * u, width: 14.0 * u, height: 8.0 * u),
+            radius: 0.8 * u,
+            color: cgColor(0x2e2e2e, 1.0),
+            in: ctx
+        )
+        fillRoundedRect(
+            CGRect(x: ox + 4.0 * u, y: oy + 1.0 * u, width: 8.0 * u, height: 14.0 * u),
+            radius: 0.8 * u,
+            color: cgColor(0x2e2e2e, 1.0),
+            in: ctx
+        )
+        ctx.setFillColor(cgColor(0xffffff, 1.0))
+        ctx.fill(CGRect(x: ox + 2.0 * u, y: oy + 5.0 * u, width: 12.0 * u, height: 6.0 * u))
+        ctx.fill(CGRect(x: ox + 5.0 * u, y: oy + 2.0 * u, width: 6.0 * u, height: 12.0 * u))
+        ctx.setFillColor(cgColor(0x505050, 1.0))
+        ctx.fill(CGRect(x: ox + 3.0 * u, y: oy + 6.0 * u, width: 10.0 * u, height: 4.0 * u))
+        ctx.fill(CGRect(x: ox + 6.0 * u, y: oy + 3.0 * u, width: 4.0 * u, height: 10.0 * u))
+    }
+
+    private static func drawGridLines(
+        for b: LayoutBox,
+        options: ViewOptions,
+        cgColor: (UInt32, CGFloat) -> CGColor,
+        ctx: CGContext
+    ) {
+        guard let g = b.cell.grid, !b.children.isEmpty else { return }
+        let first = b.children[0]
+        let last = b.children[b.children.count - 1]
+        let right = last.x + last.w
+        let bottom = last.y + last.h
+        let m = b.gridMargin
+        let hasBorder = (b.spacing != 0.0)
+
+        if b.cell.draw != 0 && !b.children.allSatisfy(\.tiny) {
+            guard b.cell.draw == 2 && (!b.cell.text.isEmpty || b.cell.image >= 0) && !b.tiny else {
+                return
+            }
+            let sx = b.x + (b.cell.vertical ? 10.0 : b.tw + 6.0)
+            let sy = b.y + b.vshift + (b.cell.vertical ? b.th + 4.0 : floor(b.th / 2.0) + 2.0)
+            ctx.saveGState()
+            ctx.setStrokeColor(cgColor(0x808080, 1.0))
+            ctx.setLineWidth(1.0)
+            for (idx, child) in b.children.enumerated() where idx % g.cols == 0 && !child.tiny {
+                guard child.cell.grid != nil || !child.cell.text.isEmpty || child.cell.image >= 0 else {
+                    continue
+                }
+                let dx = child.x
+                let dy = child.y + child.vshift + floor(child.th / 2.0) + 2.0
+                let r = min(8.0, abs(dy - sy), max(0.0, dx - sx))
+                let signY = (dy >= sy) ? 1.0 : -1.0
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: sx, y: sy))
+                ctx.addLine(to: CGPoint(x: sx, y: dy - signY * r))
+                ctx.addQuadCurve(to: CGPoint(x: sx + r, y: dy), control: CGPoint(x: sx, y: dy))
+                ctx.addLine(to: CGPoint(x: dx, y: dy))
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+            return
+        }
+
+        let s = hasBorder ? 1 : 0
+        let innerColorNative: UInt32 = options.innerBorder
+            ? g.border
+            : (!options.fast && hasBorder ? 0xe5b7b0 : 0xf2dcd8)
+
+        ctx.saveGState()
+        ctx.setStrokeColor(cgColor(innerColorNative, 1.0))
+        ctx.setLineWidth(1.0)
+        if !options.fast && hasBorder {
+            ctx.setLineDash(phase: 0.0, lengths: [1.0, 3.0])
+        }
+        ctx.beginPath()
+        if s <= g.cols - s {
+            let y1 = CGFloat(first.y - m - Double(s))
+            let y2 = CGFloat(bottom + m + Double(s))
+            for col in s...(g.cols - s) {
+                let at = CGFloat((col == g.cols ? right : b.children[col].x - 1.0) + 0.5)
+                ctx.move(to: CGPoint(x: at, y: y1))
+                ctx.addLine(to: CGPoint(x: at, y: y2))
+            }
+        }
+        if s <= g.rows - s {
+            let x1 = CGFloat(first.x - m - Double(s))
+            let x2 = CGFloat(right + m + Double(s))
+            for row in s...(g.rows - s) {
+                let at = CGFloat((row == g.rows ? bottom : b.children[row * g.cols].y - 1.0) + 0.5)
+                ctx.move(to: CGPoint(x: x1, y: at))
+                ctx.addLine(to: CGPoint(x: x2, y: at))
+            }
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        let thickness = max(0.0, b.spacing - 1.0)
+        if thickness > 0.0 {
+            let half = thickness * 0.5
+            let gx = first.x - m - 1.0
+            let gy = first.y - m - 1.0
+            let borderRect = CGRect(
+                x: gx + 1.0 - half,
+                y: gy + 1.0 - half,
+                width: right - gx + m + thickness - 1.0,
+                height: bottom - gy + m + thickness - 1.0
+            )
+            strokeRoundedRect(
+                borderRect,
+                radius: options.roundness + half,
+                lineWidth: thickness,
+                color: cgColor(g.border, 1.0),
+                in: ctx
+            )
+        }
+    }
+}

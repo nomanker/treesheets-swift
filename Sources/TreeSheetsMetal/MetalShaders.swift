@@ -1,0 +1,523 @@
+import Foundation
+import Metal
+import simd
+
+// MARK: - GPU Buffer Structs (16-Byte SIMD4 Aligned for Exact Swift <-> Metal Parity)
+
+public struct MetalUniforms: Sendable {
+    /// `(viewportWidthPoints, viewportHeightPoints, cameraPanXPoints, cameraPanYPoints)`
+    public var viewportAndPan: SIMD4<Float>
+    /// `(cameraZoom, contentsScale, 0, 0)`
+    public var zoomAndScale: SIMD4<Float>
+
+    public init(
+        viewportWidth: Float,
+        viewportHeight: Float,
+        panX: Float,
+        panY: Float,
+        zoom: Float,
+        contentsScale: Float
+    ) {
+        self.viewportAndPan = SIMD4<Float>(viewportWidth, viewportHeight, panX, panY)
+        self.zoomAndScale = SIMD4<Float>(zoom, contentsScale, 0.0, 0.0)
+    }
+}
+
+public enum SDFShapeKind: Float, Sendable {
+    case roundedRect = 0.0
+    case noteTriangle = 1.0
+    case lineSegment = 2.0
+}
+
+public struct SDFRectInstance: Sendable {
+    /// `(x, y, w, h)` in document space (or `(x1, y1, x2, y2)` when `shapeKind == .lineSegment`).
+    public var rect: SIMD4<Float>
+    /// Straight RGBA fill color `(0...1)`.
+    public var fillColor: SIMD4<Float>
+    /// Straight RGBA stroke color `(0...1)`.
+    public var strokeColor: SIMD4<Float>
+    /// Straight RGBA drop-shadow / hover-glow color `(0...1)`.
+    public var shadowColor: SIMD4<Float>
+    /// `(cornerRadius, strokeWidth, shadowBlur, shadowOffsetY)` in document units.
+    public var radii: SIMD4<Float>
+    /// `(dashOn, dashOff, shapeKind, capStyle)` (`capStyle > 0.5` = round cap for line segments).
+    public var dashAndShape: SIMD4<Float>
+
+    public init(
+        rect: SIMD4<Float>,
+        fillColor: SIMD4<Float> = .zero,
+        strokeColor: SIMD4<Float> = .zero,
+        shadowColor: SIMD4<Float> = .zero,
+        cornerRadius: Float = 0.0,
+        strokeWidth: Float = 0.0,
+        shadowBlur: Float = 0.0,
+        shadowOffsetY: Float = 0.0,
+        dashOn: Float = 0.0,
+        dashOff: Float = 0.0,
+        shapeKind: SDFShapeKind = .roundedRect,
+        roundCap: Bool = false
+    ) {
+        self.rect = rect
+        self.fillColor = fillColor
+        self.strokeColor = strokeColor
+        self.shadowColor = shadowColor
+        self.radii = SIMD4<Float>(cornerRadius, strokeWidth, shadowBlur, shadowOffsetY)
+        self.dashAndShape = SIMD4<Float>(dashOn, dashOff, shapeKind.rawValue, roundCap ? 1.0 : 0.0)
+    }
+}
+
+public struct GlyphInstance: Sendable {
+    /// `(x, y, w, h)` in document space.
+    public var rect: SIMD4<Float>
+    /// `(u0, v0, u1, v1)` normalized coordinates in the glyph atlas page.
+    public var uvRect: SIMD4<Float>
+    /// Straight RGBA tint color for monochrome glyphs; `(1, 1, 1, opacity)` for color emoji glyphs.
+    public var color: SIMD4<Float>
+
+    public init(rect: SIMD4<Float>, uvRect: SIMD4<Float>, color: SIMD4<Float>) {
+        self.rect = rect
+        self.uvRect = uvRect
+        self.color = color
+    }
+}
+
+public struct ImageQuadInstance: Sendable {
+    /// `(x, y, w, h)` in document space.
+    public var rect: SIMD4<Float>
+    /// `(u0, v0, u1, v1)` normalized texture coordinates.
+    public var uvRect: SIMD4<Float>
+    /// `(cornerRadius, opacity, 0, 0)`.
+    public var params: SIMD4<Float>
+
+    public init(
+        rect: SIMD4<Float>,
+        uvRect: SIMD4<Float> = SIMD4<Float>(0.0, 0.0, 1.0, 1.0),
+        cornerRadius: Float = 0.0,
+        opacity: Float = 1.0
+    ) {
+        self.rect = rect
+        self.uvRect = uvRect
+        self.params = SIMD4<Float>(cornerRadius, opacity, 0.0, 0.0)
+    }
+}
+
+// MARK: - Runtime Metal Pipeline Compilation
+
+public enum TreeSheetsMetalError: LocalizedError {
+    case metalDeviceUnavailable
+    case commandQueueCreationFailed
+    case shaderCompilationFailed(String)
+    case textureCreationFailed
+    case imageEncodingFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .metalDeviceUnavailable:
+            return "No Metal GPU device is available."
+        case .commandQueueCreationFailed:
+            return "Failed to create Metal command queue."
+        case .shaderCompilationFailed(let detail):
+            return "Metal shader compilation failed: \(detail)"
+        case .textureCreationFailed:
+            return "Failed to allocate Metal texture."
+        case .imageEncodingFailed:
+            return "Failed to encode rendered image."
+        }
+    }
+}
+
+public struct TreeSheetsMetalPipelines {
+    public let sdfPipeline: MTLRenderPipelineState
+    public let monoGlyphPipeline: MTLRenderPipelineState
+    public let colorGlyphPipeline: MTLRenderPipelineState
+    public let imagePipeline: MTLRenderPipelineState
+
+    public init(device: MTLDevice, pixelFormat: MTLPixelFormat = .bgra8Unorm) throws {
+        let options = MTLCompileOptions()
+        let library: MTLLibrary
+        do {
+            library = try device.makeLibrary(source: TreeSheetsMetalShaders.mslSource, options: options)
+        } catch {
+            throw TreeSheetsMetalError.shaderCompilationFailed(error.localizedDescription)
+        }
+
+        func makePipeline(vertexName: String, fragmentName: String, label: String) throws -> MTLRenderPipelineState {
+            guard let vfn = library.makeFunction(name: vertexName),
+                  let ffn = library.makeFunction(name: fragmentName) else {
+                throw TreeSheetsMetalError.shaderCompilationFailed("Missing shader entry points \(vertexName)/\(fragmentName).")
+            }
+            let desc = MTLRenderPipelineDescriptor()
+            desc.label = label
+            desc.vertexFunction = vfn
+            desc.fragmentFunction = ffn
+            guard let attachment = desc.colorAttachments[0] else {
+                throw TreeSheetsMetalError.shaderCompilationFailed("Missing color attachment 0.")
+            }
+            attachment.pixelFormat = pixelFormat
+            attachment.isBlendingEnabled = true
+            // Premultiplied alpha Porter-Duff SrcOver
+            attachment.rgbBlendOperation = .add
+            attachment.alphaBlendOperation = .add
+            attachment.sourceRGBBlendFactor = .one
+            attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            attachment.sourceAlphaBlendFactor = .one
+            attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+
+            do {
+                return try device.makeRenderPipelineState(descriptor: desc)
+            } catch {
+                throw TreeSheetsMetalError.shaderCompilationFailed(error.localizedDescription)
+            }
+        }
+
+        self.sdfPipeline = try makePipeline(
+            vertexName: "ts_sdf_vertex",
+            fragmentName: "ts_sdf_fragment",
+            label: "TreeSheets.SDFShapePipeline"
+        )
+        self.monoGlyphPipeline = try makePipeline(
+            vertexName: "ts_glyph_vertex",
+            fragmentName: "ts_glyph_mono_fragment",
+            label: "TreeSheets.MonoGlyphPipeline"
+        )
+        self.colorGlyphPipeline = try makePipeline(
+            vertexName: "ts_glyph_vertex",
+            fragmentName: "ts_glyph_color_fragment",
+            label: "TreeSheets.ColorGlyphPipeline"
+        )
+        self.imagePipeline = try makePipeline(
+            vertexName: "ts_image_vertex",
+            fragmentName: "ts_image_fragment",
+            label: "TreeSheets.ImageQuadPipeline"
+        )
+    }
+}
+
+public enum TreeSheetsMetalShaders {
+    public static let mslSource: String = #"""
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct MetalUniforms {
+        float4 viewportAndPan; // (viewportW, viewportH, panX, panY)
+        float4 zoomAndScale;   // (cameraZoom, contentsScale, 0, 0)
+    };
+
+    struct SDFRectInstance {
+        float4 rect;         // (x, y, w, h) or (x1, y1, x2, y2)
+        float4 fillColor;
+        float4 strokeColor;
+        float4 shadowColor;
+        float4 radii;        // (cornerRadius, strokeWidth, shadowBlur, shadowOffsetY)
+        float4 dashAndShape; // (dashOn, dashOff, shapeKind, capStyle)
+    };
+
+    struct GlyphInstance {
+        float4 rect;
+        float4 uvRect;
+        float4 color;
+    };
+
+    struct ImageQuadInstance {
+        float4 rect;
+        float4 uvRect;
+        float4 params; // (cornerRadius, opacity, 0, 0)
+    };
+
+    static inline float2 quadCorner(uint vid) {
+        switch (vid) {
+            case 0: return float2(0.0, 0.0);
+            case 1: return float2(1.0, 0.0);
+            case 2: return float2(0.0, 1.0);
+            case 3: return float2(0.0, 1.0);
+            case 4: return float2(1.0, 0.0);
+            default: return float2(1.0, 1.0);
+        }
+    }
+
+    static inline float4 docToClip(float2 docPos, constant MetalUniforms &u) {
+        float zoom = u.zoomAndScale.x;
+        float2 pan = u.viewportAndPan.zw;
+        float2 viewport = max(float2(1.0, 1.0), u.viewportAndPan.xy);
+        float2 screenPos = docPos * zoom + pan;
+        float2 ndc = float2(
+            (screenPos.x / viewport.x) * 2.0 - 1.0,
+            1.0 - (screenPos.y / viewport.y) * 2.0
+        );
+        return float4(ndc, 0.0, 1.0);
+    }
+
+    static inline float sdRoundedBox(float2 p, float2 b, float r) {
+        float rr = min(r, min(b.x, b.y));
+        float2 q = abs(p) - b + rr;
+        return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;
+    }
+
+    // =========================================================================
+    // 1. Instanced Analytical SDF Shape Pipeline
+    // =========================================================================
+
+    struct SDFVaryings {
+        float4 position [[position]];
+        float2 docPos;
+        float4 rect;
+        float4 fillColor;
+        float4 strokeColor;
+        float4 shadowColor;
+        float4 radii;
+        float4 dashAndShape;
+        float pxSize;
+    };
+
+    vertex SDFVaryings ts_sdf_vertex(
+        uint vid [[vertex_id]],
+        uint iid [[instance_id]],
+        constant SDFRectInstance *instances [[buffer(0)]],
+        constant MetalUniforms &uniforms [[buffer(1)]]
+    ) {
+        SDFRectInstance inst = instances[iid];
+        float2 c = quadCorner(vid);
+        float px = 1.0 / max(1e-4, uniforms.zoomAndScale.x * uniforms.zoomAndScale.y);
+        float kind = inst.dashAndShape.z;
+
+        float2 docPos;
+        if (kind > 1.5) {
+            // Oriented line segment from rect.xy to rect.zw
+            float2 a = inst.rect.xy;
+            float2 b = inst.rect.zw;
+            float2 delta = b - a;
+            float segLen = length(delta);
+            float2 dir = (segLen > 1e-5) ? (delta / segLen) : float2(1.0, 0.0);
+            float2 perp = float2(-dir.y, dir.x);
+            float halfW = 0.5 * max(px, inst.radii.y) + 2.0 * px;
+            float ext = (inst.dashAndShape.w > 0.5) ? halfW : (2.0 * px);
+            float along = mix(-ext, segLen + ext, c.x);
+            float across = mix(-halfW, halfW, c.y);
+            docPos = a + dir * along + perp * across;
+        } else {
+            float expand = 0.5 * inst.radii.y + inst.radii.z * 2.0 + abs(inst.radii.w) + 2.0 * px;
+            float2 minP = inst.rect.xy - float2(expand);
+            float2 maxP = inst.rect.xy + inst.rect.zw + float2(expand);
+            docPos = mix(minP, maxP, c);
+        }
+
+        SDFVaryings out;
+        out.position = docToClip(docPos, uniforms);
+        out.docPos = docPos;
+        out.rect = inst.rect;
+        out.fillColor = inst.fillColor;
+        out.strokeColor = inst.strokeColor;
+        out.shadowColor = inst.shadowColor;
+        out.radii = inst.radii;
+        out.dashAndShape = inst.dashAndShape;
+        out.pxSize = px;
+        return out;
+    }
+
+    fragment float4 ts_sdf_fragment(SDFVaryings in [[stage_in]]) {
+        float px = in.pxSize;
+        float kind = in.dashAndShape.z;
+
+        if (kind > 1.5) {
+            // Line segment SDF
+            float2 a = in.rect.xy;
+            float2 b = in.rect.zw;
+            float2 delta = b - a;
+            float segLen = length(delta);
+            float2 dir = (segLen > 1e-5) ? (delta / segLen) : float2(1.0, 0.0);
+            float2 rel = in.docPos - a;
+            float proj = dot(rel, dir);
+            float perpDist = abs(dot(rel, float2(-dir.y, dir.x)));
+            float halfThick = 0.5 * max(px, in.radii.y);
+
+            float d;
+            if (in.dashAndShape.w > 0.5) {
+                float clamped = clamp(proj, 0.0, segLen);
+                d = length(in.docPos - (a + dir * clamped)) - halfThick;
+            } else {
+                float endDist = max(-proj, proj - segLen);
+                d = max(perpDist - halfThick, endDist);
+            }
+
+            float dashMask = 1.0;
+            if (in.dashAndShape.x > 0.0) {
+                float period = max(1e-3, in.dashAndShape.x + in.dashAndShape.y);
+                float phase = fmod(max(0.0, proj), period);
+                float dDash = max(-phase, phase - in.dashAndShape.x);
+                dashMask = 1.0 - smoothstep(-0.5 * px, 0.5 * px, dDash);
+            }
+
+            float cov = (1.0 - smoothstep(-0.5 * px, 0.5 * px, d)) * dashMask;
+            float4 baseCol = (in.strokeColor.a > 0.0) ? in.strokeColor : in.fillColor;
+            float alpha = baseCol.a * cov;
+            return float4(baseCol.rgb * alpha, alpha);
+        }
+
+        if (kind > 0.5) {
+            // Top-right note corner triangle: vertices (x, y), (x+w, y), (x+w, y+h)
+            float2 origin = in.rect.xy;
+            float2 size = max(float2(1e-4), in.rect.zw);
+            float dTop = origin.y - in.docPos.y;
+            float dRight = in.docPos.x - (origin.x + size.x);
+            float diagLen = max(1e-4, length(size));
+            float2 outwardNormal = float2(-size.y, size.x) / diagLen;
+            float dDiag = dot(in.docPos - origin, outwardNormal);
+            float dTri = max(max(dTop, dRight), dDiag);
+            float cov = 1.0 - smoothstep(-0.5 * px, 0.5 * px, dTri);
+            float alpha = in.fillColor.a * cov;
+            return float4(in.fillColor.rgb * alpha, alpha);
+        }
+
+        // Rounded rectangle with optional soft shadow/glow, fill, and solid/dashed border
+        float2 center = in.rect.xy + 0.5 * in.rect.zw;
+        float2 halfSize = max(float2(0.0), 0.5 * in.rect.zw);
+        float cornerR = max(0.0, in.radii.x);
+        float strokeW = max(0.0, in.radii.y);
+        float shadowBlur = in.radii.z;
+        float shadowOffsetY = in.radii.w;
+
+        float d = sdRoundedBox(in.docPos - center, halfSize, cornerR);
+
+        float dashMask = 1.0;
+        if (in.dashAndShape.x > 0.0) {
+            float period = max(1e-3, in.dashAndShape.x + in.dashAndShape.y);
+            float coord = abs(in.docPos.x + in.docPos.y);
+            float phase = fmod(coord, period);
+            float dDash = max(-phase, phase - in.dashAndShape.x);
+            dashMask = 1.0 - smoothstep(-0.5 * px, 0.5 * px, dDash);
+        }
+
+        float4 acc = float4(0.0);
+        if (in.shadowColor.a > 0.0 && shadowBlur > 0.0) {
+            float dShadow = sdRoundedBox(
+                in.docPos - float2(center.x, center.y + shadowOffsetY),
+                halfSize,
+                cornerR
+            );
+            float blur = max(px, shadowBlur);
+            float shadowCov = 1.0 - smoothstep(-blur, blur, dShadow);
+            float sa = in.shadowColor.a * shadowCov;
+            acc = float4(in.shadowColor.rgb * sa, sa);
+        }
+
+        if (in.fillColor.a > 0.0) {
+            float fillCov = 1.0 - smoothstep(-0.5 * px, 0.5 * px, d);
+            float fa = in.fillColor.a * fillCov * ((strokeW <= 0.0) ? dashMask : 1.0);
+            float4 fPremul = float4(in.fillColor.rgb * fa, fa);
+            acc = fPremul + acc * (1.0 - fPremul.a);
+        }
+
+        if (strokeW > 0.0 && in.strokeColor.a > 0.0) {
+            float hw = 0.5 * strokeW;
+            float strokeCov = (1.0 - smoothstep(hw - 0.5 * px, hw + 0.5 * px, abs(d))) * dashMask;
+            float sa = in.strokeColor.a * strokeCov;
+            float4 sPremul = float4(in.strokeColor.rgb * sa, sa);
+            acc = sPremul + acc * (1.0 - sPremul.a);
+        }
+
+        return acc;
+    }
+
+    // =========================================================================
+    // 2. Instanced Glyph Pipeline (Monochrome r8Unorm & Color bgra8Unorm)
+    // =========================================================================
+
+    struct GlyphVaryings {
+        float4 position [[position]];
+        float2 uv;
+        float4 color;
+    };
+
+    vertex GlyphVaryings ts_glyph_vertex(
+        uint vid [[vertex_id]],
+        uint iid [[instance_id]],
+        constant GlyphInstance *instances [[buffer(0)]],
+        constant MetalUniforms &uniforms [[buffer(1)]]
+    ) {
+        GlyphInstance inst = instances[iid];
+        float2 c = quadCorner(vid);
+        float2 docPos = inst.rect.xy + c * inst.rect.zw;
+
+        GlyphVaryings out;
+        out.position = docToClip(docPos, uniforms);
+        out.uv = mix(inst.uvRect.xy, inst.uvRect.zw, c);
+        out.color = inst.color;
+        return out;
+    }
+
+    fragment float4 ts_glyph_mono_fragment(
+        GlyphVaryings in [[stage_in]],
+        texture2d<float> glyphAtlas [[texture(0)]]
+    ) {
+        constexpr sampler glyphSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+        float coverage = glyphAtlas.sample(glyphSampler, in.uv).r;
+        float alpha = in.color.a * coverage;
+        return float4(in.color.rgb * alpha, alpha);
+    }
+
+    fragment float4 ts_glyph_color_fragment(
+        GlyphVaryings in [[stage_in]],
+        texture2d<float> emojiAtlas [[texture(0)]]
+    ) {
+        constexpr sampler glyphSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+        float4 premulTexel = emojiAtlas.sample(glyphSampler, in.uv);
+        return premulTexel * in.color.a;
+    }
+
+    // =========================================================================
+    // 3. Instanced Picture Pipeline (Rounded SDF Clip + Trilinear Mipmap)
+    // =========================================================================
+
+    struct ImageVaryings {
+        float4 position [[position]];
+        float2 uv;
+        float2 localPos;
+        float2 halfSize;
+        float cornerRadius;
+        float opacity;
+        float pxSize;
+    };
+
+    vertex ImageVaryings ts_image_vertex(
+        uint vid [[vertex_id]],
+        uint iid [[instance_id]],
+        constant ImageQuadInstance *instances [[buffer(0)]],
+        constant MetalUniforms &uniforms [[buffer(1)]]
+    ) {
+        ImageQuadInstance inst = instances[iid];
+        float2 c = quadCorner(vid);
+        float2 docPos = inst.rect.xy + c * inst.rect.zw;
+        float2 center = inst.rect.xy + 0.5 * inst.rect.zw;
+        float px = 1.0 / max(1e-4, uniforms.zoomAndScale.x * uniforms.zoomAndScale.y);
+
+        ImageVaryings out;
+        out.position = docToClip(docPos, uniforms);
+        out.uv = mix(inst.uvRect.xy, inst.uvRect.zw, c);
+        out.localPos = docPos - center;
+        out.halfSize = max(float2(0.0), 0.5 * inst.rect.zw);
+        out.cornerRadius = max(0.0, inst.params.x);
+        out.opacity = clamp(inst.params.y, 0.0, 1.0);
+        out.pxSize = px;
+        return out;
+    }
+
+    fragment float4 ts_image_fragment(
+        ImageVaryings in [[stage_in]],
+        texture2d<float> photoTex [[texture(0)]]
+    ) {
+        constexpr sampler photoSampler(
+            mag_filter::linear,
+            min_filter::linear,
+            mip_filter::linear,
+            address::clamp_to_edge
+        );
+        float4 premulTexel = photoTex.sample(photoSampler, in.uv);
+        float clipCov = 1.0;
+        if (in.cornerRadius > 0.0) {
+            float d = sdRoundedBox(in.localPos, in.halfSize, in.cornerRadius);
+            clipCov = 1.0 - smoothstep(-0.5 * in.pxSize, 0.5 * in.pxSize, d);
+        }
+        return premulTexel * (clipCov * in.opacity);
+    }
+    """#
+}
