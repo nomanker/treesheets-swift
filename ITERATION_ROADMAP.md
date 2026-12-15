@@ -18,21 +18,21 @@ Supervisor cadence: **Every 30 minutes** (`*/30 * * * *`), merging verified bran
 - [ ] **Metal Visual Fidelity vs `Drawing.tsx` & `style.css`**:
   - Match exact classic TreeSheets & `TreeSheets TS` cell border strokes, bubble/line mind-map tree connectors, note top-right corner indicator, folded grid `+` badge, thin-selection line rendering, active selection `2px` border + corner fill handle, and 8-point white-filled dark-stroked photo resize handles.
 
-### Track 3B (`wave3/workbench-ux-parity` — `Sources/TreeSheetsApp/*`, `Tests/TreeSheetsCoreTests/*`)
-- [ ] **Drag-Tab-to-Canvas-Edge Splitting & Keyboard Divider Resize (`Notebook.tsx` & `desktop-tabs.ts`)**:
+### Track 3B (`wave3/workbench-ux-parity` — `Sources/TreeSheetsApp/*`, `Tests/TreeSheetsCoreTests/*`) — COMPLETED (`ab2636c`)
+- [x] **Drag-Tab-to-Canvas-Edge Splitting & Keyboard Divider Resize (`Notebook.tsx` & `desktop-tabs.ts`)**:
   - Dragging a tab onto the left / right / top / bottom edge zone of any canvas pane shows a live translucent split preview overlay and splits that pane horizontally or vertically on drop.
   - Dragging a tab onto another pane's tab bar reorders/merges tabs; closing the last tab in a split pane collapses the split cleanly.
   - Focusing a `.tab-divider` split bar supports `ArrowLeft`/`ArrowRight` (or `ArrowUp`/`ArrowDown`) 5% (`0.05`) keyboard resizing + persists split fractions in session state.
-- [ ] **Toolbar, FindBar, FormatInspector & StatusBar Exact UX (`Toolbar.tsx`, `FindBar.tsx`, `FormatInspector.tsx`, `main.tsx`, `style.css`)**:
+- [x] **Toolbar, FindBar, FormatInspector & StatusBar Exact UX (`Toolbar.tsx`, `FindBar.tsx`, `FormatInspector.tsx`, `main.tsx`, `style.css`)**:
   - `48pt` compact Toolbar with `29×29` tinted rounded-rect outline badge, auto-scrolling breadcrumbs to current level, responsive compact layout at narrow widths (`<820`, `<720` floating overlay inspector, `<560`, `<420`).
   - `FindBar` right-aligned compact layout (`maxWidth: 640`), `Enter`/`Shift+Enter` next/prev match, `Replace` toggle (`Replace next`, `Replace all`), `Escape` closes FindBar and restores first-responder focus directly to active `MetalCanvasView`.
   - `FormatInspector` (`253pt` width): `Image` section (`Size in this view` vs `Original pixels` + `Resize in this view…`), `Text style` & `Alignment` segmented bars, `Cell appearance` 2×2 swatch buttons (`Cell fill`, `Text color`, `Grid border`, `Symbol` showing last Nuvola icon) with inline collapsible 41-color palette + Custom Color + scrollable Nuvola icon picker (`Escape` closes open swatch popover first, then closes inspector and restores focus to `MetalCanvasView`!), and bottom `Formula bar` (`Enter` commits & updates `=` formula type `6` and focuses canvas; `Escape` reverts and focuses canvas).
   - `StatusBar` exact fields matching `main.tsx`: status message, `Edited <date> <time>`, `Width <min[-max]>`, `Size <min[-max]>`, and `<N> characters` (when selecting text in editor) or `<W*H> cells`.
-- [ ] **Interactive Print Preview Modal (`PrintPreview.tsx`)**:
+- [x] **Interactive Print Preview Modal (`PrintPreview.tsx`)**:
   - `PRINTPREVIEW` opens an in-window Print Preview modal displaying the live vector page via `PDFKit.PDFView` (`TreeSheetsVectorPDFRenderer` with `PrintSettings` paper size, orientation, margins, scale) + `Page Setup…`, `Print…`, and `Close` (`Escape`).
-- [ ] **Upstream Menu Hierarchy, Templates & Custom Shortcuts (`menus.ts`, `resources.ts`, `R057`–`R059`, `R100`)**:
+- [x] **Upstream Menu Hierarchy, Templates & Custom Shortcuts (`menus.ts`, `resources.ts`, `R057`–`R059`, `R100`)**:
   - Top-level menus matching `TreeSheets TS` (`File`, `Edit`, `Search`, `View`, `Options`, `Script`, `Program`, `Help`), Templates submenu (`Save as Template`, template list), Scripts submenu (`Add Script`, bundled & user `.lobster` scripts), and customizable keyboard shortcuts (`settings.shortcuts` with `+` key support `R058`, layout-independent physical keycode fallback `R057`, unique rebinding `R100`).
-- [ ] **Window Lifecycle & Global Hotkey (`desktop/window.ts` & `desktop-window.ts`)**:
+- [x] **Window Lifecycle & Global Hotkey (`desktop/window.ts` & `desktop-window.ts`)**:
   - `MINCLOSE` (red close button minimizes window; `⌘Q` quits), `STARTMINIMIZED`, `SAVEDISMISS` (auto-writes named dirty `.cts` files—including committing in-progress inline cell formula/text edits while preserving caret—on minimize/exit, while keeping untitled dirty tabs open on minimize and prompting Save/Discard/Cancel on exit), and `GLOBALKEY` (`Ctrl+Alt+Shift+Space` global Carbon hotkey to toggle window minimize/restore).
 
 ## Wave 4 — Full 9-Suite `desktop-*.ts` Native Integration Parity & R001–R100 Complete Audit (Pending)
