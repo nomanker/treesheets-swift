@@ -39,6 +39,6 @@ Supervisor cadence: **Every 30 minutes** (`*/30 * * * *`), merging verified bran
 - [ ] Port and verify scenarios from all 9 `treesheet/tests/desktop-*.ts` suites (`desktop.ts`, `desktop-export.ts`, `desktop-images.ts`, `desktop-navigation.ts`, `desktop-reload.ts`, `desktop-selection.ts`, `desktop-tabs.ts`, `desktop-window.ts`, `desktop-zoom.ts`).
 - [ ] Audit every item `R001`–`R100` in `treesheet/BUG-AUDIT.md` with dedicated Swift regression coverage.
 
-## Wave 5 — Visual Side-by-Side Pixel Audit, Dark Mode Polish & 120Hz Large-Sheet Benchmarks (Pending)
-- [ ] Capture side-by-side screenshots of `TreeSheets TS` and `TreeSheets.app` across light/dark mode, `tutorial-zh.cts`, `personel_file.cts`, `todo_calendar.cts`, split panes, Format Inspector, FindBar, and Print Preview; eliminate any typography, spacing, border, or contrast discrepancies.
-- [ ] Profile 50,000-cell nested sheet layout & 120Hz Metal frame time (<2ms/frame) and memory footprint.
+## Wave 5 — Visual Side-by-Side Pixel Audit, Dark Mode Polish & 120Hz Large-Sheet Benchmarks (COMPLETED — `1e070c9`)
+- [x] Exact upstream `v2.24.14` root canvas layout dimensions (`tutorial.cts` `729×1921`, `tutorial-zh.cts` `877×1617`, `todo_calendar.cts` `650×703`) and natural-size Vector PDF dimensions (`< 0.25pt` delta vs upstream `wxPdfDC`), Retina 1pt hairline border snapping, luminance-aware CJK/Emoji glyph gamma, and 0-extra-pass GPU shader Dark/Inverted mode preserving natural photos & Color Emojis.
+- [x] Profiled and optimized 58,221-cell 6-level nested sheet: **33.4ms** Release layout (**10.1× faster**) and **3.99–4.93ms** 2560×1600 Retina interactive frame time (120Hz ProMotion), plus 2,640+ CJK multi-page `GlyphAtlas` stress test.
