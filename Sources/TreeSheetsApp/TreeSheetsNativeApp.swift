@@ -111,6 +111,15 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
             let firstResponder = event.window?.firstResponder
             let inNativeTextField = (firstResponder is NSTextView) && !(firstResponder is MetalCanvasView)
 
+            // Match `main.tsx:55-110`: whenever the main window is active and focus is NOT inside a Find/Formula `NSTextView`,
+            // guarantee `MetalCanvasView` is `firstResponder` so arrow keys, typing, and Chinese IME NEVER get eaten by SwiftUI chrome!
+            if !inNativeTextField,
+               let mainWin = self.window,
+               event.window === mainWin,
+               !(firstResponder is MetalCanvasView) {
+                _ = WorkbenchFocusHelper.focusCanvasSynchronously(in: mainWin, activeDocumentID: wb.activeDocument?.id)
+            }
+
             let comboKey = ShortcutManager.shortcut(from: event)
             guard !comboKey.isEmpty else { return event }
 

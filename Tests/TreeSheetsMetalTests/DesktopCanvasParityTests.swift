@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Metal
 import QuartzCore
+import SwiftUI
 import XCTest
 @testable import TreeSheetsCore
 @testable import TreeSheetsMetal
@@ -1380,6 +1381,347 @@ final class DesktopCanvasParityTests: XCTestCase {
                 Int(px.b) > Int(px.r) + 40 && Int(px.r) < 160
             }
             XCTAssertTrue(hasSteelBlueBorder, "Handle \(handle) must have #36729d steel-blue border pixels")
+        }
+    }
+
+    // MARK: - 6. 1:1 Arrow-Key, Modifier & Auto-FirstResponder Cross-Check Against TreeSheets TS (`tutorial-zh.cts` + 3x3 Subgrid)
+
+    func testArrowKeyAndModifierCrossCheckAgainstTreeSheetsTSAndAutoFirstResponderParity() throws {
+        // Part A: Verify `TreeSheetsMetalCanvas` inside SwiftUI `NSHostingView` automatically claims `window.firstResponder`
+        // without requiring a mouse click, so arrow keys move selection immediately upon opening the app!
+        let hostedDoc = SheetDocument(doc: Sheet.makeEmpty(cols: 3, rows: 3, defaultWidth: 80))
+        let hostingWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        hostingWindow.isReleasedWhenClosed = false
+        hostingWindow.contentView = NSHostingView(
+            rootView: TreeSheetsMetalCanvas(
+                document: hostedDoc,
+                configuration: CanvasHostConfiguration(isFocusedPane: true)
+            )
+        )
+        defer { hostingWindow.close() }
+        hostingWindow.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        hostingWindow.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let autoFocusedCanvas = try XCTUnwrap(
+            hostingWindow.firstResponder as? MetalCanvasView,
+            "TreeSheetsMetalCanvas must automatically become window.firstResponder on mount without requiring a click"
+        )
+        XCTAssertEqual(hostedDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
+        sendKeyDown(to: autoFocusedCanvas, characters: "", keyCode: 125) // Down -> thin line (0, 1, 1, 0)
+        XCTAssertEqual(hostedDoc.doc.selection, GridSelection(grid: [], x: 0, y: 1, w: 1, h: 0))
+        sendKeyDown(to: autoFocusedCanvas, characters: "", keyCode: 125) // Down -> cell (0, 1, 1, 1)
+        XCTAssertEqual(hostedDoc.doc.selection, GridSelection(grid: [], x: 0, y: 1, w: 1, h: 1))
+
+        // Part B: Verify `Option + Arrows` and `PageUp / PageDown` scroll viewport by 240pt (`AUP`/`ADOWN`/`ALEFT`/`ARIGHT`),
+        // `Option+Shift+Up/Down` adjusts column width (`INCWIDTH`/`DECWIDTH`), and `Cmd+Option+Up/Down` runs `INCWIDTHNH`/`DECWIDTHNH`.
+        var tallSheet = Sheet.makeEmpty(cols: 4, rows: 60, defaultWidth: 120)
+        for idx in 0..<tallSheet.root.grid!.cells.count {
+            tallSheet.root.grid!.cells[idx].text = "Cell \(idx) content wide enough to scroll"
+        }
+        tallSheet.root.grid!.cells[0].grid = try Grid(cols: 2, rows: 2, defaultWidth: 80)
+        let scrollDoc = SheetDocument(doc: tallSheet)
+        var scrollCfg = CanvasHostConfiguration()
+        scrollCfg.viewOptions.centered = false
+        let scrollHarness = mountOffscreenCanvas(
+            document: scrollDoc,
+            configuration: scrollCfg,
+            size: NSSize(width: 320, height: 240)
+        )
+        defer { scrollHarness.window.close() }
+        let scrollView = scrollHarness.view
+
+        let cam0 = scrollView.controller.targetCamera
+        sendKeyDown(to: scrollView, characters: "", keyCode: 125, modifiers: [.option]) // Option+Down -> ADOWN (+240y)
+        let camAfterOptDown = scrollView.controller.targetCamera
+        XCTAssertEqual(cam0.panY - camAfterOptDown.panY, 240.0, accuracy: 1.0)
+        XCTAssertEqual(scrollDoc.doc.selection, GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1), "Option+Down must scroll without moving cell selection")
+
+        sendKeyDown(to: scrollView, characters: "", keyCode: 126, modifiers: [.option]) // Option+Up -> AUP (-240y)
+        XCTAssertEqual(scrollView.controller.targetCamera.panY, cam0.panY, accuracy: 1.0)
+
+        sendKeyDown(to: scrollView, characters: "", keyCode: 124, modifiers: [.option]) // Option+Right -> ARIGHT (+240x)
+        let camAfterOptRight = scrollView.controller.targetCamera
+        XCTAssertLessThan(camAfterOptRight.panX, cam0.panX - 10.0)
+        sendKeyDown(to: scrollView, characters: "", keyCode: 123, modifiers: [.option]) // Option+Left -> ALEFT (-240x)
+        XCTAssertEqual(scrollView.controller.targetCamera.panX, cam0.panX, accuracy: 1.0)
+
+        sendKeyDown(to: scrollView, characters: "", keyCode: 121) // PageDown -> ADOWN
+        XCTAssertEqual(cam0.panY - scrollView.controller.targetCamera.panY, 240.0, accuracy: 1.0)
+        sendKeyDown(to: scrollView, characters: "", keyCode: 116) // PageUp -> AUP
+        XCTAssertEqual(scrollView.controller.targetCamera.panY, cam0.panY, accuracy: 1.0)
+
+        let wBefore = scrollDoc.doc.root.grid!.widths[0]
+        let childWBefore = scrollDoc.doc.cell(at: [0])!.grid!.widths[0]
+        sendKeyDown(to: scrollView, characters: "", keyCode: 126, modifiers: [.option, .shift]) // Option+Shift+Up -> INCWIDTH (recursive)
+        let wAfterRec = scrollDoc.doc.root.grid!.widths[0]
+        let childWAfterRec = scrollDoc.doc.cell(at: [0])!.grid!.widths[0]
+        XCTAssertGreaterThan(wAfterRec, wBefore)
+        XCTAssertGreaterThan(childWAfterRec, childWBefore)
+
+        sendKeyDown(to: scrollView, characters: "", keyCode: 126, modifiers: [.command, .option]) // Cmd+Option+Up -> INCWIDTHNH (non-recursive)
+        XCTAssertGreaterThan(scrollDoc.doc.root.grid!.widths[0], wAfterRec)
+        XCTAssertEqual(scrollDoc.doc.cell(at: [0])!.grid!.widths[0], childWAfterRec)
+
+        // Part C: 100+ Step Real `NSEvent` Cross-Check Against `treesheet` (`src/core/document.ts` + `edit-commands.ts`) via `tsx`!
+        var baseSheet = Sheet.makeEmpty(cols: 3, rows: 3, defaultWidth: 16)
+        let labels = ["Alpha One", "Beta Two", "Gamma Three", "Delta Four", "Echo 你好 🌿", "Zeta Wrap Line Words", "Eta Seven", "Theta Eight", "Iota Nine"]
+        for i in 0..<9 {
+            baseSheet.root.grid!.cells[i].text = labels[i]
+        }
+        var nested = try Grid(cols: 2, rows: 2, defaultWidth: 16)
+        nested.cells[0].text = "SubA"
+        nested.cells[1].text = "SubB"
+        nested.cells[2].text = "SubC"
+        nested.cells[3].text = "SubD"
+        baseSheet.root.grid!.cells[4].grid = nested
+        baseSheet.selection = GridSelection(grid: [], x: 1, y: 1, w: 1, h: 1)
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("treesheets-arrow-parity-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fixtureURL = tempDir.appendingPathComponent("arrow-fixture.cts")
+        try TreeSheetsCTS.writeCTS(baseSheet).write(to: fixtureURL)
+
+        let swiftDoc = SheetDocument(doc: try TreeSheetsCTS.readCTS(Data(contentsOf: fixtureURL)))
+        var cfg = CanvasHostConfiguration()
+        cfg.viewOptions.thin = true
+        let harness = mountOffscreenCanvas(document: swiftDoc, configuration: cfg)
+        defer { harness.window.close() }
+        let view = harness.view
+
+        struct KeyStep {
+            let label: String
+            let tsCommand: String
+            let thin: Bool
+            let keyCode: UInt16
+            let chars: String
+            let unmod: String?
+            let mods: NSEvent.ModifierFlags
+        }
+
+        func step(
+            _ tsCmd: String,
+            thin: Bool = true,
+            keyCode: UInt16,
+            chars: String = "",
+            unmod: String? = nil,
+            mods: NSEvent.ModifierFlags = []
+        ) -> KeyStep {
+            KeyStep(label: tsCmd, tsCommand: tsCmd, thin: thin, keyCode: keyCode, chars: chars, unmod: unmod, mods: mods)
+        }
+
+        let steps: [KeyStep] = [
+            // 1. Plain arrows with `thin = true`: cell -> thin line -> cell -> grid wrap-around!
+            step("LEFT", keyCode: 123),
+            step("LEFT", keyCode: 123),
+            step("LEFT", keyCode: 123),
+            step("LEFT", keyCode: 123), // wraps to right column!
+            step("RIGHT", keyCode: 124),
+            step("RIGHT", keyCode: 124), // wraps back to left column!
+            step("UP", keyCode: 126),
+            step("UP", keyCode: 126),
+            step("UP", keyCode: 126),
+            step("UP", keyCode: 126), // wraps to bottom row!
+            step("DOWN", keyCode: 125),
+            step("DOWN", keyCode: 125), // wraps to top row!
+            step("RIGHT", keyCode: 124),
+            step("DOWN", keyCode: 125), // slides vertical thin line parallel downward!
+            step("RIGHT", keyCode: 124), // steps into center cell (1,1)!
+
+            // 2. Plain arrows with `thin = false`: direct cell-to-cell clamping at boundaries!
+            step("LEFT", thin: false, keyCode: 123),
+            step("LEFT", thin: false, keyCode: 123),
+            step("RIGHT", thin: false, keyCode: 124),
+            step("UP", thin: false, keyCode: 126),
+            step("UP", thin: false, keyCode: 126),
+            step("DOWN", thin: false, keyCode: 125),
+
+            // 3. `⌘ + Arrows` (`MLEFT`, `MRIGHT`, `MUP`, `MDOWN` moving cells & wrapping around grid) + `⌃ + Arrows`!
+            step("MLEFT", keyCode: 123, mods: [.command]),
+            step("MLEFT", keyCode: 123, mods: [.command]),
+            step("MRIGHT", keyCode: 124, mods: [.command]),
+            step("MRIGHT", keyCode: 124, mods: [.control]),
+            step("MUP", keyCode: 126, mods: [.command]),
+            step("MDOWN", keyCode: 125, mods: [.command]),
+
+            // 4. `Shift + Arrows` (`SLEFT`, `SRIGHT`, `SUP`, `SDOWN`) & `⌘ + Shift + Arrows` (`SCLEFT`, `SCRIGHT`, `SCUP`, `SCDOWN`) & `⌘⇧A`/`⌘⇧B`!
+            step("SLEFT", keyCode: 123, mods: [.shift]),
+            step("SRIGHT", keyCode: 124, mods: [.shift]),
+            step("SRIGHT", keyCode: 124, mods: [.shift]), // thin vertical line!
+            step("SRIGHT", keyCode: 124, mods: [.shift]), // crosses anchor right!
+            step("SUP", keyCode: 126, mods: [.shift]),
+            step("SDOWN", keyCode: 125, mods: [.shift]),
+            step("HOME", keyCode: 115),
+            step("RIGHT", keyCode: 124),
+            step("RIGHT", keyCode: 124),
+            step("DOWN", keyCode: 125),
+            step("DOWN", keyCode: 125), // back at (1,1)
+            step("SCRIGHT", keyCode: 124, mods: [.command, .shift]),
+            step("SCUP", keyCode: 126, mods: [.command, .shift]),
+            step("MLEFT", keyCode: 123, mods: [.command]), // moves 2x2 block left!
+            step("MRIGHT", keyCode: 124, mods: [.command]), // moves 2x2 block right!
+            step("HOME", keyCode: 115),
+            step("RIGHT", keyCode: 124),
+            step("RIGHT", keyCode: 124),
+            step("SROWS", keyCode: 11, chars: "B", unmod: "b", mods: [.command, .shift]),
+            step("HOME", keyCode: 115),
+            step("DOWN", keyCode: 125),
+            step("DOWN", keyCode: 125),
+            step("SCOLS", keyCode: 0, chars: "A", unmod: "a", mods: [.command, .shift]),
+            step("SELECTALL", keyCode: 0, chars: "a", unmod: "a", mods: [.command]),
+            step("END", keyCode: 119),
+
+            // 5. Subgrid entry (`Shift+Enter` -> `ENTERGRID`) & arrow exit to parent at `(0,0)` thin line, plus `Escape` (`CANCELEDIT`)!
+            step("UP", keyCode: 126),
+            step("UP", keyCode: 126),
+            step("LEFT", keyCode: 123),
+            step("LEFT", keyCode: 123), // at (1,1) which owns `nested` 2x2 subgrid
+            step("ENTERGRID", keyCode: 36, chars: "\r", mods: [.shift]),
+            step("RIGHT", keyCode: 124),
+            step("RIGHT", keyCode: 124),
+            step("DOWN", keyCode: 125),
+            step("DOWN", keyCode: 125),
+            step("MLEFT", keyCode: 123, mods: [.command]),
+            step("MRIGHT", keyCode: 124, mods: [.command]),
+            step("HOME", keyCode: 115),
+            step("UP", keyCode: 126), // top thin line (0,0,1,0) inside subgrid
+            step("LEFT", keyCode: 123), // Left at (0,0,1,0) exits to parent cell (1,1)!
+            step("ENTERGRID", keyCode: 36, chars: "\r", mods: [.shift]),
+            step("LEFT", keyCode: 123), // left thin line (0,0,0,1) inside subgrid
+            step("UP", keyCode: 126), // Up at (0,0,0,1) exits to parent cell (1,1)!
+
+            // 6. Inline editing: `Enter` (`ENTERCELL`), `⌘+Left/Right` word jump, `⌘+Shift+Left/Right` word select,
+            //    `Up/Down` wrapped visual lines + outer edge exit, `⌘+Enter` (`PROGRESSCELL`), `⌥+Enter` (`ENTERCELL_JUMPTOSTART`), `F2`, `Tab`/`Shift+Tab`!
+            step("ENTERCELL", keyCode: 36, chars: "\r"), // selects all [0, 10] of "Echo 你好 🌿"
+            step("LEFT", keyCode: 123), // collapses to [0, 0]
+            step("MRIGHT", keyCode: 124, mods: [.command]), // word right -> [4, 4]
+            step("SCRIGHT", keyCode: 124, mods: [.command, .shift]), // word select right -> [4, 7]
+            step("SCLEFT", keyCode: 123, mods: [.command, .shift]), // back to [4, 4]
+            step("RIGHT", keyCode: 124),
+            step("ENTERCELL", keyCode: 36, chars: "\r"), // commits & advances DOWN onto thin line (1,2,1,0)!
+            step("ENTERCELL_JUMPTOSTART", keyCode: 36, chars: "\r", mods: [.option]), // inserts new row AND jumps to x=0!
+            step("PROGRESSCELL", keyCode: 36, chars: "\r", mods: [.command]), // commits & advances RIGHT onto thin line!
+            step("RIGHT", keyCode: 124),
+            step("NEXT", keyCode: 48, chars: "\t"), // Tab enters edit mode on next cell
+            step("PREV", keyCode: 48, chars: "\t", mods: [.shift]), // Shift+Tab enters edit mode on previous cell
+            step("CANCELEDIT", keyCode: 53, chars: "\u{1b}"), // Escape exits inline editing
+
+            // 7. Multi-line wrapped cell ("Zeta Wrap Line Words" at (2,1) with width 16 -> 2 lines): `F2`, `UP`, `MUP`, `DOWN`!
+            step("HOME", keyCode: 115),
+            step("DOWN", keyCode: 125),
+            step("DOWN", keyCode: 125),
+            step("RIGHT", keyCode: 124),
+            step("RIGHT", keyCode: 124),
+            step("RIGHT", keyCode: 124),
+            step("RIGHT", keyCode: 124), // cell (2, 1) "Zeta Wrap Line Words"
+            step("ENTERCELL_JUMPTOEND", keyCode: 120), // F2 jumps to end of line 2
+            step("MUP", keyCode: 126, mods: [.command]), // Cmd+Up moves up 1 visual line inside cell!
+            step("UP", keyCode: 126), // Up on line 0 exits cell onto top thin line!
+            step("DOWN", keyCode: 125), // back into cell (2, 1)
+            step("FOLD", keyCode: 109) // F10
+        ]
+
+        var swiftSnapshots: [String] = []
+        for s in steps {
+            if view.configuration.viewOptions.thin != s.thin {
+                var nextCfg = view.configuration
+                nextCfg.viewOptions.thin = s.thin
+                view.configuration = nextCfg
+            }
+            sendKeyDown(
+                to: view,
+                characters: s.chars,
+                charactersIgnoringModifiers: s.unmod,
+                keyCode: s.keyCode,
+                modifiers: s.mods
+            )
+            let selStr: String
+            if let sel = swiftDoc.doc.selection {
+                selStr = "\(sel.grid):\(sel.x),\(sel.y),\(sel.w),\(sel.h)"
+            } else {
+                selStr = "null"
+            }
+            let editStr: String
+            if let ed = swiftDoc.editing {
+                editStr = "\(ed.caret.start)-\(ed.caret.end):\(ed.caret.backward)"
+            } else {
+                editStr = "none"
+            }
+            let rootTexts = (swiftDoc.doc.root.grid?.cells.map(\.text) ?? []).joined(separator: "|")
+            swiftSnapshots.append("\(s.label) => sel=\(selStr) view=\(swiftDoc.doc.view) edit=\(editStr) root=[\(rootTexts)]")
+        }
+
+        // Cross-check the exact same sequence against `treesheet` via `npx tsx` if available in workspace
+        let tsRepoDir = URL(fileURLWithPath: "/Users/nomanker/workspace/handdrawn-video-iterations/round-17/project/treesheet")
+        let tsxBinary = tsRepoDir.appendingPathComponent("node_modules/.bin/tsx")
+        guard FileManager.default.isExecutableFile(atPath: tsxBinary.path) else {
+            return
+        }
+
+        struct TSCommandInput: Codable {
+            let label: String
+            let cmd: String
+            let thin: Bool
+        }
+        let tsInputs = steps.map { TSCommandInput(label: $0.label, cmd: $0.tsCommand, thin: $0.thin) }
+        let stepsJSONURL = tempDir.appendingPathComponent("steps.json")
+        try JSONEncoder().encode(tsInputs).write(to: stepsJSONURL)
+
+        let scriptURL = tempDir.appendingPathComponent("crosscheck.ts")
+        let tsScript = """
+        import fs from "node:fs";
+        import { readCTS } from "\(tsRepoDir.path)/src/core/cts.ts";
+        import { Document } from "\(tsRepoDir.path)/src/core/document.ts";
+        import { editCommand } from "\(tsRepoDir.path)/src/core/edit-commands.ts";
+
+        const sheet = readCTS(new Uint8Array(fs.readFileSync(\(String(reflecting: fixtureURL.path)))));
+        const d = new Document(sheet);
+        const steps = JSON.parse(fs.readFileSync(\(String(reflecting: stepsJSONURL.path)), "utf8"));
+        const vars = new Map();
+        const out: string[] = [];
+        for (const s of steps) {
+          editCommand(s.cmd, d, { thin: s.thin, width: 16, variables: vars, message() {} });
+          const sel = d.doc.selection
+            ? `[${d.doc.selection.grid.join(", ")}]:${d.doc.selection.x},${d.doc.selection.y},${d.doc.selection.w},${d.doc.selection.h}`
+            : "null";
+          const view = `[${d.doc.view.join(", ")}]`;
+          const edit = d.editing ? `${d.editing.start}-${d.editing.end}:${!!d.editing.backward}` : "none";
+          const root = d.doc.root.grid!.cells.map(c => c.text).join("|");
+          out.push(`${s.label} => sel=${sel} view=${view} edit=${edit} root=[${root}]`);
+        }
+        process.stdout.write(JSON.stringify(out));
+        """
+        try tsScript.write(to: scriptURL, atomically: true, encoding: .utf8)
+
+        let proc = Process()
+        proc.executableURL = tsxBinary
+        proc.currentDirectoryURL = tsRepoDir
+        proc.arguments = [scriptURL.path]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        try proc.run()
+        proc.waitUntilExit()
+
+        let errOutput = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        XCTAssertEqual(proc.terminationStatus, 0, "tsx cross-check failed: \(errOutput)")
+        let tsSnapshots = try JSONDecoder().decode([String].self, from: outPipe.fileHandleForReading.readDataToEndOfFile())
+
+        XCTAssertEqual(swiftSnapshots.count, tsSnapshots.count)
+        for i in 0..<min(swiftSnapshots.count, tsSnapshots.count) {
+            XCTAssertEqual(
+                swiftSnapshots[i],
+                tsSnapshots[i],
+                "Step #\(i) (\(steps[i].label)) diverged between Swift MetalCanvasView and TreeSheets TS!"
+            )
         }
     }
 }

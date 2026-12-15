@@ -719,31 +719,48 @@ enum WorkbenchFocusHelper {
         }
     }
 
-    static func restoreCanvasFocus(in explicitWindow: NSWindow? = nil, activeDocumentID: String? = nil) {
-        let performFocus: @MainActor () -> Void = {
-            guard let window = explicitWindow ?? NSApp.keyWindow ?? NSApp.mainWindow,
-                  let root = window.contentView else {
-                return
-            }
-            var metalCanvases: [MetalCanvasView] = []
-            var fallbackTextClients: [NSView] = []
-            collectCanvases(from: root, metalCanvases: &metalCanvases, fallbackTextClients: &fallbackTextClients)
-
-            let target: NSView? =
-                metalCanvases.first(where: { $0.configuration.isFocusedPane && (activeDocumentID == nil || $0.document.id == activeDocumentID) })
-                ?? metalCanvases.first(where: { activeDocumentID != nil && $0.document.id == activeDocumentID })
-                ?? metalCanvases.first(where: { $0.configuration.isFocusedPane })
-                ?? metalCanvases.first
-                ?? fallbackTextClients.first
-
-            if let target, window.firstResponder !== target {
-                window.makeFirstResponder(target)
-            }
+    static func activeMetalCanvas(in explicitWindow: NSWindow? = nil, activeDocumentID: String? = nil) -> MetalCanvasView? {
+        guard let window = explicitWindow ?? NSApp.keyWindow ?? NSApp.mainWindow,
+              let root = window.contentView else {
+            return nil
         }
+        var metalCanvases: [MetalCanvasView] = []
+        var fallbackTextClients: [NSView] = []
+        collectCanvases(from: root, metalCanvases: &metalCanvases, fallbackTextClients: &fallbackTextClients)
+        return metalCanvases.first(where: { $0.configuration.isFocusedPane && (activeDocumentID == nil || $0.document.id == activeDocumentID) })
+            ?? metalCanvases.first(where: { activeDocumentID != nil && $0.document.id == activeDocumentID })
+            ?? metalCanvases.first(where: { $0.configuration.isFocusedPane })
+            ?? metalCanvases.first
+    }
 
-        performFocus()
+    @discardableResult
+    static func focusCanvasSynchronously(in explicitWindow: NSWindow? = nil, activeDocumentID: String? = nil) -> Bool {
+        guard let window = explicitWindow ?? NSApp.keyWindow ?? NSApp.mainWindow,
+              let root = window.contentView else {
+            return false
+        }
+        var metalCanvases: [MetalCanvasView] = []
+        var fallbackTextClients: [NSView] = []
+        collectCanvases(from: root, metalCanvases: &metalCanvases, fallbackTextClients: &fallbackTextClients)
+
+        let target: NSView? =
+            metalCanvases.first(where: { $0.configuration.isFocusedPane && (activeDocumentID == nil || $0.document.id == activeDocumentID) })
+            ?? metalCanvases.first(where: { activeDocumentID != nil && $0.document.id == activeDocumentID })
+            ?? metalCanvases.first(where: { $0.configuration.isFocusedPane })
+            ?? metalCanvases.first
+            ?? fallbackTextClients.first
+
+        guard let target else { return false }
+        if window.firstResponder !== target {
+            return window.makeFirstResponder(target)
+        }
+        return true
+    }
+
+    static func restoreCanvasFocus(in explicitWindow: NSWindow? = nil, activeDocumentID: String? = nil) {
+        _ = focusCanvasSynchronously(in: explicitWindow, activeDocumentID: activeDocumentID)
         DispatchQueue.main.async {
-            performFocus()
+            _ = focusCanvasSynchronously(in: explicitWindow, activeDocumentID: activeDocumentID)
         }
     }
 }

@@ -3122,6 +3122,7 @@ final class WorkbenchState: ObservableObject {
 
     func runCommand(_ rawID: String, recursive: Bool = false) {
         guard !isTerminating else { return }
+        let normalized = normalizeCommandAlias(rawID)
         do {
             try dispatchCommand(rawID, recursive: recursive)
         } catch {
@@ -3131,6 +3132,29 @@ final class WorkbenchState: ObservableObject {
             syncLinkedViews(from: active)
         }
         bumpRevision()
+
+        // Match `workbench.ts:1275,1485`: return keyboard focus to the active canvas after toolbar/menu actions
+        // unless the command opened a modal dialog, print preview, Find/Replace input, or Formula Bar.
+        let keepsExternalFieldFocus: Set<String> = [
+            "FIND", "REPLACE", "FORMULABAR",
+            "OPENCELLCOLOR", "CELLCOLOR", "OPENTEXTCOLOR", "TEXTCOLOR",
+            "OPENBORDCOLOR", "BORDCOLOR", "OPENIMGDROPDOWN", "DDIMAGE",
+            "CLEARSEARCH", "CLEARREPLACE",
+            "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL"
+        ]
+        if !launchConfig.headless,
+           activeDialog == nil,
+           !showPrintPreview,
+           !keepsExternalFieldFocus.contains(normalized) {
+            if normalized == "SEARCHNEXT" || normalized == "SEARCHPREV" {
+                let inTextField = (mainWindow?.firstResponder is NSTextView) && !(mainWindow?.firstResponder is MetalCanvasView)
+                if !inTextField {
+                    focusActiveCanvas()
+                }
+            } else {
+                focusActiveCanvas()
+            }
+        }
     }
 
     private func normalizeCommandAlias(_ id: String) -> String {
@@ -3922,6 +3946,9 @@ final class WorkbenchState: ObservableObject {
             applyColor(settings.borderColor, target: .border, recursive: recursive)
             return
         case "AUP", "ADOWN", "ALEFT", "ARIGHT":
+            if let canvas = WorkbenchFocusHelper.activeMetalCanvas(in: mainWindow, activeDocumentID: doc.id) {
+                _ = canvas.scrollCanvasCommand(id)
+            }
             return
 
         default:

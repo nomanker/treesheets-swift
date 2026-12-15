@@ -38,6 +38,45 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "FOLDALL": "CTRL+SHIFT+F10",
         "UNFOLDALL": "CTRL+ALT+F10",
         "SELECTALL": "CTRL+A",
+        "NEXT": "TAB",
+        "PREV": "SHIFT+TAB",
+        "LEFT": "LEFT",
+        "RIGHT": "RIGHT",
+        "UP": "UP",
+        "DOWN": "DOWN",
+        "MLEFT": "CTRL+LEFT",
+        "MRIGHT": "CTRL+RIGHT",
+        "MUP": "CTRL+UP",
+        "MDOWN": "CTRL+DOWN",
+        "SLEFT": "SHIFT+LEFT",
+        "SRIGHT": "SHIFT+RIGHT",
+        "SUP": "SHIFT+UP",
+        "SDOWN": "SHIFT+DOWN",
+        "SROWS": "CTRL+SHIFT+B",
+        "SCLEFT": "CTRL+SHIFT+LEFT",
+        "SCRIGHT": "CTRL+SHIFT+RIGHT",
+        "SCOLS": "CTRL+SHIFT+A",
+        "SCUP": "CTRL+SHIFT+UP",
+        "SCDOWN": "CTRL+SHIFT+DOWN",
+        "CANCELEDIT": "ESC",
+        "ENTERCELL": "ENTER",
+        "ENTERCELL_JUMPTOSTART": "ALT+ENTER",
+        "PROGRESSCELL": "CTRL+ENTER",
+        "DELETE": "DEL",
+        "BACKSPACE": "BACK",
+        "DELETE_WORD": "CTRL+DEL",
+        "BACKSPACE_WORD": "CTRL+BACK",
+        "DELGRID": "SHIFT+DEL",
+        "HOME": "HOME",
+        "END": "END",
+        "CHOME": "CTRL+HOME",
+        "CEND": "CTRL+END",
+        "SHOME": "SHIFT+HOME",
+        "SEND": "SHIFT+END",
+        "AUP": "ALT+UP",
+        "ADOWN": "ALT+DOWN",
+        "ALEFT": "ALT+LEFT",
+        "ARIGHT": "ALT+RIGHT",
         "LINK": "F6",
         "LINKREV": "SHIFT+F6",
         "LINKIMG": "F7",
@@ -386,6 +425,34 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
     @objc private func handleMenuCommand(_ sender: NSMenuItem) {
         guard let cmd = sender.representedObject as? String else { return }
+
+        // Match `main.tsx:38-51`: when a FindBar, FormulaBar, or Dialog `NSTextView` field editor holds focus,
+        // route standard editing shortcuts (`CUT`, `COPY`, `PASTE`, `SELECTALL`, `UNDO`, `REDO`) to that text field!
+        if let responder = (NSApp.keyWindow ?? workbench.mainWindow)?.firstResponder as? NSTextView {
+            switch cmd {
+            case "CUT":
+                responder.cut(sender)
+                return
+            case "COPY":
+                responder.copy(sender)
+                return
+            case "PASTE":
+                responder.paste(sender)
+                return
+            case "SELECTALL":
+                responder.selectAll(sender)
+                return
+            case "UNDO":
+                responder.undoManager?.undo()
+                return
+            case "REDO":
+                responder.undoManager?.redo()
+                return
+            default:
+                break
+            }
+        }
+
         let recursive = NSEvent.modifierFlags.contains(.shift) && !sender.keyEquivalentModifierMask.contains(.shift)
         workbench.runCommand(cmd, recursive: recursive)
     }
@@ -429,9 +496,13 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         // Apply custom or default shortcut (`R058`, `R100`)
         let effective = workbench.effectiveShortcut(for: command)
         if !effective.isEmpty {
-            if let mapped = ShortcutManager.menuKeyEquivalent(for: effective) {
+            if ShortcutManager.shouldBindOnMainMenuItem(for: effective),
+               let mapped = ShortcutManager.menuKeyEquivalent(for: effective) {
                 resolvedKey = mapped.key
                 resolvedMods = mapped.modifiers
+            } else {
+                resolvedKey = ""
+                resolvedMods = []
             }
         } else if Self.defaultShortcuts[command] != nil {
             // Shortcut was explicitly cleared or reassigned to a different command (`R100`)
@@ -695,7 +766,31 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             .separator(),
             item("Select All", command: "SELECTALL"),
             .separator(),
+            item("Move Selection Left", command: "LEFT"),
+            item("Move Selection Right", command: "RIGHT"),
+            item("Move Selection Up", command: "UP"),
+            item("Move Selection Down", command: "DOWN"),
+            .separator(),
+            item("Move Cells Left", command: "MLEFT"),
+            item("Move Cells Right", command: "MRIGHT"),
+            item("Move Cells Up", command: "MUP"),
+            item("Move Cells Down", command: "MDOWN"),
+            .separator(),
+            item("Extend Selection Left", command: "SLEFT"),
+            item("Extend Selection Right", command: "SRIGHT"),
+            item("Extend Selection Up", command: "SUP"),
+            item("Extend Selection Down", command: "SDOWN"),
+            .separator(),
+            item("Extend Selection Full Rows", command: "SROWS"),
+            item("Extend Selection Rows Left", command: "SCLEFT"),
+            item("Extend Selection Rows Right", command: "SCRIGHT"),
+            .separator(),
+            item("Extend Selection Full Columns", command: "SCOLS"),
+            item("Extend Selection Columns Up", command: "SCUP"),
+            item("Extend Selection Columns Down", command: "SCDOWN"),
+            .separator(),
             item("Select Parent", command: "CANCELEDIT"),
+            item("Select First Child", command: "ENTERGRID"),
             .separator(),
             item("Jump to Matching Cell", command: "LINK"),
             item("Jump to Matching Cell (Reverse)", command: "LINKREV"),
@@ -753,8 +848,15 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         ]))
 
         menu.addItem(submenuItem("Text Editing", items: [
+            item("Cursor Left", command: "LEFT"),
+            item("Cursor Right", command: "RIGHT"),
+            item("Word Left", command: "MLEFT"),
+            item("Word Right", command: "MRIGHT"),
+            .separator(),
             item("Edit Cell", command: "ENTERCELL"),
             item("Edit Cell (Jump to End)", command: "ENTERCELL_JUMPTOEND"),
+            item("Progress to First Cell in New Row", command: "ENTERCELL_JUMPTOSTART"),
+            item("Progress to Next Cell on Right", command: "PROGRESSCELL"),
             item("Split Cell at Caret", command: "SPLITCELL")
         ]))
 

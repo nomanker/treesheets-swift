@@ -264,6 +264,40 @@ enum ShortcutManager {
         return (keyEq, mods)
     }
 
+    /// Returns `true` only when `normalizedCombo` is safe to bind directly as an AppKit `NSMenuItem.keyEquivalent`
+    /// without hijacking arrow/Enter/Tab/Escape/Backspace/Delete/Home/End/PageUp/PageDown keys from inline cell editing,
+    /// Chinese Pinyin IME composition, or FindBar/FormulaBar `NSTextView` field editors (`desktop/main.ts:494` parity).
+    static func shouldBindOnMainMenuItem(for normalizedCombo: String) -> Bool {
+        let norm = combo(normalizedCombo)
+        guard !norm.isEmpty else { return false }
+        let literalPlus = norm.hasSuffix("++") || norm == "+"
+        let prefix = literalPlus ? String(norm.dropLast()) : norm
+        var parts = prefix.split(separator: "+", omittingEmptySubsequences: true).map(String.init)
+        let keyToken: String
+        if literalPlus {
+            keyToken = "+"
+        } else {
+            guard let popped = parts.popLast() else { return false }
+            keyToken = popped
+        }
+
+        let canvasAndTextReservedKeys: Set<String> = [
+            "LEFT", "RIGHT", "UP", "DOWN",
+            "HOME", "END", "PGUP", "PGDN",
+            "INS", "INSERT", "DEL", "BACK",
+            "ESC", "TAB", "ENTER", "SPACE"
+        ]
+        if canvasAndTextReservedKeys.contains(keyToken) {
+            return false
+        }
+
+        let isFunctionKey = keyToken.hasPrefix("F") && Int(keyToken.dropFirst()) != nil
+        if isFunctionKey {
+            return true
+        }
+        return parts.contains("CTRL")
+    }
+
     /// Formats a normalized shortcut combo for human-readable macOS display (`⌘⇧F4`).
     static func displayString(for normalizedCombo: String) -> String {
         let norm = combo(normalizedCombo)

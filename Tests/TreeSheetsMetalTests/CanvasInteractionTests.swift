@@ -371,11 +371,14 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertEqual(doc.doc.cell(at: harryPath)?.text, "Harry 核验")
         XCTAssertTrue(doc.canUndo)
 
-        // Finish editing (Return), then re-enter editing and press Escape WITHOUT edits -> R001 must preserve "Harry 核验"!
+        // Finish editing (Return -> `ENTERCELL` commits and advances down onto thin line), then re-select `harryPath`,
+        // re-enter editing (Return), and press Escape WITHOUT edits -> R001 must preserve "Harry 核验"!
         sendKeyDown(to: view, characters: "\r", keyCode: 36)
         XCTAssertNil(doc.editing)
         XCTAssertEqual(doc.doc.cell(at: harryPath)?.text, "Harry 核验")
+        XCTAssertEqual(doc.doc.selection?.h, 0, "Return while inline editing must advance down onto the thin line (`ENTERCELL` parity)")
 
+        doc.choose(doc.doc.selectionFor(path: harryPath))
         sendKeyDown(to: view, characters: "\r", keyCode: 36)
         XCTAssertNotNil(doc.editing)
         XCTAssertEqual(doc.editing?.changed, false)

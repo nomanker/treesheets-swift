@@ -687,9 +687,10 @@ public final class CanvasInteractionController {
         let docRectToReveal: CGRect?
         if let edit = inlineEditRenderState(caretVisible: true),
            let editBox = TreeSheetsLayout.box(for: edit.cellPath, in: layoutRoot) {
+            let focusScalar = (document.editing?.caret.backward == true) ? edit.scalarStart : edit.scalarEnd
             let caret = TreeSheetsLayout.caretRect(
                 in: editBox,
-                scalarIndex: edit.scalarEnd,
+                scalarIndex: focusScalar,
                 options: configuration.viewOptions
             )
             docRectToReveal = caret.insetBy(dx: -8.0, dy: -6.0)
@@ -2326,6 +2327,7 @@ public final class CanvasInteractionController {
             }
             let layoutRoot = self.currentLayout()
             guard let box = TreeSheetsLayout.box(for: editPath, in: layoutRoot),
+                  box.textWidth != nil,
                   !box.lines.isEmpty else {
                 return nil
             }

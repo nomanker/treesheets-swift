@@ -191,61 +191,30 @@ private struct SplitDividerView: View {
     let fraction: Double
 
     @State private var isHovered: Bool = false
-    @FocusState private var isFocused: Bool
 
     var body: some View {
-        ZStack {
-            Rectangle()
-                .fill(
-                    (isHovered || isFocused)
-                        ? WorkbenchPalette.accent.opacity(0.45)
-                        : WorkbenchPalette.line
-                )
-
-            if isFocused {
-                Rectangle()
-                    .strokeBorder(WorkbenchPalette.accent, lineWidth: 1)
-            }
-        }
-        .contentShape(Rectangle())
-        .focusable()
-        .focused($isFocused)
-        .focusEffectDisabled()
-        .accessibilityElement()
-        .accessibilityLabel(localization.tr("Resize panes"))
-        .accessibilityValue("\(Int((fraction * 100.0).rounded()))%")
-        .onKeyPress(.leftArrow) {
-            guard isVerticalLine else { return .ignored }
-            workbench.nudgeSplit(at: splitPath, delta: -0.05)
-            return .handled
-        }
-        .onKeyPress(.rightArrow) {
-            guard isVerticalLine else { return .ignored }
-            workbench.nudgeSplit(at: splitPath, delta: 0.05)
-            return .handled
-        }
-        .onKeyPress(.upArrow) {
-            guard !isVerticalLine else { return .ignored }
-            workbench.nudgeSplit(at: splitPath, delta: -0.05)
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            guard !isVerticalLine else { return .ignored }
-            workbench.nudgeSplit(at: splitPath, delta: 0.05)
-            return .handled
-        }
-        .onHover { hovering in
-            isHovered = hovering
-            if hovering {
-                if isVerticalLine {
-                    NSCursor.resizeLeftRight.push()
+        Rectangle()
+            .fill(
+                isHovered
+                    ? WorkbenchPalette.accent.opacity(0.45)
+                    : WorkbenchPalette.line
+            )
+            .contentShape(Rectangle())
+            .accessibilityElement()
+            .accessibilityLabel(localization.tr("Resize panes"))
+            .accessibilityValue("\(Int((fraction * 100.0).rounded()))%")
+            .onHover { hovering in
+                isHovered = hovering
+                if hovering {
+                    if isVerticalLine {
+                        NSCursor.resizeLeftRight.push()
+                    } else {
+                        NSCursor.resizeUpDown.push()
+                    }
                 } else {
-                    NSCursor.resizeUpDown.push()
+                    NSCursor.pop()
                 }
-            } else {
-                NSCursor.pop()
             }
-        }
     }
 }
 
@@ -255,7 +224,6 @@ private struct NotebookPaneView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
     let group: TabGroup
-    @FocusState private var focusedTabID: String?
 
     private var groupAnchorID: String {
         group.tabs.first ?? group.selected
@@ -411,24 +379,7 @@ private struct NotebookPaneView: View {
                                 doc: doc,
                                 isSelectedInGroup: group.selected == doc.id,
                                 isFocusedPane: isFocusedPane,
-                                insertIndicator: chipInsert,
-                                focusedTabID: $focusedTabID,
-                                onSelectNeighbor: { delta in
-                                    guard !tabs.isEmpty else { return }
-                                    let anchorID = focusedTabID ?? group.selected
-                                    let baseIndex = tabs.firstIndex(where: { $0.id == anchorID }) ?? index
-                                    let nextIndex: Int
-                                    if delta == Int.min {
-                                        nextIndex = 0
-                                    } else if delta == Int.max {
-                                        nextIndex = tabs.count - 1
-                                    } else {
-                                        nextIndex = (baseIndex + tabs.count + delta) % tabs.count
-                                    }
-                                    let targetDoc = tabs[nextIndex]
-                                    focusedTabID = targetDoc.id
-                                    workbench.activateDocument(targetDoc, focusCanvas: false)
-                                }
+                                insertIndicator: chipInsert
                             )
                             .id("tab-\(doc.id)")
                         }
@@ -578,8 +529,6 @@ private struct TabChipView: View {
     let isSelectedInGroup: Bool
     let isFocusedPane: Bool
     let insertIndicator: TabDropPosition?
-    var focusedTabID: FocusState<String?>.Binding
-    let onSelectNeighbor: (Int) -> Void
 
     @State private var chipWidth: CGFloat = 100
     @State private var closeHovered: Bool = false
@@ -605,7 +554,7 @@ private struct TabChipView: View {
             }
 
             Button {
-                workbench.activateDocument(doc)
+                workbench.activateDocument(doc, focusCanvas: true)
             } label: {
                 Text(titleText)
                     .font(.system(size: 12, weight: .regular))
@@ -616,37 +565,9 @@ private struct TabChipView: View {
                     .padding(.vertical, 3)
             }
             .buttonStyle(.plain)
-            .focused(focusedTabID, equals: doc.id)
+            .focusable(false)
             .accessibilityLabel(titleText)
             .accessibilityAddTraits(isSelectedInGroup ? .isSelected : [])
-            .onKeyPress(.leftArrow) {
-                onSelectNeighbor(-1)
-                return .handled
-            }
-            .onKeyPress(.rightArrow) {
-                onSelectNeighbor(1)
-                return .handled
-            }
-            .onKeyPress(.upArrow) {
-                onSelectNeighbor(-1)
-                return .handled
-            }
-            .onKeyPress(.downArrow) {
-                onSelectNeighbor(1)
-                return .handled
-            }
-            .onKeyPress(.home) {
-                onSelectNeighbor(Int.min)
-                return .handled
-            }
-            .onKeyPress(.end) {
-                onSelectNeighbor(Int.max)
-                return .handled
-            }
-            .onKeyPress(.escape) {
-                workbench.focusActiveCanvas()
-                return .handled
-            }
 
             Button {
                 workbench.closeTabFromTabBar(doc)
