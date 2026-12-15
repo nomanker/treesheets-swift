@@ -87,6 +87,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
     public static let focusActiveCanvasNotification = Notification.Name.treeSheetsFocusActiveCanvas
     public static let structuredPasteboardType = NSPasteboard.PasteboardType("com.treesheets.cts")
     private static var lastInProcessClipboard: StructuredClipboard? = nil
+    private static var lastInProcessClipboardChangeCount: Int? = nil
+    private static var lastInProcessClipboardMatchesText: Bool = false
 
     private static let caretBlinkInterval: CFTimeInterval = 0.500
     private static let caretSolidAfterTypingDuration: CFTimeInterval = 0.520
@@ -2077,6 +2079,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             return nil
         }
         Self.lastInProcessClipboard = clip
+        Self.lastInProcessClipboardChangeCount = nil
+        Self.lastInProcessClipboardMatchesText = true
         let ctsData = try? TreeSheetsCTS.writeCTS(clip.sheet)
 
         if let single = document.one,
@@ -2201,19 +2205,24 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         .copy
     }
 
-    public func copyToPasteboard(mode: CopyMode = .normal) {
-        let pb = NSPasteboard.general
-        if mode == .normal, let edit = document.editing {
-            guard let cell = document.one, edit.caret.start < edit.caret.end else {
+    public func copyToPasteboard(mode: CopyMode = .normal, pasteboard pb: NSPasteboard = .general) {
+        if mode == .normal, document.editing != nil {
+            guard let rangeCopy = document.copyEditingTextRange() else {
                 return
             }
-            let ns = cell.text as NSString
-            let loc = max(0, min(ns.length, edit.caret.start))
-            let len = max(0, min(ns.length - loc, edit.caret.end - loc))
-            guard len > 0 else { return }
-            let slice = ns.substring(with: NSRange(location: loc, length: len))
             pb.clearContents()
-            pb.setString(slice, forType: .string)
+            if let richClip = rangeCopy.richClipboard {
+                if let ctsBytes = try? TreeSheetsCTS.writeCTS(richClip.sheet) {
+                    pb.setData(ctsBytes, forType: Self.structuredPasteboardType)
+                }
+                pb.setString(richClip.text, forType: .string)
+                Self.lastInProcessClipboard = richClip
+                Self.lastInProcessClipboardChangeCount = pb.changeCount
+                Self.lastInProcessClipboardMatchesText = true
+            } else {
+                pb.setString(rangeCopy.text, forType: .string)
+                Self.lastInProcessClipboardMatchesText = false
+            }
             return
         }
 
@@ -2228,12 +2237,13 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         // `upstream/src/document.h:1181-1196`: `A_COPYCT` clears the cell clipboard and writes plain text only.
         if mode == .continuousText {
             Self.lastInProcessClipboard = nil
+            Self.lastInProcessClipboardChangeCount = nil
+            Self.lastInProcessClipboardMatchesText = false
             pb.clearContents()
             pb.setString(clip.text, forType: .string)
             return
         }
 
-        Self.lastInProcessClipboard = clip
         pb.clearContents()
         if let ctsBytes = try? TreeSheetsCTS.writeCTS(clip.sheet) {
             pb.setData(ctsBytes, forType: Self.structuredPasteboardType)
@@ -2255,21 +2265,29 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
                 pb.setData(tiff, forType: .tiff)
             }
         }
+        Self.lastInProcessClipboard = clip
+        Self.lastInProcessClipboardChangeCount = pb.changeCount
+        Self.lastInProcessClipboardMatchesText = true
     }
 
-    public func cutToPasteboard() {
-        let pb = NSPasteboard.general
-        if let edit = document.editing {
-            guard let cell = document.one, edit.caret.start < edit.caret.end else {
+    public func cutToPasteboard(pasteboard pb: NSPasteboard = .general) {
+        if document.editing != nil {
+            guard let rangeCopy = document.copyEditingTextRange() else {
                 return
             }
-            let ns = cell.text as NSString
-            let loc = max(0, min(ns.length, edit.caret.start))
-            let len = max(0, min(ns.length - loc, edit.caret.end - loc))
-            guard len > 0 else { return }
-            let slice = ns.substring(with: NSRange(location: loc, length: len))
             pb.clearContents()
-            pb.setString(slice, forType: .string)
+            if let richClip = rangeCopy.richClipboard {
+                if let ctsBytes = try? TreeSheetsCTS.writeCTS(richClip.sheet) {
+                    pb.setData(ctsBytes, forType: Self.structuredPasteboardType)
+                }
+                pb.setString(richClip.text, forType: .string)
+                Self.lastInProcessClipboard = richClip
+                Self.lastInProcessClipboardChangeCount = pb.changeCount
+                Self.lastInProcessClipboardMatchesText = true
+            } else {
+                pb.setString(rangeCopy.text, forType: .string)
+                Self.lastInProcessClipboardMatchesText = false
+            }
             document.eraseText(before: true, word: false)
             resetCaretBlinkSolid()
             notifyDocumentMutatedAndRender()
@@ -2279,7 +2297,6 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         guard let clip = try? document.cutSelection(viewOptions: configuration.viewOptions) else {
             return
         }
-        Self.lastInProcessClipboard = clip
         pb.clearContents()
         if let ctsBytes = try? TreeSheetsCTS.writeCTS(clip.sheet) {
             pb.setData(ctsBytes, forType: Self.structuredPasteboardType)
@@ -2288,6 +2305,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             pb.setString(clip.htmlFragment, forType: .html)
         }
         pb.setString(clip.text, forType: .string)
+        Self.lastInProcessClipboard = clip
+        Self.lastInProcessClipboardChangeCount = pb.changeCount
+        Self.lastInProcessClipboardMatchesText = true
         controller.revealSelection(animated: true)
         resetCaretBlinkSolid()
         notifyDocumentMutatedAndRender()
@@ -2296,6 +2316,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
     public func pasteFromPasteboard(
         styleOnly: Bool = false,
         forceTable: Bool = false,
+        plainTextOnly: Bool = false,
         pasteboard pb: NSPasteboard = .general
     ) {
 
@@ -2321,11 +2342,37 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
                 }
                 return
             }
-            if let raw = pb.string(forType: .string), !raw.isEmpty {
-                let normalized = raw
-                    .replacingOccurrences(of: "\r\n", with: "\n")
-                    .replacingOccurrences(of: "\r", with: "\n")
-                document.typeText(normalized)
+            let plainStr = pb.string(forType: .string)
+            if !plainTextOnly {
+                var richSheet: Sheet? = nil
+                if let inProc = Self.lastInProcessClipboard,
+                   Self.lastInProcessClipboardMatchesText,
+                   Self.lastInProcessClipboardChangeCount == pb.changeCount {
+                    richSheet = inProc.sheet
+                } else if let ctsData = pb.data(forType: Self.structuredPasteboardType),
+                          let sheet = try? TreeSheetsCTS.readCTS(ctsData) {
+                    richSheet = sheet
+                } else if let inProc = Self.lastInProcessClipboard,
+                          Self.lastInProcessClipboardMatchesText,
+                          let plainStr,
+                          plainStr == inProc.text {
+                    richSheet = inProc.sheet
+                }
+                if let richSheet,
+                   let grid = richSheet.root.grid,
+                   grid.cells.count == 1,
+                   let single = grid.cells.first,
+                   single.grid == nil,
+                   !single.text.isEmpty,
+                   document.pasteRichTextInEditor(from: single, sourceImages: richSheet.images) {
+                    controller.revealSelection(animated: true)
+                    resetCaretBlinkSolid()
+                    notifyDocumentMutatedAndRender()
+                    return
+                }
+            }
+            if let raw = plainStr, !raw.isEmpty {
+                document.typeText(raw)
                 controller.revealSelection(animated: true)
                 resetCaretBlinkSolid()
                 notifyDocumentMutatedAndRender()
@@ -2334,6 +2381,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         }
 
         if !forceTable,
+           !plainTextOnly,
            let ctsData = pb.data(forType: Self.structuredPasteboardType),
            let sheet = try? TreeSheetsCTS.readCTS(ctsData) {
             try? document.pasteSheet(sheet)
@@ -2343,9 +2391,11 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         }
 
         let plainText = pb.string(forType: .string)
-        if (plainText == nil || plainText?.isEmpty == true),
+        if !forceTable,
+           !plainTextOnly,
+           (plainText == nil || plainText?.isEmpty == true),
            let (imgData, imgScale) = Self.readImageWithScale(from: pb),
-           let pic = Self.decodePicture(from: imgData, scale: imgScale) {
+           let pic = Self.decodePicture(from: imgData, scale: imgScale, defaultJPEG: configuration.defaultJPEG) {
             document.putPicture(pic)
             if let inserted = document.lastInsertedPicture {
                 delegate?.canvas(document, didInsertPicture: inserted)
@@ -2355,10 +2405,13 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         }
 
         if let plainText, !plainText.isEmpty {
+            let matchingClip: StructuredClipboard? = (!plainTextOnly && Self.lastInProcessClipboardMatchesText)
+                ? Self.lastInProcessClipboard
+                : nil
             try? document.paste(
                 text: plainText,
                 forceTable: forceTable,
-                structuredClipboard: Self.lastInProcessClipboard
+                structuredClipboard: matchingClip
             )
             controller.revealSelection(animated: true)
             resetCaretBlinkSolid()
@@ -2778,22 +2831,34 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         return (data, scaleFactor)
     }
 
-    public static func decodePicture(from imageData: Data, scale rawScale: Double = 1.0) -> TreeSheetsCore.Picture? {
+    public static func decodePicture(
+        from imageData: Data,
+        scale rawScale: Double = 1.0,
+        defaultJPEG: Bool = false
+    ) -> TreeSheetsCore.Picture? {
         guard imageData.count >= 4 else { return nil }
         let scale = (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
         let b0 = imageData[imageData.startIndex]
         let b1 = imageData[imageData.startIndex + 1]
         if b0 == 0x89 && b1 == 0x50 {
-            return Picture(format: .png, scale: scale, bytes: imageData)
+            if !defaultJPEG {
+                return Picture(format: .png, scale: scale, bytes: imageData)
+            }
+            guard let rgba = try? TreeSheetsImageResampler.decodeRGBA(imageData),
+                  let jpegBytes = try? TreeSheetsImageResampler.encode(rgba, format: .jpeg) else {
+                return nil
+            }
+            return Picture(format: .jpeg, scale: scale, bytes: jpegBytes)
         }
         if b0 == 0xff && b1 == 0xd8 {
             return Picture(format: .jpeg, scale: scale, bytes: imageData)
         }
+        let targetFormat: PictureFormat = defaultJPEG ? .jpeg : .png
         guard let rgba = try? TreeSheetsImageResampler.decodeRGBA(imageData),
-              let pngBytes = try? TreeSheetsImageResampler.encode(rgba, format: .png) else {
+              let encodedBytes = try? TreeSheetsImageResampler.encode(rgba, format: targetFormat) else {
             return nil
         }
-        return Picture(format: .png, scale: scale, bytes: pngBytes)
+        return Picture(format: targetFormat, scale: scale, bytes: encodedBytes)
     }
 
     // MARK: - Native macOS Accessibility (NSAccessibility)

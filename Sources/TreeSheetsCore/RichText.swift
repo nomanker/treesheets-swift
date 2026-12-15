@@ -70,6 +70,101 @@ public enum TreeSheetsRichText {
         return out
     }
 
+    /// Matches `Text::Rich()` (`upstream/src/text.h:69`): true when any inline style runs or hyperlinks exist.
+    public static func isRich(_ cell: Cell) -> Bool {
+        !cell.runs.isEmpty || !cell.links.isEmpty
+    }
+
+    /// Matches `Text::FilterControls` (`upstream/src/text.h:24-29`): replaces every control scalar (`< 0x20`)
+    /// 1-for-1 with ASCII space `' '` so Unicode scalar rich-text offsets stay aligned.
+    public static func filterControls(_ text: String) -> String {
+        cleanTreeSheetsText(text)
+    }
+
+    /// Calls `body(start, length, style, color)` for consecutive Unicode-scalar segments covering `[start, start + length)`
+    /// (`upstream/src/text.h:386-421` `Text::ForEachSegment`). Uncovered segments emit `(cell.style, nil)`.
+    public static func forEachSegment(
+        in cell: Cell,
+        start: Int,
+        length: Int,
+        _ body: (_ start: Int, _ length: Int, _ style: UInt32, _ color: UInt32?) -> Void
+    ) {
+        let total = cell.text.unicodeScalars.count
+        var pos = max(0, min(total, start))
+        let end = max(pos, min(total, start + max(0, length)))
+        for run in cell.runs {
+            let runEnd = run.start + run.length
+            if runEnd <= pos { continue }
+            if run.start >= end { break }
+            if run.start > pos {
+                body(pos, run.start - pos, cell.style, nil)
+                pos = run.start
+            }
+            let segEnd = min(runEnd, end)
+            if segEnd > pos {
+                body(pos, segEnd - pos, run.style, run.color)
+                pos = segEnd
+            }
+        }
+        if pos < end {
+            body(pos, end - pos, cell.style, nil)
+        }
+    }
+
+    /// Mirrors `Document::CopyTextRange()` (`upstream/src/document.h:1128-1146`):
+    /// slices `[utf16Start, utf16End)` out of `cell` preserving runs & hyperlinks rebased to `[0, sliceLen)`,
+    /// returning `nil` if the range is empty or contains no rich runs/links.
+    public static func sliceRichCell(_ cell: Cell, utf16Start: Int, utf16End: Int) -> Cell? {
+        guard isRich(cell) else { return nil }
+        let utf16Len = cell.text.utf16.count
+        let loUTF16 = max(0, min(utf16Len, min(utf16Start, utf16End)))
+        let hiUTF16 = max(loUTF16, min(utf16Len, max(utf16Start, utf16End)))
+        let fromScalar = TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: loUTF16)
+        let toScalar = TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: hiUTF16)
+        let totalScalars = cell.text.unicodeScalars.count
+        guard fromScalar < toScalar else { return nil }
+
+        var sliced = cell
+        if toScalar < totalScalars {
+            replaceText(&sliced, start: toScalar, length: totalScalars - toScalar, inserted: "", typing: false)
+        }
+        if fromScalar > 0 {
+            replaceText(&sliced, start: 0, length: fromScalar, inserted: "", typing: false)
+        }
+        guard isRich(sliced) else { return nil }
+        sliced.type = 0 // CT_DATA
+        sliced.grid = nil
+        sliced.image = -1
+        sliced.note = ""
+        sliced.nodeId = nil
+        sliced.markdown = nil
+        return sliced
+    }
+
+    /// Mirrors `Text::OverlayRuns(int pos, const Text &src)` (`upstream/src/text.h:1330-1344`):
+    /// after `src.text` has been inserted into `dest` at Unicode scalar offset `pos`, overlays `src`'s
+    /// style segments (including `src.style` on gaps not covered by `src.runs`) and hyperlinks onto `dest`.
+    public static func overlayRuns(_ dest: inout Cell, at pos: Int, source src: Cell) {
+        let srcLen = src.text.unicodeScalars.count
+        guard srcLen > 0 else { return }
+        for link in src.links {
+            setLink(
+                &dest,
+                start: pos + link.start,
+                end: pos + link.start + link.length,
+                target: link.target,
+                internalLink: link.internalLink
+            )
+        }
+        forEachSegment(in: src, start: 0, length: srcLen) { segStart, segLen, style, color in
+            formatRange(&dest, start: pos + segStart, end: pos + segStart + segLen) { run in
+                run.style = style
+                run.color = color
+            }
+        }
+        normalizeRuns(&dest)
+    }
+
     /// Validates sorted, non-overlapping, non-empty, in-bounds run invariants (`upstream/src/textruns.h:71-78`).
     public static func validRuns(_ cell: Cell) -> Bool {
         let textLen = cell.text.unicodeScalars.count

@@ -850,7 +850,7 @@ final class WorkbenchState: ObservableObject {
     var lastPicture: TreeSheetsCore.Picture? = nil
     /// Records URLs/file paths launched by `BROWSE`, `BROWSEF`, and `openLinkTarget` (for status diagnostics & headless tests).
     private(set) var lastOpenedLinks: [String] = []
-    private var internalClipboard: (changeCount: Int, payload: StructuredClipboard)? = nil
+    private var internalClipboard: (changeCount: Int, payload: StructuredClipboard, matchesClipboard: Bool)? = nil
     private var periodicTimer: Timer? = nil
     private var lastAutoSaveCheckTime: Date = .distantPast
     private var pendingConflictPaths = Set<String>()
@@ -1016,6 +1016,7 @@ final class WorkbenchState: ObservableObject {
             hoverZoom: settings.hoverZoom,
             inverted: settings.inverted,
             flatCopy: settings.flatCopy,
+            defaultJPEG: settings.defaultJPEG,
             defaultColumnWidth: settings.defaultColumnWidth,
             isFocusedPane: doc.id == activeDocument?.id,
             revisionToken: revisionToken
@@ -2976,14 +2977,20 @@ final class WorkbenchState: ObservableObject {
     private func writeHTMLExport(_ result: HTMLExportResult, to htmlURL: URL) throws {
         let dir = htmlURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Self.writeDataAtomically(Data(result.page.utf8), to: htmlURL)
         for pic in result.images {
             let picName = TreeSheetsPictures.pictureName(pic)
             let picURL = dir.appendingPathComponent(picName)
             if picURL.standardizedFileURL.path != htmlURL.standardizedFileURL.path {
-                try Self.writeDataAtomically(pic.bytes, to: picURL)
+                do {
+                    try Self.writeDataAtomically(pic.bytes, to: picURL)
+                } catch {
+                    let msg = localization.tr("Error writing image file!")
+                    statusMessage = msg
+                    throw TreeSheetsError.corruptedFile(msg)
+                }
             }
         }
-        try Self.writeDataAtomically(Data(result.page.utf8), to: htmlURL)
     }
 
     func renderVectorSVGString(
@@ -3139,18 +3146,32 @@ final class WorkbenchState: ObservableObject {
     // MARK: - System Clipboard (`SystemPasteboardControlling`) (`R006`, `R026`, `R027`, `R028`, `R068`, `R070`)
 
     func copyOrCutToSystemPasteboard(doc: SheetDocument, mode: CopyMode, isCut: Bool) throws {
-        // Match `main.tsx:38-53, 68`: plain `COPY` / `CUT` while inline-editing a cell copies/cuts only the selected text slice
-        // (`caret.start..<caret.end`, no-op when collapsed), whereas `COPYWI` / `COPYCT` always copy the cell selection.
-        if mode == .normal, let edit = doc.editing {
-            guard let cell = doc.one, edit.caret.start < edit.caret.end else {
+        // Match `upstream/src/document.h:1128-1145, 1197-1222` (`CopyTextRange`):
+        // plain `COPY` / `CUT` while inline-editing copies/cuts the selected text slice (`caret.start..<caret.end`,
+        // no-op when collapsed), retaining sliced rich runs & hyperlinks when rich, while `COPYWI`/`COPYCT` copy cells.
+        if mode == .normal, doc.editing != nil {
+            guard let rangeCopy = doc.copyEditingTextRange() else {
                 return
             }
-            let ns = cell.text as NSString
-            let loc = max(0, min(ns.length, edit.caret.start))
-            let len = max(0, min(ns.length - loc, edit.caret.end - loc))
-            guard len > 0 else { return }
-            let slice = ns.substring(with: NSRange(location: loc, length: len))
-            try pasteboard.writePlainText(slice)
+            if let richClip = rangeCopy.richClipboard {
+                let ctsTile = try? TreeSheetsCTS.writeCTS(richClip.sheet)
+                do {
+                    try pasteboard.writeRich(
+                        text: richClip.text,
+                        html: nil,
+                        ctsData: ctsTile
+                    )
+                } catch {
+                    // R027 / R028: fall back to plain text; if also rejected, throw before mutating clipboard or cutting.
+                    try pasteboard.writePlainText(richClip.text)
+                }
+                internalClipboard = (changeCount: pasteboard.changeCount, payload: richClip, matchesClipboard: true)
+            } else {
+                try pasteboard.writePlainText(rangeCopy.text)
+                if let existing = internalClipboard {
+                    internalClipboard = (changeCount: existing.changeCount, payload: existing.payload, matchesClipboard: false)
+                }
+            }
             if isCut {
                 doc.eraseText(before: true, word: false)
             }
@@ -3198,7 +3219,7 @@ final class WorkbenchState: ObservableObject {
                 // R028: If plain-text write is ALSO rejected, this throws BEFORE overwriting `internalClipboard` or cutting cells!
                 try pasteboard.writePlainText(clip.text)
             }
-            internalClipboard = (changeCount: pasteboard.changeCount, payload: clip)
+            internalClipboard = (changeCount: pasteboard.changeCount, payload: clip, matchesClipboard: true)
         }
 
         if isCut && doc.saveVersion == preCopyVersion && doc.doc.selection == preCopySelection {
@@ -3225,24 +3246,51 @@ final class WorkbenchState: ObservableObject {
             throw TreeSheetsError.invalidDimensions("No style to paste.")
         }
 
-        // Match `main.tsx:38-53, 68`: plain `PASTE` while inline-editing inserts plain text into the active inline editor,
-        // whereas `PASTESTYLE` and `PASTETSV` execute their full TreeSheets grid/style commands.
-        if commandID == "PASTE", doc.editing != nil {
-            if let raw = pasteboard.readString(), !raw.isEmpty {
-                let normalized = raw
-                    .replacingOccurrences(of: "\r\n", with: "\n")
-                    .replacingOccurrences(of: "\r", with: "\n")
-                doc.typeText(normalized)
-            }
-            return
-        }
-
         let forceTable = (commandID == "PASTETSV")
         let forcePlain = (commandID == "PASTETEXT")
         let plainStr = pasteboard.readString()
 
+        // Match `upstream/src/document.h:4233-4292` & `cell.h:594-612` & `text.h:1330-1356`:
+        // - `PASTETEXT` while inline-editing strips rich runs/links (`astext = true`) and inserts filtered plain text.
+        // - `PASTE` while inline-editing overlays rich runs/links when clipboard matches a rich substring or single cell,
+        //   otherwise inserts plain text filtered 1-for-1 via `Text::FilterControls`.
+        if (commandID == "PASTE" || commandID == "PASTETEXT"), doc.editing != nil {
+            if !forcePlain {
+                var richSheet: Sheet? = nil
+                if let internalClip = internalClipboard,
+                   internalClip.matchesClipboard,
+                   internalClip.changeCount == pasteboard.changeCount {
+                    richSheet = internalClip.payload.sheet
+                } else if let tileData = pasteboard.readCTSData(),
+                          let tileSheet = try? TreeSheetsCTS.readCTS(tileData) {
+                    richSheet = tileSheet
+                } else if let internalClip = internalClipboard,
+                          internalClip.matchesClipboard,
+                          let plainStr,
+                          plainStr == internalClip.payload.text,
+                          pasteboard.readImageData() == nil {
+                    richSheet = internalClip.payload.sheet
+                }
+                if let richSheet,
+                   let grid = richSheet.root.grid,
+                   grid.cells.count == 1,
+                   let single = grid.cells.first,
+                   single.grid == nil,
+                   !single.text.isEmpty,
+                   doc.pasteRichTextInEditor(from: single, sourceImages: richSheet.images) {
+                    return
+                }
+            }
+            if let raw = plainStr, !raw.isEmpty {
+                doc.typeText(raw)
+            }
+            return
+        }
+
         if !forceTable && !forcePlain {
-            if let internalClip = internalClipboard, internalClip.changeCount == pasteboard.changeCount {
+            if let internalClip = internalClipboard,
+               internalClip.matchesClipboard,
+               internalClip.changeCount == pasteboard.changeCount {
                 try doc.pasteSheet(internalClip.payload.sheet)
                 return
             }
@@ -3251,7 +3299,11 @@ final class WorkbenchState: ObservableObject {
                 try doc.pasteSheet(tileSheet)
                 return
             }
-            if let internalClip = internalClipboard, let plainStr, plainStr == internalClip.payload.text, pasteboard.readImageData() == nil {
+            if let internalClip = internalClipboard,
+               internalClip.matchesClipboard,
+               let plainStr,
+               plainStr == internalClip.payload.text,
+               pasteboard.readImageData() == nil {
                 try doc.pasteSheet(internalClip.payload.sheet)
                 return
             }
@@ -3264,9 +3316,14 @@ final class WorkbenchState: ObservableObject {
                 handleDroppedFiles(fileURLs, on: doc)
                 return
             }
-            // R068 & `upstream/src/macos.mm:4-41`: Import PNG/JPEG/TIFF bitmap with Retina scaleFactor when no plain text accompanies it.
+            // R068 & `upstream/src/document.h:4310-4333` & `macos.mm:4-41`:
+            // Import PNG/JPEG/TIFF clipboard bitmap with Retina scaleFactor, honoring `DEFAULTJPEG`.
             if (plainStr ?? "").isEmpty, let clipboardImage = pasteboard.readImageWithScale() {
-                let pic = try makePicture(fromImageData: clipboardImage.data, scale: clipboardImage.scale)
+                let pic = try makePicture(
+                    fromImageData: clipboardImage.data,
+                    scale: clipboardImage.scale,
+                    applyDefaultImageFormat: true
+                )
                 doc.putPicture(pic)
                 lastPicture = doc.lastInsertedPicture ?? pic
                 return
@@ -3278,13 +3335,18 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    func makePicture(fromImageData imageBytes: Data, scale rawScale: Double = 1.0) throws -> TreeSheetsCore.Picture {
+    func makePicture(
+        fromImageData imageBytes: Data,
+        scale rawScale: Double = 1.0,
+        applyDefaultImageFormat: Bool = false
+    ) throws -> TreeSheetsCore.Picture {
         let scale = (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
         let bytes = [UInt8](imageBytes)
         let isPNG = bytes.count >= 8 && bytes.prefix(8).elementsEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
         let isJPEG = bytes.count >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff
+        let preferJPEG = applyDefaultImageFormat && settings.defaultJPEG
 
-        if isPNG && !settings.defaultJPEG {
+        if isPNG && !preferJPEG {
             let pic = TreeSheetsCore.Picture(format: .png, scale: scale, bytes: imageBytes)
             let (w, h) = TreeSheetsPictures.pixels(pic)
             if w > 0 && h > 0 { return pic }
@@ -3296,7 +3358,7 @@ final class WorkbenchState: ObservableObject {
         }
 
         let rgba = try TreeSheetsImageResampler.decodeRGBA(imageBytes)
-        let targetFmt: PictureFormat = settings.defaultJPEG ? .jpeg : .png
+        let targetFmt: PictureFormat = preferJPEG ? .jpeg : .png
         let encoded = try TreeSheetsImageResampler.encode(rgba, format: targetFmt)
         return TreeSheetsCore.Picture(format: targetFmt, scale: scale, bytes: encoded)
     }
@@ -5109,9 +5171,13 @@ final class WorkbenchState: ObservableObject {
         let tempURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         do {
             try data.write(to: tempURL, options: [.withoutOverwriting])
-            if let fh = try? FileHandle(forWritingTo: tempURL) {
-                try? fh.synchronize()
+            let fh = try FileHandle(forWritingTo: tempURL)
+            do {
+                try fh.synchronize()
+                try fh.close()
+            } catch {
                 try? fh.close()
+                throw error
             }
             let rc = tempURL.path.withCString { srcPtr in
                 url.path.withCString { dstPtr in

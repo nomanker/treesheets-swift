@@ -2976,6 +2976,9 @@ final class AgentSocketServer {
         var targetSize = 0
         var targetRunColor: Any = NSNull()
         var targetImageName: Any = NSNull()
+        var targetImageFormat: Any = NSNull()
+        var targetImageScale: Any = NSNull()
+        var targetRuns: [[String: Any]] = []
         var targetLinks: [[String: Any]] = []
         if let p = targetPath, let c = doc.doc.cell(at: p) {
             targetText = c.text
@@ -2991,7 +2994,21 @@ final class AgentSocketServer {
                 targetRunColor = Int(firstColoredRun)
             }
             if c.image >= 0 && c.image < doc.doc.images.count {
-                targetImageName = TreeSheetsPictures.pictureName(doc.doc.images[c.image])
+                let pic = doc.doc.images[c.image]
+                targetImageName = TreeSheetsPictures.pictureName(pic)
+                targetImageFormat = String(pic.format.rawValue)
+                targetImageScale = pic.scale
+            }
+            targetRuns = c.runs.map { run in
+                var entry: [String: Any] = [
+                    "start": run.start,
+                    "length": run.length,
+                    "style": Int(run.style)
+                ]
+                if let col = run.color {
+                    entry["color"] = Int(col)
+                }
+                return entry
             }
             targetLinks = c.links.map {
                 [
@@ -3052,7 +3069,9 @@ final class AgentSocketServer {
             "MAKEBAKS": s.backupOnSave,
             "SHOWTBAR": s.showToolbar,
             "SHOWSBAR": s.showStatusBar,
-            "BOTTOMTABS": s.bottomTabs
+            "BOTTOMTABS": s.bottomTabs,
+            "DEFAULTJPEG": s.defaultJPEG,
+            "FLATCOPY": s.flatCopy
         ]
 
         let pasteboardSVGString: Any = {
@@ -3123,11 +3142,14 @@ final class AgentSocketServer {
             "imageCount": doc.doc.images.count,
             "cellImage": targetImageIndex,
             "cellImageName": targetImageName,
+            "cellImageFormat": targetImageFormat,
+            "cellImageScale": targetImageScale,
             "cellStyle": targetStyle,
             "cellType": targetType,
             "cellBackground": targetBackground,
             "cellColor": targetColor,
             "cellRunColor": targetRunColor,
+            "cellRuns": targetRuns,
             "cellSize": targetSize,
             "gridBorder": activeGridBorder,
             "gridColWidths": doc.grid?.widths ?? [],

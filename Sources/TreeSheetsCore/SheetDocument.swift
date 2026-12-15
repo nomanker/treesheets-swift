@@ -1881,6 +1881,108 @@ public final class SheetDocument {
         return StructuredClipboard(sheet: clipSheet, text: plainOut, htmlFragment: html)
     }
 
+    /// Mirrors `Document::CopyTextRange()` (`upstream/src/document.h:1128-1146`):
+    /// when inline-editing with a non-empty text range `[caret.start, caret.end)`, returns the plain substring
+    /// plus a single-cell rich `StructuredClipboard` (with `type = 0`, `grid = nil`, `image = -1`, `note = ""`,
+    /// `colwidth = 0`) if the sliced substring contains any rich runs or hyperlinks; returns `nil` if not editing
+    /// or the caret selection is collapsed.
+    public func copyEditingTextRange() -> (text: String, richClipboard: StructuredClipboard?)? {
+        guard let edit = editing, let cell = one else { return nil }
+        let utf16Len = cell.text.utf16.count
+        let loUTF16 = max(0, min(utf16Len, min(edit.caret.start, edit.caret.end)))
+        let hiUTF16 = max(loUTF16, min(utf16Len, max(edit.caret.start, edit.caret.end)))
+        let fromScalar = TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: loUTF16)
+        let toScalar = TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: hiUTF16)
+        guard fromScalar < toScalar else { return nil }
+
+        let scalars = Array(cell.text.unicodeScalars)
+        let slice = String(String.UnicodeScalarView(scalars[fromScalar..<toScalar]))
+        guard let richCell = TreeSheetsRichText.sliceRichCell(cell, utf16Start: loUTF16, utf16End: hiUTF16) else {
+            return (text: slice, richClipboard: nil)
+        }
+        var clipSheet = Sheet.makeEmpty(cols: 1, rows: 1)
+        clipSheet.root.grid?.widths = [0]
+        clipSheet.root.grid?.cells = [richCell]
+        clipSheet.images = []
+        clipSheet.tags = []
+        let richClip = StructuredClipboard(sheet: clipSheet, text: slice, htmlFragment: "")
+        return (text: slice, richClipboard: richClip)
+    }
+
+    /// Mirrors `Cell::Paste` + `Text::Insert` + `Text::OverlayRuns` (`upstream/src/cell.h:594-612`,
+    /// `upstream/src/text.h:1330-1356`) while inline-editing (`editing != nil`):
+    /// inserts `rawSource.text` at the current caret (replacing any active range selection) and overlays
+    /// `rawSource`'s inline runs (including cell-level `rawSource.style` on uncovered segments) and hyperlinks.
+    @discardableResult
+    public func pasteRichTextInEditor(from rawSource: Cell, sourceImages: [Picture] = []) -> Bool {
+        guard let editState = editing,
+              let path = onePath,
+              let s = doc.selection,
+              let g = grid,
+              var cell = doc.cell(at: path) else {
+            return false
+        }
+        let cleanedText = TreeSheetsRichText.filterControls(rawSource.text)
+        let hasImage = rawSource.image >= 0 && rawSource.image < sourceImages.count
+        guard !cleanedText.isEmpty || hasImage else { return false }
+
+        record(makeSnapshot(caret: editState, textEdit: true))
+        editing?.changed = true
+
+        let utf16Len = cell.text.utf16.count
+        let loUTF16 = max(0, min(utf16Len, min(editState.caret.start, editState.caret.end)))
+        let hiUTF16 = max(loUTF16, min(utf16Len, max(editState.caret.start, editState.caret.end)))
+        let startScalar = TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: loUTF16)
+        let endScalar = TreeSheetsTextNavigation.scalarOffset(in: cell.text, fromUTF16: hiUTF16)
+
+        let wasEmpty = cell.text.isEmpty
+        if wasEmpty {
+            if !rawSource.note.isEmpty {
+                cell.note = rawSource.note
+            }
+            if !cleanedText.isEmpty {
+                if cell.size == 0 {
+                    for (dx, dy) in [(0, 1), (1, 0), (0, -1), (-1, 0)] {
+                        let nx = max(0, min(g.cols - 1, s.x + dx))
+                        let ny = max(0, min(g.rows - 1, s.y + dy))
+                        let neighbor = g.cells[ny * g.cols + nx]
+                        if !neighbor.text.isEmpty {
+                            cell.size = neighbor.size
+                            break
+                        }
+                    }
+                }
+                cell.background = rawSource.background
+                cell.color = rawSource.color
+                cell.style = rawSource.style
+            }
+        }
+
+        if !cleanedText.isEmpty {
+            TreeSheetsRichText.replaceText(
+                &cell,
+                start: startScalar,
+                length: endScalar - startScalar,
+                inserted: cleanedText,
+                typing: true
+            )
+            if TreeSheetsRichText.isRich(rawSource) {
+                var overlaySource = rawSource
+                overlaySource.text = cleanedText
+                TreeSheetsRichText.overlayRuns(&cell, at: startScalar, source: overlaySource)
+            }
+        }
+
+        if hasImage {
+            cell.image = TreeSheetsPictures.pictureIndex(in: &doc, picture: sourceImages[rawSource.image])
+        }
+
+        doc.root.modifyCell(at: path) { $0 = cell }
+        let nextUTF16 = loUTF16 + cleanedText.utf16.count
+        editing?.caret = Caret(start: nextUTF16, end: nextUTF16, backward: false)
+        return true
+    }
+
     public func cutSelection(
         mode: CopyMode = .normal,
         viewOptions: ViewOptions = ViewOptions(),
@@ -1895,7 +1997,11 @@ public final class SheetDocument {
     /// Pastes a structured `Sheet` tile into this document, deduplicating referenced images (`R026`)
     /// and importing only tags actually displayed by the pasted cells (`R070`).
     public func pasteSheet(_ source: Sheet, mode: PasteMode? = nil) throws {
-        guard source.root.grid != nil else { return }
+        guard let srcGrid = source.root.grid else { return }
+        if editing != nil, srcGrid.cells.count == 1, let single = srcGrid.cells.first, single.grid == nil {
+            _ = pasteRichTextInEditor(from: single, sourceImages: source.images)
+            return
+        }
         try change {
             var rootCopy = source.root
             var imageIndexMap: [Int: Int] = [:]
