@@ -1,7 +1,7 @@
 # TreeSheets Swift + Metal — 1:1 UX Parity Iteration Roadmap
 
-Reference baseline: `/Users/nomanker/workspace/handdrawn-video-iterations/round-17/project/treesheet` (`TreeSheets TS` `fix/editor-reliability` + `design/macos-interface`).
-Supervisor cadence: **Every 30 minutes** (`*/30 * * * *`), merging verified branches, repackaging `release/TreeSheets.app`, and dispatching the next parity wave.
+Reference baseline (PRIMARY): **Original C++ TreeSheets `v2.24.14`** (`/Users/nomanker/workspace/handdrawn-video-iterations/round-17/project/treesheet/upstream/src/*`).
+Supervisor cadence: **Every 30 minutes** (`*/30 * * * *`), merging verified branches, repackaging `release/TreeSheets.app`, and dispatching the next C++-aligned parity wave.
 
 ## Wave 3 — Interactive Canvas Semantics & Native Workbench 1:1 UX Alignment (COMPLETED)
 
