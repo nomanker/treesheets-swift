@@ -1,0 +1,803 @@
+import Foundation
+
+public struct EditCommandOptions {
+    public var zoomTiny: (() -> Void)?
+    public var visualLines: (() -> [WrappedLine]?)?
+    public var shrink: Bool
+    public var recursive: Bool
+    public var thin: Bool
+    public var width: Int
+    public var variables: [String: Cell]
+    public var message: (String) -> Void
+
+    public init(
+        zoomTiny: (() -> Void)? = nil,
+        visualLines: (() -> [WrappedLine]?)? = nil,
+        shrink: Bool = true,
+        recursive: Bool = false,
+        thin: Bool = false,
+        width: Int = 80,
+        variables: [String: Cell] = [:],
+        message: @escaping (String) -> Void = { _ in }
+    ) {
+        self.zoomTiny = zoomTiny
+        self.visualLines = visualLines
+        self.shrink = shrink
+        self.recursive = recursive
+        self.thin = thin
+        self.width = width
+        self.variables = variables
+        self.message = message
+    }
+}
+
+public enum TreeSheetsEditCommands {
+    public static let styleBits: [String: UInt32] = [
+        "BOLD": 1,
+        "ITALIC": 2,
+        "TT": 4,
+        "UNDERLINE": 8,
+        "STRIKETHROUGH": 16
+    ]
+
+    public static let horizontalAlignCommands = ["ALIGNAUTO", "ALIGNLEFT", "ALIGNCENTER", "ALIGNRIGHT"]
+    public static let verticalAlignCommands = ["VALIGNAUTO", "ALIGNTOP", "ALIGNMIDDLE", "ALIGNBOTTOM"]
+    public static let cellTypeCommands = [
+        "MARKDATA", "MARKCODE", "MARKVARD", "MARKVIEWH", "MARKVARU", "MARKVIEWV", "MARKFORMULA"
+    ]
+
+    public static func keepsMultiSelection(_ id: String) -> Bool {
+        styleBits[id] != nil
+            || horizontalAlignCommands.contains(id)
+            || verticalAlignCommands.contains(id)
+            || id == "LASTCELLCOLOR"
+            || id == "LASTTEXTCOLOR"
+            || id == "LASTBORDCOLOR"
+    }
+
+    public static func textRange(in d: SheetDocument) -> (Int, Int)? {
+        guard let one = d.one,
+              let edit = d.editing,
+              edit.caret.start != edit.caret.end else {
+            return nil
+        }
+        return (
+            TreeSheetsTextNavigation.scalarOffset(in: one.text, fromUTF16: edit.caret.start),
+            TreeSheetsTextNavigation.scalarOffset(in: one.text, fromUTF16: edit.caret.end)
+        )
+    }
+
+    private static func parseArrowCommand(_ id: String) -> (prefix: String, direction: String)? {
+        for dir in ["LEFT", "RIGHT", "UP", "DOWN"] {
+            if id.hasSuffix(dir) {
+                let prefix = String(id.dropLast(dir.count))
+                if prefix == "" || prefix == "S" || prefix == "M" || prefix == "SC" {
+                    return (prefix, dir)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func isCaretHomeEndOrSelectAll(_ id: String) -> Bool {
+        switch id {
+        case "HOME", "END", "SHOME", "SEND", "CHOME", "CEND", "SELECTALL":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func nowMillis() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    @discardableResult
+    public static func execute(
+        _ id: String,
+        on d: SheetDocument,
+        options: inout EditCommandOptions
+    ) throws -> Bool {
+        switch id {
+        case "UNDO":
+            d.undo()
+            return true
+        case "REDO":
+            d.redo()
+            return true
+        case "ZOOMIN", "ZOOMOUT":
+            _ = d.zoom(id == "ZOOMIN" ? 1 : -1)
+            return true
+        case "CLRVIEW":
+            d.change {
+                func clearViews(in cell: inout Cell) {
+                    if cell.type == 3 || cell.type == 5 {
+                        let savedType = cell.type
+                        TreeSheetsGrids.clear(&cell)
+                        cell.type = savedType
+                    }
+                    if cell.grid != nil {
+                        for idx in cell.grid!.cells.indices {
+                            clearViews(in: &cell.grid!.cells[idx])
+                        }
+                    }
+                }
+                clearViews(in: &d.doc.root)
+            }
+            return true
+        case "EXECUTE":
+            var currentVars = options.variables
+            let messageFn = options.message
+            d.change {
+                let evalResult = TreeSheetsProgram.evaluate(in: &d.doc, previous: currentVars)
+                currentVars = evalResult.vars
+                if !evalResult.error.isEmpty {
+                    messageFn(evalResult.error)
+                    if let failedPath = evalResult.failedPath, !failedPath.isEmpty {
+                        d.reveal(failedPath)
+                    }
+                }
+            }
+            options.variables = currentVars
+            return true
+        default:
+            break
+        }
+
+        guard var s = d.doc.selection, let g = d.grid else {
+            return false
+        }
+        let c = d.one
+
+        if !keepsMultiSelection(id) && !d.extraSelections.isEmpty {
+            d.extraSelections = []
+        }
+
+        // Style toggles (`BOLD`, `ITALIC`, `TT`, `UNDERLINE`, `STRIKETHROUGH`)
+        if let bit = styleBits[id] {
+            let range = textRange(in: d)
+            d.formatCells(recursive: options.recursive && range == nil) { sheet, targets in
+                let allHaveStyle = targets.allSatisfy { entry in
+                    guard let cell = sheet.cell(at: entry.path) else { return true }
+                    return TreeSheetsRichText.hasStyle(cell, bit: bit, range: range)
+                }
+                let turnOn = !allHaveStyle
+                for entry in targets {
+                    sheet.root.modifyCell(at: entry.path) { cell in
+                        TreeSheetsRichText.setStyle(&cell, bit: bit, on: turnOn, range: range)
+                    }
+                }
+            }
+            return true
+        }
+
+        // Alignment commands
+        if horizontalAlignCommands.contains(id) || verticalAlignCommands.contains(id) {
+            let hIdx = horizontalAlignCommands.firstIndex(of: id)
+            let vIdx = verticalAlignCommands.firstIndex(of: id)
+            let now = nowMillis()
+            d.formatCells(recursive: options.recursive) { sheet, targets in
+                for entry in targets {
+                    sheet.root.modifyCell(at: entry.path) { cell in
+                        if let hIdx {
+                            cell.align = UInt8(hIdx)
+                        } else if let vIdx {
+                            cell.valign = UInt8(vIdx)
+                        }
+                        cell.edited = now
+                    }
+                }
+            }
+            return true
+        }
+
+        // Cell semantic type commands (`R005`, `R039`)
+        if let typeIdx = cellTypeCommands.firstIndex(of: id) {
+            let results: [CellPath: String]? = (id == "MARKFORMULA")
+                ? nil
+                : d.evaluatedFormulas(variables: options.variables)
+            try d.applyWithPath { k, path in
+                if k.type == 6, let frozen = results?[path] {
+                    TreeSheetsRichText.replaceText(
+                        &k,
+                        start: 0,
+                        length: k.text.unicodeScalars.count,
+                        inserted: frozen
+                    )
+                }
+                if id == "MARKCODE" && !TreeSheetsProgram.isOperation(k.text) {
+                    k.type = 0
+                } else {
+                    k.type = UInt8(typeIdx)
+                }
+                if k.type == 6 && !k.text.hasPrefix("=") {
+                    TreeSheetsRichText.replaceText(&k, start: 0, length: 0, inserted: "=")
+                }
+            }
+            return true
+        }
+
+        // Border spacing (`BORD0`...`BORD9`)
+        if id.count == 5 && id.hasPrefix("BORD"), let digit = Int(id.suffix(1)) {
+            d.change {
+                d.doc.root.modifyCell(at: s.grid) { owner in
+                    owner.grid?.spacing = digit + 1
+                }
+            }
+            return true
+        }
+
+        // Render style (`GS`, `BS`, `LS`, `V_GS`, `H_BS`, `TEXTGRID`, ...)
+        if id == "TEXTGRID" || ["GS", "BS", "LS", "V_GS", "V_BS", "V_LS", "H_GS", "H_BS", "H_LS"].contains(id) {
+            let firstSelected = c ?? d.doc.selectedCells().first
+            let nextVertical = !(firstSelected?.vertical ?? true)
+            let drawModes = ["GS", "BS", "LS"]
+            try d.apply(recursive: true) { k in
+                if id == "TEXTGRID" {
+                    k.vertical = nextVertical
+                } else {
+                    let suffix = String(id.suffix(2))
+                    if let drawIdx = drawModes.firstIndex(of: suffix) {
+                        k.draw = UInt8(drawIdx)
+                    }
+                    if id.count > 2 {
+                        k.vertical = id.hasPrefix("V")
+                    }
+                }
+            }
+            return true
+        }
+
+        // Caret movement when editing (`R032`, `R033`, `R034`) or grid arrow movement
+        let parsedArrow = parseArrowCommand(id)
+        if let c, var editState = d.editing, (parsedArrow != nil || isCaretHomeEndOrSelectAll(id)) {
+            let colWidth = (s.x >= 0 && s.x < g.widths.count) ? g.widths[s.x] : options.width
+            let stayedInCell = TreeSheetsTextNavigation.moveCaret(
+                in: c.text,
+                caret: &editState.caret,
+                command: id,
+                width: colWidth,
+                visualLines: options.visualLines
+            )
+            d.editing = editState
+            if !stayedInCell {
+                d.arrow(dx: 0, dy: id.hasSuffix("UP") ? -1 : 1, shift: false, thin: options.thin)
+            }
+            return true
+        }
+
+        if let arrow = parsedArrow {
+            let (dx, dy): (Int, Int)
+            switch arrow.direction {
+            case "LEFT": (dx, dy) = (-1, 0)
+            case "RIGHT": (dx, dy) = (1, 0)
+            case "UP": (dx, dy) = (0, -1)
+            default: (dx, dy) = (0, 1)
+            }
+
+            if arrow.prefix == "M" {
+                guard s.w > 0 && s.h > 0 else { return true }
+                d.change {
+                    guard var curGrid = d.doc.cell(at: s.grid)?.grid else { return }
+                    var indices: [Int] = (0..<(s.w * s.h)).map { idx in
+                        (s.y + (idx / s.w)) * curGrid.cols + s.x + (idx % s.w)
+                    }
+                    if dx + dy > 0 {
+                        indices.reverse()
+                    }
+                    var perm: [Int: Int] = Dictionary(uniqueKeysWithValues: (0..<curGrid.cells.count).map { ($0, $0) })
+                    var slotOwner = Array(0..<curGrid.cells.count)
+                    for i in indices {
+                        let j = (((i / curGrid.cols) + dy + curGrid.rows) % curGrid.rows) * curGrid.cols
+                            + (((i % curGrid.cols) + dx + curGrid.cols) % curGrid.cols)
+                        curGrid.cells.swapAt(i, j)
+                        slotOwner.swapAt(i, j)
+                    }
+                    for (newSlot, origSlot) in slotOwner.enumerated() {
+                        perm[origSlot] = newSlot
+                    }
+                    let nextX = (s.x + dx + curGrid.cols) % curGrid.cols
+                    let nextY = (s.y + dy + curGrid.rows) % curGrid.rows
+                    var nextSel = s
+                    if nextX + s.w <= curGrid.cols && nextY + s.h <= curGrid.rows {
+                        nextSel.x = nextX
+                        nextSel.y = nextY
+                    }
+                    d.doc.root.modifyCell(at: s.grid) { $0.grid = curGrid }
+                    d.doc.selection = nextSel
+                    if d.filtered != nil {
+                        var tracker = CellPathTracker(trackedSet: d.filtered)
+                        tracker.didPermuteIndices(in: s.grid, oldToNew: perm)
+                        d.updateFilteredWithinChange(tracker.trackedSet)
+                    }
+                }
+            } else if arrow.prefix == "SC" {
+                if dx != 0 {
+                    if dx < 0 {
+                        s.w += s.x
+                        s.x = 0
+                    } else {
+                        s.w = g.cols - s.x
+                    }
+                } else {
+                    if dy < 0 {
+                        s.h += s.y
+                        s.y = 0
+                    } else {
+                        s.h = g.rows - s.y
+                    }
+                }
+                d.doc.selection = s
+            } else {
+                d.arrow(dx: dx, dy: dy, shift: arrow.prefix == "S", thin: options.thin)
+            }
+            return true
+        }
+
+        // Width & text size step commands
+        if ["INCWIDTH", "DECWIDTH", "INCWIDTHNH", "DECWIDTHNH",
+            "INCSIZE", "DECSIZE", "INCSIZENH", "DECSIZENH"].contains(id) {
+            let kind: ResizeKind = id.contains("WIDTH") ? .width : .text
+            let steps = id.hasPrefix("INC") ? 1 : -1
+            let recursive = !id.hasSuffix("NH")
+            d.resize(kind, steps: steps, recursive: recursive)
+            return true
+        }
+
+        switch id {
+        case "RESETWIDTH":
+            let defaultWidth = max(5, options.width)
+            d.change {
+                d.doc.root.modifyCell(at: s.grid) { owner in
+                    guard owner.grid != nil else { return }
+                    let end = min(owner.grid!.widths.count, s.x + s.w)
+                    for col in max(0, s.x)..<end {
+                        owner.grid!.widths[col] = defaultWidth
+                    }
+                }
+            }
+
+        case "RESETSIZE":
+            try d.apply(recursive: true) { $0.size = 0 }
+
+        case "MINISIZE":
+            let shrink = options.shrink
+            d.change {
+                func applyMinisize(_ cell: inout Cell, depthFromOwner: Int) {
+                    if depthFromOwner > 0 {
+                        let shrinkBias = shrink ? (s.grid.count + 1 + depthFromOwner) : 0
+                        cell.size = Int32(8 - shrinkBias)
+                    }
+                    if cell.grid != nil {
+                        for idx in cell.grid!.cells.indices {
+                            applyMinisize(&cell.grid!.cells[idx], depthFromOwner: depthFromOwner + 1)
+                        }
+                    }
+                }
+                d.doc.root.modifyCell(at: s.grid) { owner in
+                    guard owner.grid != nil else { return }
+                    let cols = owner.grid!.cols
+                    for y in max(0, s.y)..<min(owner.grid!.rows, s.y + s.h) {
+                        for x in max(0, s.x)..<min(cols, s.x + s.w) {
+                            applyMinisize(&owner.grid!.cells[y * cols + x], depthFromOwner: 0)
+                        }
+                    }
+                }
+            }
+
+        case "ENTERGRID":
+            let hadGrid = (c?.grid != nil)
+            try d.enterGrid()
+            if hadGrid {
+                if let cb = options.zoomTiny {
+                    cb()
+                } else {
+                    d.zoomTiny(options: ViewOptions(shrink: options.shrink))
+                }
+            }
+
+        case "CANCELEDIT":
+            d.parent()
+
+        case "ENTERCELL", "ENTERCELL_JUMPTOSTART", "ENTERCELL_JUMPTOEND", "PROGRESSCELL":
+            if d.editing != nil {
+                d.arrow(
+                    dx: (id == "PROGRESSCELL") ? 1 : 0,
+                    dy: (id != "PROGRESSCELL") ? 1 : 0,
+                    shift: false,
+                    thin: options.thin
+                )
+            } else {
+                d.begin(
+                    id.hasSuffix("END") ? .end : .all,
+                    insert: nil,
+                    first: id == "ENTERCELL_JUMPTOSTART"
+                )
+            }
+
+        case "NEXT", "PREV":
+            try d.next(backwards: id == "PREV")
+
+        case "SCOLS":
+            s.y = 0
+            s.h = g.rows
+            d.doc.selection = s
+
+        case "SROWS":
+            s.x = 0
+            s.w = g.cols
+            d.doc.selection = s
+
+        case "SELECTALL":
+            d.choose(GridSelection(grid: s.grid, x: 0, y: 0, w: g.cols, h: g.rows))
+
+        case "HOME", "CHOME", "END", "CEND":
+            let atEnd = id.hasSuffix("END")
+            d.choose(GridSelection(
+                grid: s.grid,
+                x: atEnd ? (g.cols - 1) : 0,
+                y: atEnd ? (g.rows - 1) : 0,
+                w: 1,
+                h: 1
+            ))
+
+        case "DELETE", "BACKSPACE", "DELETE_WORD", "BACKSPACE_WORD":
+            if d.editing != nil {
+                d.eraseText(before: id.hasPrefix("BACKSPACE"), word: id.hasSuffix("_WORD"))
+            } else if !id.hasSuffix("_WORD") {
+                d.eraseCells(before: id == "BACKSPACE")
+            }
+
+        case "DELGRID":
+            try d.apply { $0.grid = nil }
+
+        case "WRAP":
+            try d.change {
+                var tracker = CellPathTracker(trackedSet: d.filtered)
+                try TreeSheetsGrids.wrap(in: &d.doc, tracker: &tracker)
+                if let tracked = tracker.trackedSet {
+                    d.updateFilteredWithinChange(tracked)
+                }
+            }
+            d.begin(.end)
+
+        case "COLLAPSE":
+            if s.w * s.h < 2 {
+                throw TreeSheetsError.invalidDimensions("More than one cell must be selected.")
+            }
+            let allSelected = d.doc.selectedCells(recursive: true)
+            if !allSelected.contains(where: { !$0.text.isEmpty || $0.image >= 0 || !$0.note.isEmpty }) {
+                throw TreeSheetsError.invalidDimensions("There is no content to collapse.")
+            }
+            try d.change {
+                guard let curGrid = d.doc.cell(at: s.grid)?.grid else { return }
+                let firstPath = s.grid + [s.y * curGrid.cols + s.x]
+                var joinedParts: [String] = []
+                for y in s.y..<(s.y + s.h) {
+                    for x in s.x..<(s.x + s.w) {
+                        let topIdx = y * curGrid.cols + x
+                        let topPath = s.grid + [topIdx]
+                        curGrid.cells[topIdx].walk(prefix: topPath) { child, path in
+                            if path != firstPath && !child.text.isEmpty {
+                                joinedParts.append(child.text)
+                            }
+                        }
+                    }
+                }
+                let joined = joinedParts.joined(separator: " ")
+                d.doc.root.modifyCell(at: s.grid) { owner in
+                    guard owner.grid != nil else { return }
+                    let cols = owner.grid!.cols
+                    let firstIdx = s.y * cols + s.x
+                    if !joined.isEmpty {
+                        owner.grid!.cells[firstIdx].text += " " + joined
+                    }
+                    for y in s.y..<(s.y + s.h) {
+                        for x in s.x..<(s.x + s.w) {
+                            let idx = y * cols + x
+                            if idx != firstIdx {
+                                TreeSheetsGrids.clear(&owner.grid!.cells[idx])
+                            }
+                        }
+                    }
+                }
+                d.doc.selection = GridSelection(
+                    grid: s.grid,
+                    x: s.x + (s.w > 1 ? 1 : 0),
+                    y: s.y + (s.h > 1 ? 1 : 0),
+                    w: s.w - (s.w > 1 ? 1 : 0),
+                    h: s.h - (s.h > 1 ? 1 : 0)
+                )
+                var tracker = CellPathTracker(trackedSet: d.filtered)
+                _ = try TreeSheetsGrids.removeCells(in: &d.doc, tracker: &tracker)
+                if let tracked = tracker.trackedSet {
+                    d.updateFilteredWithinChange(tracked)
+                }
+                d.doc.selection = GridSelection(grid: s.grid, x: s.x, y: s.y, w: 1, h: 1)
+            }
+
+        case "TOGGLECHECK", "CHECKCLICK":
+            let group = d.doc.selectedCells(recursive: false)
+            let isBox: (Cell) -> Bool = { cell in
+                cell.text.hasPrefix("☐") || cell.text.hasPrefix("☑")
+            }
+            let all = !group.isEmpty && group.allSatisfy(isBox)
+            let checked = !group.isEmpty && group.allSatisfy { $0.text.hasPrefix("☑") }
+            try d.apply { k in
+                if !all {
+                    if !isBox(k) {
+                        TreeSheetsRichText.replaceText(&k, start: 0, length: 0, inserted: "☐ ")
+                    }
+                } else if checked && id != "CHECKCLICK" {
+                    let scalars = Array(k.text.unicodeScalars)
+                    let removeLen = (scalars.count > 1 && scalars[1] == " ") ? 2 : 1
+                    TreeSheetsRichText.replaceText(&k, start: 0, length: removeLen, inserted: "")
+                } else {
+                    TreeSheetsRichText.replaceText(&k, start: 0, length: 1, inserted: checked ? "☐" : "☑")
+                }
+            }
+
+        case "SPLITCELL":
+            guard let c, let edit = d.editing, let cellPath = d.onePath else {
+                throw TreeSheetsError.invalidDimensions("Enter text edit mode first.")
+            }
+            let pos = TreeSheetsTextNavigation.scalarOffset(in: c.text, fromUTF16: edit.caret.start)
+            let totalScalars = c.text.unicodeScalars.count
+            let colWidth = (s.x >= 0 && s.x < g.widths.count) ? g.widths[s.x] : options.width
+            let border = g.border
+            let spacing = g.spacing
+
+            try d.change {
+                func makePart(start: Int, count: Int) -> Cell {
+                    var piece = Cell(inheritingStyleFrom: c)
+                    piece.text = c.text
+                    piece.runs = c.runs
+                    piece.links = c.links
+                    TreeSheetsRichText.replaceText(&piece, start: start, length: count, inserted: "")
+                    piece.edited = c.edited
+                    return piece
+                }
+
+                var first = makePart(start: pos, count: totalScalars - pos)
+                let second = makePart(start: 0, count: pos)
+                first.image = c.image
+
+                let oldGrid = c.grid
+                let prose = c.markdown
+                let oldNodeId = c.nodeId
+
+                func makeTwoColGrid(owner: Cell) throws -> Grid {
+                    var sub = try Grid(cols: 2, rows: 1, styleCell: owner, defaultWidth: colWidth)
+                    sub.border = border
+                    sub.spacing = spacing
+                    return sub
+                }
+
+                var updated = c
+                TreeSheetsGrids.clear(&updated)
+                updated.markdown = prose
+                var outerGrid = try makeTwoColGrid(owner: updated)
+
+                var dest = cellPath
+                var holderNodeId: String? = nil
+                var imageNodeId: String? = nil
+
+                if let oldGrid {
+                    var holder = outerGrid.cells[1]
+                    holder.grid = oldGrid
+                    var target = outerGrid.cells[0]
+                    var innerGrid = try makeTwoColGrid(owner: target)
+                    if oldNodeId != nil {
+                        holderNodeId = TreeSheetsNodeContent.ensureNodeId(&holder)
+                        if first.image >= 0 {
+                            imageNodeId = TreeSheetsNodeContent.ensureNodeId(&first)
+                        }
+                    }
+                    innerGrid.cells = [first, second]
+                    target.grid = innerGrid
+                    outerGrid.cells[0] = target
+                    outerGrid.cells[1] = holder
+                    dest = cellPath + [0]
+                } else {
+                    if oldNodeId != nil && first.image >= 0 {
+                        imageNodeId = TreeSheetsNodeContent.ensureNodeId(&first)
+                    }
+                    outerGrid.cells = [first, second]
+                }
+
+                updated.grid = outerGrid
+                d.doc.root.modifyCell(at: cellPath) { $0 = updated }
+
+                if let oldNodeId, (holderNodeId != nil || imageNodeId != nil) {
+                    func remapCell(_ node: inout Cell) {
+                        if let md = node.markdown {
+                            node.markdown = TreeSheetsNodeContent.remapReferences(md) { refId, kind in
+                                guard refId == oldNodeId else { return nil }
+                                if kind == "grid", let holderNodeId { return holderNodeId }
+                                if kind == "image", let imageNodeId { return imageNodeId }
+                                return nil
+                            }
+                        }
+                        if node.grid != nil {
+                            for idx in node.grid!.cells.indices {
+                                remapCell(&node.grid!.cells[idx])
+                            }
+                        }
+                    }
+                    remapCell(&d.doc.root)
+                }
+                d.doc.selection = GridSelection(grid: dest, x: 1, y: 0, w: 1, h: 1)
+            }
+            d.begin(.start)
+
+        case "FOLD", "FOLDALL", "UNFOLDALL":
+            let direct = d.doc.selectedCells(recursive: false)
+            let fold = (id == "FOLDALL") || (id == "FOLD" && direct.contains(where: { $0.grid != nil && $0.grid!.folded == false }))
+            let targets = d.doc.selectedCells(recursive: id != "FOLD")
+            let hasAnyChange = targets.contains { $0.grid != nil && $0.grid!.folded != fold }
+            if hasAnyChange {
+                try d.apply(recursive: id != "FOLD") { cell in
+                    if cell.grid != nil {
+                        cell.grid!.folded = fold
+                    }
+                }
+            }
+
+        case "TRANSPOSE":
+            guard s.w > 0 && s.h > 0 else {
+                throw TreeSheetsError.invalidDimensions("No cells selected.")
+            }
+            d.change {
+                if s.w == g.cols && s.h == g.rows {
+                    var transposed = g
+                    let oldCols = g.cols
+                    let oldRows = g.rows
+                    TreeSheetsGrids.transpose(&transposed)
+                    d.doc.root.modifyCell(at: s.grid) { $0.grid = transposed }
+                    if d.filtered != nil {
+                        var tracker = CellPathTracker(trackedSet: d.filtered)
+                        tracker.didTranspose(in: s.grid, oldCols: oldCols, oldRows: oldRows)
+                        d.updateFilteredWithinChange(tracker.trackedSet)
+                    }
+                    d.choose(!s.grid.isEmpty ? d.doc.selectionFor(path: s.grid) : nil)
+                } else {
+                    d.doc.root.modifyCell(at: s.grid) { owner in
+                        guard owner.grid != nil else { return }
+                        let cols = owner.grid!.cols
+                        for y in max(0, s.y)..<min(owner.grid!.rows, s.y + s.h) {
+                            for x in max(0, s.x)..<min(cols, s.x + s.w) {
+                                let idx = y * cols + x
+                                if owner.grid!.cells[idx].grid != nil {
+                                    TreeSheetsGrids.transpose(&owner.grid!.cells[idx].grid!)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+        case "SORT", "SORTD":
+            let results = d.evaluatedFormulas(variables: options.variables)
+            d.change {
+                guard var curGrid = d.doc.cell(at: s.grid)?.grid else { return }
+                var nextFilter = d.filtered
+                TreeSheetsGrids.sortGrid(
+                    &curGrid,
+                    selection: s,
+                    descending: id == "SORTD",
+                    gridPath: s.grid,
+                    evaluated: results,
+                    filtered: &nextFilter
+                )
+                d.doc.root.modifyCell(at: s.grid) { $0.grid = curGrid }
+                if d.filtered != nil {
+                    d.updateFilteredWithinChange(nextFilter)
+                }
+            }
+
+        case "HIFY", "FLATTEN":
+            let ownerPath: CellPath?
+            if let onePath = d.onePath {
+                ownerPath = onePath
+            } else if s.w == g.cols && s.h == g.rows {
+                ownerPath = s.grid
+            } else {
+                ownerPath = nil
+            }
+            guard let targetOwnerPath = ownerPath,
+                  var targetOwner = d.doc.cell(at: targetOwnerPath),
+                  targetOwner.grid != nil else {
+                throw TreeSheetsError.invalidDimensions("Select a cell with a grid.")
+            }
+            try d.change {
+                if id == "FLATTEN" {
+                    try TreeSheetsGrids.flatten(&targetOwner)
+                } else {
+                    try TreeSheetsGrids.hierarchify(&targetOwner)
+                }
+                d.doc.root.modifyCell(at: targetOwnerPath) { $0 = targetOwner }
+                d.choose(nil)
+            }
+
+        case "HSWAP":
+            let defaultWidth = options.width
+            try d.change {
+                let nextSel = try TreeSheetsHierarchy.hierarchySwap(in: &d.doc, defaultWidth: defaultWidth)
+                d.choose(nextSel)
+            }
+
+        case "RESETSTYLE":
+            try d.apply(recursive: true) { k in
+                TreeSheetsRichText.resetStyle(&k)
+            }
+
+        case "RESETCOLOR":
+            try d.apply(recursive: true) { k in
+                TreeSheetsRichText.resetColor(&k)
+            }
+
+        case "TAGADD", "TAGREMOVE":
+            try d.apply { k in
+                guard !k.text.isEmpty else { return }
+                if id == "TAGADD" {
+                    let fg: UInt32 = (k.color == 0) ? 0xff0000 : k.color
+                    d.doc.setTag(k.text, background: k.background, foreground: fg)
+                } else {
+                    d.doc.tags.removeAll { $0.name == k.text }
+                }
+            }
+
+        case "IMAGER":
+            try d.apply { $0.image = -1 }
+
+        case "LINK", "LINKREV", "LINKIMG", "LINKIMGREV":
+            guard let c, let currentPath = d.onePath else {
+                throw TreeSheetsError.invalidDimensions("Single cell required.")
+            }
+            let matchImage = id.contains("IMG")
+            let targetImageName: String? = (matchImage && c.image >= 0 && c.image < d.doc.images.count)
+                ? TreeSheetsPictures.pictureName(d.doc.images[c.image])
+                : nil
+
+            var items: [CellPath] = []
+            d.doc.root.walk { k, p in
+                guard !p.isEmpty else { return }
+                if matchImage {
+                    if let targetImageName,
+                       k.image >= 0,
+                       k.image < d.doc.images.count,
+                       TreeSheetsPictures.pictureName(d.doc.images[k.image]) == targetImageName {
+                        items.append(p)
+                    }
+                } else if k.text == c.text {
+                    items.append(p)
+                }
+            }
+            if items.count > 1, let curIdx = items.firstIndex(of: currentPath) {
+                let step = id.hasSuffix("REV") ? -1 : 1
+                let nextPath = items[(curIdx + items.count + step) % items.count]
+                d.reveal(nextPath)
+                if let cb = options.zoomTiny {
+                    cb()
+                } else {
+                    d.zoomTiny(options: ViewOptions(shrink: options.shrink))
+                }
+            }
+
+        default:
+            return false
+        }
+
+        return true
+    }
+
+    @discardableResult
+    public static func execute(
+        _ id: String,
+        on d: SheetDocument,
+        options: EditCommandOptions = EditCommandOptions()
+    ) throws -> Bool {
+        var mutableOptions = options
+        return try execute(id, on: d, options: &mutableOptions)
+    }
+}
