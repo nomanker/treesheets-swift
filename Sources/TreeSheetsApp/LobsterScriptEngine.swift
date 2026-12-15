@@ -1697,7 +1697,7 @@ final class AgentSocketServer {
             doc.resizePictureInView(toPixelWidth: targetWidth)
             workbench.bumpRevision()
 
-        case "exportPNG", "exportPDF", "exportHTML", "exportFile", "exportDocument":
+        case "exportSVG", "exportPNG", "exportPDF", "exportHTML", "exportFile", "exportDocument":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
@@ -1706,7 +1706,9 @@ final class AgentSocketServer {
             }
             inspectedPath = nil
             let cmdID: String
-            if name == "exportPNG" {
+            if name == "exportSVG" {
+                cmdID = "EXPSVG"
+            } else if name == "exportPNG" {
                 cmdID = "EXPIMAGE"
             } else if name == "exportPDF" {
                 cmdID = "EXPPDF"
@@ -1720,6 +1722,96 @@ final class AgentSocketServer {
         case "setLanguage":
             let lang = (args["lang"] as? String) ?? ""
             workbench.runCommand("lang:\(lang)")
+
+        case "SETLANG":
+            if let lang = args["lang"] as? String {
+                workbench.runCommand("lang:\(lang)")
+            } else {
+                workbench.runCommand("SETLANG")
+            }
+
+        case "submitLanguage":
+            let lang = (args["lang"] as? String) ?? ""
+            workbench.activeDialog = nil
+            workbench.runCommand("lang:\(lang)")
+
+        case "TAGSET":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let tag = args["tag"] as? String {
+                try workbench.applyTagToSelection(tag, in: doc)
+                workbench.syncLinkedViews(from: doc)
+                workbench.bumpRevision()
+            } else if let idx = (args["index"] as? NSNumber)?.intValue {
+                workbench.runCommand("TAGSET:\(idx)")
+            } else {
+                workbench.runCommand("TAGSET")
+            }
+
+        case "EXPSVG":
+            if let outPath = args["path"] as? String, !outPath.isEmpty {
+                guard let doc = workbench.activeDocument else {
+                    throw TreeSheetsError.scriptError("No document open.")
+                }
+                inspectedPath = nil
+                _ = try workbench.exportDocument(doc, commandID: "EXPSVG", destinationURL: URL(fileURLWithPath: outPath))
+            } else {
+                workbench.runCommand("EXPSVG")
+            }
+
+        case "NEW":
+            inspectedPath = nil
+            if (args["prompt"] as? Bool) == true {
+                workbench.openGridSizePrompt(isSubgrid: false)
+                workbench.bumpRevision()
+            } else if args["rows"] != nil || args["columns"] != nil {
+                var draft = GridSizePromptState()
+                if let r = (args["rows"] as? NSNumber)?.intValue {
+                    draft.updateRows("\(r)")
+                } else if let rStr = args["rows"] as? String {
+                    draft.updateRows(rStr)
+                }
+                if let c = (args["columns"] as? NSNumber)?.intValue {
+                    draft.updateColumns("\(c)")
+                } else if let cStr = args["columns"] as? String {
+                    draft.updateColumns(cStr)
+                }
+                guard let dims = draft.parsedDimensions else {
+                    throw TreeSheetsError.invalidDimensions("Invalid grid dimensions.")
+                }
+                workbench.createNewDocument(cols: dims.cols, rows: dims.rows)
+            } else {
+                workbench.runCommand("NEW")
+            }
+
+        case "openNewSheetDialog":
+            let isSubgrid = (args["isSubgrid"] as? Bool) ?? false
+            workbench.openGridSizePrompt(isSubgrid: isSubgrid)
+            workbench.bumpRevision()
+
+        case "editGridSizeDialog":
+            if let r = (args["rows"] as? NSNumber)?.intValue {
+                workbench.gridSizePromptDraft.updateRows("\(r)")
+            } else if let rStr = args["rows"] as? String {
+                workbench.gridSizePromptDraft.updateRows(rStr)
+            }
+            if let c = (args["columns"] as? NSNumber)?.intValue {
+                workbench.gridSizePromptDraft.updateColumns("\(c)")
+            } else if let cStr = args["columns"] as? String {
+                workbench.gridSizePromptDraft.updateColumns(cStr)
+            }
+            workbench.bumpRevision()
+
+        case "submitGridSizeDialog":
+            inspectedPath = nil
+            let isSubgrid: Bool
+            if case .gridSizePrompt(let sub) = workbench.activeDialog {
+                isSubgrid = sub
+            } else {
+                isSubgrid = (args["isSubgrid"] as? Bool) ?? false
+            }
+            try workbench.submitGridSizePrompt(isSubgrid: isSubgrid)
 
         case "setPassword":
             guard let doc = workbench.activeDocument else {
@@ -2143,7 +2235,11 @@ final class AgentSocketServer {
         case "configurePasteboard":
             let mode = (args["mode"] as? String) ?? "simulated"
             if mode == "live" {
-                workbench.pasteboard = LiveNSPasteboardAdapter()
+                if let pbName = args["pasteboardName"] as? String, !pbName.isEmpty {
+                    workbench.pasteboard = LiveNSPasteboardAdapter(pasteboard: NSPasteboard(name: NSPasteboard.Name(pbName)))
+                } else {
+                    workbench.pasteboard = LiveNSPasteboardAdapter()
+                }
             } else {
                 let sim = (workbench.pasteboard as? SimulatedPasteboardAdapter) ?? SimulatedPasteboardAdapter()
                 if let behRaw = args["behavior"] as? String,
@@ -2334,6 +2430,16 @@ final class AgentSocketServer {
                 info["initialInternal"] = initInternal
             case .editNote(let initNote):
                 info["initialNote"] = initNote
+            case .gridSizePrompt(let isSubgrid):
+                info["isSubgrid"] = isSubgrid
+                info["rows"] = workbench.gridSizePromptDraft.rowsText
+                info["columns"] = workbench.gridSizePromptDraft.columnsText
+                info["syncColumnsWithRows"] = workbench.gridSizePromptDraft.syncColumnsWithRows
+            case .languagePrompt(let currentPref):
+                info["currentPreference"] = currentPref
+                info["options"] = workbench.localization.supportedLanguageOptions().map(\.code)
+            case .applyTagPrompt(let tags):
+                info["tags"] = tags
             default:
                 break
             }
@@ -2372,6 +2478,8 @@ final class AgentSocketServer {
             "SAVEDISMISS": s.saveOnDeactivate,
             "STARTMINIMIZED": s.startMinimized,
             "GLOBALKEY": s.globalHotKey,
+            "TOTRAY": s.minimizeToTray,
+            "SINGLETRAY": s.singleClickTray,
             "AUTOSAVE": s.autoSaveRecovery,
             "FSWATCH": s.autoReloadFiles,
             "MAKEBAKS": s.backupOnSave,
@@ -2379,6 +2487,15 @@ final class AgentSocketServer {
             "SHOWSBAR": s.showStatusBar,
             "BOTTOMTABS": s.bottomTabs
         ]
+
+        let pasteboardSVGString: Any = {
+            if let svgData = workbench.pasteboard.readSVGData(),
+               let str = String(data: svgData, encoding: .utf8) {
+                return str
+            }
+            return NSNull()
+        }()
+        let pasteboardPlainText: Any = workbench.pasteboard.readString() ?? NSNull()
 
         return [
             "windowTitle": workbench.windowTitle,
@@ -2418,14 +2535,20 @@ final class AgentSocketServer {
             "pendingSaveAs": workbench.hasPendingSaveAs,
             "filteredPaths": (doc.filtered ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
             "baseSize": workbench.settings.viewOptions.baseSize,
+            "roundness": workbench.settings.viewOptions.roundness,
+            "rootCols": doc.doc.root.grid?.cols ?? 0,
+            "rootRows": doc.doc.root.grid?.rows ?? 0,
             "tags": doc.doc.tags.map(\.name),
             "imageCount": doc.doc.images.count,
             "cellImage": targetImageIndex,
             "cellStyle": targetStyle,
             "cellLinks": targetLinks,
             "checkedBOLD": workbench.isCommandChecked("BOLD"),
-            "pasteboardText": simPasteboard?.storedString ?? NSNull(),
+            "pasteboardText": simPasteboard?.storedString ?? pasteboardPlainText,
             "pasteboardHTML": simPasteboard?.storedHTML ?? NSNull(),
+            "pasteboardSVG": pasteboardSVGString,
+            "pasteboardHasSVGType": workbench.pasteboard.readSVGData() != nil,
+            "availableLanguages": AppResources.availableTranslationCatalogs(),
             "printPreviewOpen": workbench.showPrintPreview,
             "preferences": prefsDict,
             "shortcuts": workbench.settings.shortcuts,

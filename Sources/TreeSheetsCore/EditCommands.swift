@@ -737,13 +737,18 @@ public enum TreeSheetsEditCommands {
             }
 
         case "TAGADD", "TAGREMOVE":
-            try d.apply { k in
-                guard !k.text.isEmpty else { return }
-                if id == "TAGADD" {
-                    let fg: UInt32 = (k.color == 0) ? 0xff0000 : k.color
-                    d.doc.setTag(k.text, background: k.background, foreground: fg)
-                } else {
-                    d.doc.tags.removeAll { $0.name == k.text }
+            guard s.w > 0 && s.h > 0 else {
+                throw TreeSheetsError.invalidDimensions("No cells selected.")
+            }
+            d.change {
+                let selectedCells = d.doc.selectedCells(recursive: false)
+                for k in selectedCells where !k.text.isEmpty {
+                    if id == "TAGADD" {
+                        let fg: UInt32 = (k.color == 0) ? 0xff0000 : k.color
+                        d.doc.setTag(k.text, background: k.background, foreground: fg)
+                    } else {
+                        d.doc.tags.removeAll { $0.name == k.text }
+                    }
                 }
             }
 

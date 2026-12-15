@@ -147,6 +147,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             ("COPY", "Copy"),
             ("PASTE", "Paste"),
             ("PASTESTYLE", "Paste Style Only"),
+            ("COPYSVG", "Copy Selection as SVG"),
+            ("EXPSVG", "Export as SVG…"),
+            ("SETLANG", "Change language..."),
             ("FIND", "Find…"),
             ("REPLACE", "Find & Replace…"),
             ("SEARCHNEXT", "Find Next"),
@@ -319,7 +322,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         }
 
         guard let doc = workbench.activeDocument else {
-            return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "ABOUT", "HELP", "HELP_OP_REF", "HELP_EXAMPLES", "CUSTKEY"].contains(cmd)
+            return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "ABOUT", "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES", "CUSTKEY", "SETLANG"].contains(cmd)
                 || cmd.hasPrefix("example:")
                 || cmd.hasPrefix("template:")
                 || cmd.hasPrefix("lang:")
@@ -380,11 +383,12 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "HOVERZOOM", "HOVERSHADOW", "ZOOMSCR", "FLATCOPY",
         "FILTERSHOWROWS", "FILTERSHOWSUBGRIDS", "FILTERUNION",
         "DEFAULTIMAGE_PNG", "DEFAULTIMAGE_JPEG", "AGENTSERVER",
-        "FORMAT", "FIND", "REPLACE"
+        "FORMAT", "FIND", "SEARCH", "REPLACE", "TOTRAY", "SINGLETRAY",
+        "ROUND0", "ROUND1", "ROUND2", "ROUND3", "ROUND4", "ROUND5", "ROUND6"
     ]
 
     private func t(_ key: String) -> String {
-        workbench.localization.tr(key)
+        workbench.localization.menuTitle(key)
     }
 
     private func item(
@@ -512,6 +516,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             item("Export HTML (Headings Outline)…", command: "EXPHTMLO"),
             .separator(),
             item("Export Vector PDF…", command: "EXPPDF"),
+            item("Export as SVG…", command: "EXPSVG"),
             item("Export 2x Retina PNG…", command: "EXPIMAGE"),
             .separator(),
             item("Export XML…", command: "EXPXML"),
@@ -622,6 +627,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(submenuItem("Copy Special", items: [
             item("Copy with Images", command: "COPYWI"),
             item("Copy Selection as PNG", command: "COPYBM"),
+            item("Copy Selection as SVG", command: "COPYSVG"),
             item("Copy as Continuous Text", command: "COPYCT")
         ]))
         menu.addItem(submenuItem("Paste Special", items: [
@@ -896,18 +902,20 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Customize Shortcuts…", command: "CUSTKEY"))
 
         var langItems: [NSMenuItem] = [
+            item("Change language...", command: "SETLANG"),
+            .separator(),
             item("System Default", command: "lang:"),
             .separator(),
             item("English", command: "lang:en"),
-            item("Simplified Chinese", command: "lang:zh-Hans"),
-            item("Traditional Chinese", command: "lang:zh-Hant")
+            item("Simplified Chinese", command: "lang:zh_CN"),
+            item("Traditional Chinese", command: "lang:zh_TW")
         ]
         let extraCatalogs = AppResources.availableTranslationCatalogs().filter { !["zh_CN", "zh_TW"].contains($0) }
         if !extraCatalogs.isEmpty {
             langItems.append(.separator())
             for cat in extraCatalogs {
-                let display = Locale.current.localizedString(forIdentifier: cat) ?? cat
-                langItems.append(item("\(display) (\(cat))", command: "lang:\(cat)", verbatimTitle: true))
+                let display = workbench.localization.displayName(forLanguageCode: cat)
+                langItems.append(item(display, command: "lang:\(cat)", verbatimTitle: true))
             }
         }
         menu.addItem(submenuItem("Language", items: langItems))
@@ -950,9 +958,15 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Fast Line Rendering", command: "FASTRENDER"))
         menu.addItem(item("Colored Inner Borders", command: "INNERBORDERCOLOR"))
         menu.addItem(item("Invert Dark Appearance", command: "INVERTRENDER"))
-        let roundItems = (0...6).map { r in
-            item("Radius \(r)", command: "ROUND\(r)", verbatimTitle: true)
-        }
+        let roundItems: [NSMenuItem] = [
+            item("Radius 0", command: "ROUND0", verbatimTitle: true),
+            item("Radius 1", command: "ROUND1", verbatimTitle: true),
+            item("Radius 2", command: "ROUND2", verbatimTitle: true),
+            item("Radius 3", command: "ROUND3", verbatimTitle: true),
+            item("Radius 4", command: "ROUND4", verbatimTitle: true),
+            item("Radius 5", command: "ROUND5", verbatimTitle: true),
+            item("Radius 6", command: "ROUND6", verbatimTitle: true)
+        ]
         menu.addItem(submenuItem("Corner Roundness", items: roundItems))
 
         root.submenu = menu

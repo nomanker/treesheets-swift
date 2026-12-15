@@ -12,8 +12,16 @@ final class AppLocalization: ObservableObject {
     @Published private(set) var resolvedCatalog: String = "en"
 
     private var moMessages: [String: String] = [:]
+    private var moCleanMessages: [String: String] = [:]
     /// Monotonic request counter preventing slower earlier async language switches from clobbering newer ones (`R055`).
     private var languageRequestVersion: UInt64 = 0
+
+    /// Known ISO / upstream TreeSheets language codes (`locale.ts` & `translations/*/ts.mo`).
+    nonisolated static let knownUpstreamLanguageCodes: Set<String> = [
+        "ar", "cs", "de", "el", "en", "es", "sp", "fr", "fr_FR", "hu", "it",
+        "ja", "ja_JP", "ko", "nl", "pl", "pt", "pt_BR", "pt_PT", "ru", "ru_RU",
+        "sk", "sv", "tr", "vi", "zh", "zh_CN", "zh_TW"
+    ]
 
     var isChinese: Bool {
         resolvedCatalog.hasPrefix("zh")
@@ -54,9 +62,19 @@ final class AppLocalization: ObservableObject {
         if available.contains(normalized) {
             return normalized
         }
+        if let ciMatch = available.first(where: { $0.lowercased() == lower }) {
+            return ciMatch
+        }
         let base = normalized.split(separator: "_").first.map(String.init) ?? "en"
-        if let match = available.first(where: { $0 == base || $0.hasPrefix(base + "_") }) {
+        let lowerBase = base.lowercased()
+        if let match = available.first(where: {
+            let candLower = $0.lowercased()
+            return candLower == lowerBase || candLower.hasPrefix(lowerBase + "_")
+        }) {
             return match
+        }
+        if knownUpstreamLanguageCodes.contains(normalized) || knownUpstreamLanguageCodes.contains(lowerBase) {
+            return "en"
         }
         return (strictExplicit && !raw.isEmpty) ? nil : "en"
     }
@@ -85,6 +103,7 @@ final class AppLocalization: ObservableObject {
             self.preference = nextPreference
             self.resolvedCatalog = "en"
             self.moMessages = [:]
+            self.moCleanMessages = [:]
             return
         }
 
@@ -119,6 +138,7 @@ final class AppLocalization: ObservableObject {
         self.preference = nextPreference
         self.resolvedCatalog = catalog
         self.moMessages = validCatalogMessages
+        self.moCleanMessages = Self.buildCleanLookup(from: validCatalogMessages)
     }
 
     /// Asynchronous language loader with monotonic request fencing (`R055`, `R056`):
@@ -143,6 +163,7 @@ final class AppLocalization: ObservableObject {
             self.preference = nextPreference
             self.resolvedCatalog = "en"
             self.moMessages = [:]
+            self.moCleanMessages = [:]
             return
         }
 
@@ -178,6 +199,7 @@ final class AppLocalization: ObservableObject {
         self.preference = nextPreference
         self.resolvedCatalog = catalog
         self.moMessages = validCatalogMessages
+        self.moCleanMessages = Self.buildCleanLookup(from: validCatalogMessages)
     }
 
     func setLanguage(_ nextPreference: String) {
@@ -198,6 +220,10 @@ final class AppLocalization: ObservableObject {
         if let moHit = moMessages[key], !moHit.isEmpty {
             return moHit
         }
+        let normalizedKey = Self.normalizeLookupKey(key)
+        if let cleanHit = moCleanMessages[normalizedKey], !cleanHit.isEmpty {
+            return cleanHit
+        }
         if isChinese {
             if let hit = Self.simplifiedChineseDictionary[key] {
                 return hit
@@ -211,6 +237,47 @@ final class AppLocalization: ObservableObject {
         Self.stripMnemonics(tr(key))
     }
 
+    /// Translates `key` for native macOS menu items, stripping both `&X` and CJK `(&X)` Windows accelerators.
+    func menuTitle(_ key: String) -> String {
+        Self.stripCJKParenMnemonic(Self.stripMnemonics(tr(key)))
+    }
+
+    /// Returns all selectable language entries `(code, displayLabel)` for `SETLANG` dialog & `Options -> Language` menu,
+    /// dynamically discovering every bundled `translations/*/ts.mo` catalog in `AppResources`.
+    func supportedLanguageOptions() -> [(code: String, label: String)] {
+        var options: [(code: String, label: String)] = [
+            ("", tr("System Default")),
+            ("en", displayName(forLanguageCode: "en"))
+        ]
+        for catalog in AppResources.availableTranslationCatalogs() {
+            options.append((catalog, displayName(forLanguageCode: catalog)))
+        }
+        return options
+    }
+
+    func displayName(forLanguageCode code: String) -> String {
+        if code.isEmpty {
+            return tr("System Default")
+        }
+        switch code {
+        case "en": return "English"
+        case "zh_CN", "zh-Hans": return "简体中文 (zh_CN)"
+        case "zh_TW", "zh-Hant": return "繁體中文 (zh_TW)"
+        default:
+            let bcp47 = code.replacingOccurrences(of: "_", with: "-")
+            let nativeLocale = Locale(identifier: bcp47)
+            let nativeName = nativeLocale.localizedString(forIdentifier: bcp47)
+            let englishName = Locale(identifier: "en").localizedString(forIdentifier: bcp47)
+            if let nativeName, !nativeName.isEmpty, let englishName, !englishName.isEmpty, nativeName.lowercased() != englishName.lowercased() {
+                return "\(nativeName) — \(englishName) (\(code))"
+            }
+            if let name = nativeName ?? englishName, !name.isEmpty {
+                return "\(name) (\(code))"
+            }
+            return code
+        }
+    }
+
     /// Formats the main macOS window title (`<DocName><modifiedMark> — TreeSheets` or `TreeSheets · 原生版 — <DocName><modifiedMark>`).
     func windowTitle(documentName: String, modifiedMark: String) -> String {
         let cleanName = documentName.isEmpty ? tr("Untitled") : documentName
@@ -220,37 +287,92 @@ final class AppLocalization: ObservableObject {
         return "\(cleanName)\(modifiedMark) — TreeSheets"
     }
 
-    /// Chooses the localized interactive tutorial or operation-reference `.cts` filename.
-    func tutorialExampleName(reference: Bool = false) -> String {
+    /// Chooses the localized interactive tutorial or operation-reference `.cts` filename (`locale.ts` lines 116–124).
+    func tutorialExampleName(forPreference explicitPreference: String? = nil, reference: Bool = false) -> String {
         let examples = Set(AppResources.allExampleNames())
         let base = reference ? "operation-reference" : "tutorial"
-        let candidates: [String]
-        switch resolvedCatalog {
-        case "zh_TW":
-            candidates = ["\(base)-zh_TW.cts", "\(base)-zh.cts", "\(base).cts"]
-        case "zh_CN":
-            candidates = ["\(base)-zh.cts", "\(base).cts"]
-        case "ja_JP":
-            candidates = ["\(base)-ja.cts", "\(base).cts"]
-        case "fr_FR":
-            candidates = ["\(base)-fr.cts", "\(base).cts"]
-        case "ru_RU":
-            candidates = ["\(base)-ru.cts", "\(base).cts"]
-        case "ko":
-            candidates = ["\(base)-ko.cts", "\(base).cts"]
-        case "de":
-            candidates = ["\(base)-de.cts", "\(base).cts"]
-        case "pt_BR":
-            candidates = ["\(base)-pt_BR.cts", "\(base).cts"]
-        case "vi":
-            candidates = ["\(base)-vi.cts", "\(base).cts"]
-        default:
-            candidates = ["\(base).cts"]
+        let rawPref = (explicitPreference ?? preference).trimmingCharacters(in: .whitespacesAndNewlines)
+        let normPref = rawPref.replacingOccurrences(of: "-", with: "_")
+        let prefBase = normPref.split(separator: "_").first.map(String.init)?.lowercased() ?? ""
+        let effectiveLang: String
+        if resolvedCatalog != "en" || rawPref.isEmpty {
+            effectiveLang = resolvedCatalog
+        } else if prefBase == "es" || prefBase == "sp" {
+            effectiveLang = "sp"
+        } else {
+            effectiveLang = normPref
         }
+
+        let suffixMap: [String: String] = [
+            "zh_CN": "zh",
+            "ja_JP": "ja",
+            "fr_FR": "fr",
+            "ru_RU": "ru",
+            "es": "sp",
+            "es_ES": "sp",
+            "sp": "sp"
+        ]
+        let mappedSuffix = suffixMap[effectiveLang] ?? effectiveLang
+        let baseLang = effectiveLang.split(separator: "_").first.map(String.init) ?? effectiveLang
+
+        var candidates: [String] = []
+        if effectiveLang == "zh_TW" {
+            candidates.append("\(base)-zh_TW.cts")
+            candidates.append("\(base)-zh.cts")
+        } else {
+            candidates.append("\(base)-\(mappedSuffix).cts")
+            if baseLang != mappedSuffix {
+                if baseLang == "es" {
+                    candidates.append("\(base)-sp.cts")
+                } else {
+                    candidates.append("\(base)-\(baseLang).cts")
+                }
+            }
+        }
+        candidates.append("\(base).cts")
+
         for candidate in candidates where examples.contains(candidate) {
             return candidate
         }
         return "\(base).cts"
+    }
+
+    nonisolated private static func normalizeLookupKey(_ key: String) -> String {
+        stripMnemonics(key).replacingOccurrences(of: "…", with: "...")
+    }
+
+    nonisolated private static func stripCJKParenMnemonic(_ input: String) -> String {
+        guard input.contains("&") || input.contains("(") || input.contains("（") else { return input }
+        return input.replacingOccurrences(
+            of: "\\s*[\\(（]&?[A-Za-z0-9][\\)）]",
+            with: "",
+            options: .regularExpression
+        )
+    }
+
+    nonisolated private static func buildCleanLookup(from rawCatalog: [String: String]) -> [String: String] {
+        var table: [String: String] = [:]
+        table.reserveCapacity(rawCatalog.count * 2)
+        for (orig, trans) in rawCatalog {
+            let cleanOrig = normalizeLookupKey(orig)
+            let cleanTrans = stripCJKParenMnemonic(stripMnemonics(trans))
+            if !cleanOrig.isEmpty && !cleanTrans.isEmpty && table[cleanOrig] == nil {
+                table[cleanOrig] = cleanTrans
+            }
+            if cleanOrig.hasSuffix("...") {
+                let stem = String(cleanOrig.dropLast(3))
+                if !stem.isEmpty && table[stem] == nil {
+                    table[stem] = cleanTrans.replacingOccurrences(of: "...", with: "")
+                }
+            }
+        }
+        if let vec = table["Vector graphics..."], table["Export as SVG..."] == nil {
+            table["Export as SVG..."] = vec
+        }
+        if let copySVG = table["Copy as SVG"], table["Copy Selection as SVG"] == nil {
+            table["Copy Selection as SVG"] = copySVG
+        }
+        return table
     }
 
     nonisolated static func stripMnemonics(_ input: String) -> String {
@@ -422,6 +544,7 @@ final class AppLocalization: ObservableObject {
         "Export HTML (Bulleted List)…": "导出 HTML（项目符号列表）…",
         "Export HTML (Headings Outline)…": "导出 HTML（标题大纲）…",
         "Export Vector PDF…": "导出矢量 PDF…",
+        "Export as SVG…": "导出矢量 SVG…",
         "Export 2x Retina PNG…": "导出 2x 视网膜 PNG 图片…",
         "Export XML…": "导出 XML…",
         "Export CSV…": "导出 CSV…",
@@ -446,6 +569,8 @@ final class AppLocalization: ObservableObject {
         "Copy with Images": "拷贝（内嵌图片）",
         "Copy as Continuous Text": "拷贝为连续文本",
         "Copy Selection as PNG": "拷贝画布为 PNG 位图",
+        "Copy Selection as SVG": "拷贝选中区域为 SVG",
+        "SVG copied to clipboard": "已将 SVG 拷贝到剪贴板",
         "Paste": "粘贴",
         "Paste Style Only": "仅粘贴样式",
         "Paste as Table (TSV)": "按表格粘贴（TSV）",
@@ -598,6 +723,13 @@ final class AppLocalization: ObservableObject {
 
         // Options & Language
         "Language": "界面语言",
+        "Change language...": "切换界面语言…",
+        "Corner Roundness": "圆角半径",
+        "Apply Tag…": "设置标签…",
+        "What size grid would you like to start with?": "您希望以多大尺寸的网格开始？",
+        "What subgrid size would you like to start with?": "您希望创建多大尺寸的子表？",
+        "Rows:": "行数：",
+        "Columns:": "列数：",
         "System Default": "跟随系统默认",
         "English": "English（英文）",
         "Simplified Chinese": "简体中文",
@@ -821,6 +953,7 @@ final class AppLocalization: ObservableObject {
         "Export HTML (Bulleted List)…": "輸出 HTML（項目符號清單）…",
         "Export HTML (Headings Outline)…": "輸出 HTML（標題大綱）…",
         "Export Vector PDF…": "輸出向量 PDF…",
+        "Export as SVG…": "輸出向量 SVG…",
         "Export 2x Retina PNG…": "輸出 2x Retina PNG 圖片…",
         "Export XML…": "輸出 XML…",
         "Export CSV…": "輸出 CSV…",
@@ -844,6 +977,8 @@ final class AppLocalization: ObservableObject {
         "Copy with Images": "拷貝（內嵌圖片）",
         "Copy as Continuous Text": "拷貝為連續文字",
         "Copy Selection as PNG": "拷貝畫布為 PNG 點陣圖",
+        "Copy Selection as SVG": "拷貝選取區域為 SVG",
+        "SVG copied to clipboard": "已將 SVG 拷貝到剪貼簿",
         "Paste": "貼上",
         "Paste Style Only": "僅貼上樣式",
         "Paste as Table (TSV)": "按表格貼上（TSV）",
@@ -990,6 +1125,13 @@ final class AppLocalization: ObservableObject {
         "Enable Agent Socket Server": "啟用 Agent 自動化 Socket 服務",
 
         "Language": "介面語言",
+        "Change language...": "切換介面語言…",
+        "Corner Roundness": "圓角半徑",
+        "Apply Tag…": "套用標籤…",
+        "What size grid would you like to start with?": "您希望以多大尺寸的網格開始？",
+        "What subgrid size would you like to start with?": "您希望建立多大尺寸的子表？",
+        "Rows:": "列數：",
+        "Columns:": "欄數：",
         "System Default": "跟隨系統預設",
         "English": "English（英文）",
         "Simplified Chinese": "简体中文",

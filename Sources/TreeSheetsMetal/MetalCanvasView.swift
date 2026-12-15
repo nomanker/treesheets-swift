@@ -1576,6 +1576,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
         addItem("Cut", action: #selector(contextMenuCut(_:)), key: "x", enabled: hasCells)
         addItem("Copy", action: #selector(contextMenuCopy(_:)), key: "c", enabled: hasCells)
+        addItem("Copy Selection as SVG", action: #selector(contextMenuDelegateCommand(_:)), enabled: hasCells, represented: "COPYSVG")
         addItem("Paste", action: #selector(contextMenuPaste(_:)), key: "v", enabled: hasSel)
         addItem("Paste Style", action: #selector(contextMenuPasteStyle(_:)), key: "v", mods: [.command, .shift], enabled: hasCells)
         menu.addItem(.separator())
@@ -1587,6 +1588,31 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient {
 
         addItem("Edit Note…", action: #selector(contextMenuDelegateCommand(_:)), key: "e", enabled: isSingle, represented: "EDITNOTE")
         addItem("Link…", action: #selector(contextMenuDelegateCommand(_:)), key: "k", enabled: isSingle, represented: "HYPERLINK")
+        let tagsMenuItem = NSMenuItem(title: "Tags", action: nil, keyEquivalent: "")
+        let tagsSubmenu = NSMenu(title: "Tags")
+        tagsSubmenu.autoenablesItems = false
+        for tagEntry in document.doc.tags {
+            let tagItem = NSMenuItem(title: tagEntry.name, action: #selector(contextMenuDelegateCommand(_:)), keyEquivalent: "")
+            tagItem.target = self
+            tagItem.isEnabled = hasCells
+            tagItem.representedObject = "tag:\(tagEntry.name)"
+            tagsSubmenu.addItem(tagItem)
+        }
+        if !document.doc.tags.isEmpty {
+            tagsSubmenu.addItem(.separator())
+        }
+        let addTagItem = NSMenuItem(title: "Add Cell as Tag", action: #selector(contextMenuCommand(_:)), keyEquivalent: "")
+        addTagItem.target = self
+        addTagItem.isEnabled = hasCells
+        addTagItem.representedObject = "TAGADD"
+        tagsSubmenu.addItem(addTagItem)
+        let removeTagItem = NSMenuItem(title: "Remove Tag", action: #selector(contextMenuCommand(_:)), keyEquivalent: "")
+        removeTagItem.target = self
+        removeTagItem.isEnabled = hasCells
+        removeTagItem.representedObject = "TAGREMOVE"
+        tagsSubmenu.addItem(removeTagItem)
+        tagsMenuItem.submenu = tagsSubmenu
+        menu.addItem(tagsMenuItem)
         menu.addItem(.separator())
 
         addItem("New Subgrid", action: #selector(contextMenuCommand(_:)), key: "g", mods: [.command, .control], enabled: hasSel, represented: "ENTERGRID")

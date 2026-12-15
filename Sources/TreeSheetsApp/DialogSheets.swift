@@ -3,10 +3,51 @@ import SwiftUI
 import TreeSheetsCore
 import TreeSheetsMetal
 
+/// AppKit sheet first-responder helper matching `Dialog.tsx` lines 29–31:
+/// Automatically focuses the first editable input in a presented sheet and selects all of its initial text
+/// so typing immediately replaces the default value (e.g. `⌘N` -> type `15` + `Enter` -> `15×15` sheet).
+@MainActor
+enum DialogSheetFocusHelper {
+    private static func findFirstEditableInput(in view: NSView) -> NSView? {
+        if let tf = view as? NSTextField, tf.isEditable, !tf.isHidden, tf.isEnabled {
+            return tf
+        }
+        if let tv = view as? NSTextView, tv.isEditable, !tv.isHidden {
+            return tv
+        }
+        for sub in view.subviews {
+            if let found = findFirstEditableInput(in: sub) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    static func focusAndSelectFirstInput(in parentWindow: NSWindow?) {
+        let sheetWindow = parentWindow?.attachedSheet ?? NSApp.keyWindow
+        guard let win = sheetWindow, let contentView = win.contentView else { return }
+
+        if !(win.firstResponder is NSTextView),
+           let firstInput = findFirstEditableInput(in: contentView) {
+            win.makeFirstResponder(firstInput)
+        }
+        if let fieldEditor = win.firstResponder as? NSTextView, fieldEditor.isEditable {
+            fieldEditor.selectAll(nil)
+        }
+    }
+}
+
 struct WorkbenchDialogSheetView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
     let dialog: WorkbenchDialog
+
+    private enum DialogFocusField: Hashable {
+        case primary
+        case secondary
+    }
+
+    @FocusState private var focusedField: DialogFocusField?
 
     @State private var passwordInput: String = ""
     @State private var confirmPasswordInput: String = ""
@@ -14,9 +55,7 @@ struct WorkbenchDialogSheetView: View {
     @State private var secondaryTextInput: String = ""
     @State private var internalLinkToggle: Bool = false
     @State private var noteText: String = ""
-    @State private var intValue1: Int = 10
-    @State private var intValue2: Int = 10
-    @State private var syncColumnsWithRows: Bool = true
+    @State private var intValue1: Int = 12
     @State private var selectedPaper: PrintPaperSize = .a4
     @State private var landscapeToggle: Bool = false
     @State private var marginText: String = "0"
@@ -50,9 +89,25 @@ struct WorkbenchDialogSheetView: View {
         .accessibilityLabel(dialog.accessibilityTitle(using: localization))
         .onAppear {
             initializeFields()
+            scheduleInitialFocusAndSelectAll()
         }
         .onDisappear {
             stopRecordingKeystroke()
+        }
+        .onKeyPress(.escape) {
+            if isRecordingKeystroke {
+                stopRecordingKeystroke()
+                return .handled
+            }
+            closeSheet(wasCancelled: true)
+            return .handled
+        }
+        .onExitCommand {
+            if isRecordingKeystroke {
+                stopRecordingKeystroke()
+            } else {
+                closeSheet(wasCancelled: true)
+            }
         }
     }
 
@@ -65,10 +120,22 @@ struct WorkbenchDialogSheetView: View {
         }
     }
 
+    private func scheduleInitialFocusAndSelectAll() {
+        focusedField = .primary
+        let parentWin = workbench.mainWindow
+        DispatchQueue.main.async {
+            DialogSheetFocusHelper.focusAndSelectFirstInput(in: parentWin)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+            DialogSheetFocusHelper.focusAndSelectFirstInput(in: parentWin)
+        }
+    }
+
     private func closeSheet(wasCancelled: Bool = false) {
         stopRecordingKeystroke()
         if wasCancelled, case .openEncryptedPassword(let fileURL, let data, let isReload) = dialog, isReload {
             workbench.cancelEncryptedReload(fileURL: fileURL, encryptedData: data)
+            workbench.focusActiveCanvas()
             return
         }
         workbench.activeDialog = nil
@@ -97,10 +164,12 @@ struct WorkbenchDialogSheetView: View {
             secondaryTextInput = to
         case .filterByTag(let tags):
             selectedTag = tags.first ?? ""
+        case .applyTagPrompt(let tags):
+            selectedTag = tags.first ?? ""
         case .gridSizePrompt:
-            intValue1 = 10
-            intValue2 = 10
-            syncColumnsWithRows = true
+            if workbench.gridSizePromptDraft.rowsText.isEmpty || workbench.gridSizePromptDraft.columnsText.isEmpty {
+                workbench.gridSizePromptDraft.reset(rows: 10, columns: 10)
+            }
         case .pageSetup(let settings):
             selectedPaper = settings.paper
             landscapeToggle = settings.landscape
@@ -115,6 +184,14 @@ struct WorkbenchDialogSheetView: View {
         case .fontPrompt(let isFixed):
             textFieldInput = isFixed ? workbench.settings.viewOptions.fixedFont : workbench.settings.viewOptions.font
             intValue1 = Int(workbench.settings.viewOptions.baseSize.rounded())
+        case .languagePrompt(let currentPreference):
+            let options = localization.supportedLanguageOptions().map(\.code)
+            if options.contains(currentPreference) {
+                selectedListValue = currentPreference
+            } else {
+                let resolved = AppLocalization.resolveCatalogCode(preference: currentPreference)
+                selectedListValue = currentPreference.isEmpty ? "" : (options.contains(resolved) ? resolved : "en")
+            }
         case .customizeShortcuts:
             shortcutCommandID = "NEW"
             shortcutKeyInput = workbench.effectiveShortcut(for: "NEW")
@@ -143,6 +220,7 @@ struct WorkbenchDialogSheetView: View {
                 .foregroundStyle(.secondary)
             SecureField(localization.tr("Password"), text: $passwordInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
                 .onSubmit {
                     submitOpenEncrypted(fileURL: fileURL, data: data, isReload: isReload)
                 }
@@ -158,8 +236,11 @@ struct WorkbenchDialogSheetView: View {
                 .foregroundStyle(.secondary)
             SecureField(localization.tr("Password"), text: $passwordInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
+                .onSubmit { focusedField = .secondary }
             SecureField(localization.tr("Confirm password"), text: $confirmPasswordInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .secondary)
                 .onSubmit { submitSetPassword() }
             dialogButtons(primaryTitle: localization.tr("Apply")) {
                 submitSetPassword()
@@ -170,6 +251,8 @@ struct WorkbenchDialogSheetView: View {
                 .font(.headline)
             TextField(localization.tr("Target URL or Cell Title"), text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
+                .onSubmit { submitEditHyperlink() }
             Picker(localization.tr("Link Type"), selection: $internalLinkToggle) {
                 Text(localization.tr("External URL or File")).tag(false)
                 Text(localization.tr("Internal Cell Title")).tag(true)
@@ -184,14 +267,9 @@ struct WorkbenchDialogSheetView: View {
                 }
                 Spacer()
                 Button(localization.tr("Cancel"), role: .cancel) { closeSheet(wasCancelled: true) }
+                    .keyboardShortcut(.cancelAction)
                 Button(localization.tr("Apply")) {
-                    do {
-                        try workbench.activeDocument?.applyHyperlink(target: textFieldInput, internalLink: internalLinkToggle)
-                        workbench.bumpRevision()
-                        closeSheet()
-                    } catch {
-                        errorBanner = error.localizedDescription
-                    }
+                    submitEditHyperlink()
                 }
                 .keyboardShortcut(.defaultAction)
             }
@@ -202,6 +280,7 @@ struct WorkbenchDialogSheetView: View {
             TextEditor(text: $noteText)
                 .font(.system(size: 12.5))
                 .frame(minHeight: 150)
+                .focused($focusedField, equals: .primary)
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(Color.primary.opacity(0.15), lineWidth: 1)
@@ -224,6 +303,7 @@ struct WorkbenchDialogSheetView: View {
                 .foregroundStyle(.secondary)
             TextField(localization.tr("Width (px)"), text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
                 .onSubmit { submitResizeImageInView(minW: minW, maxW: maxW) }
             dialogButtons(primaryTitle: localization.tr("Apply")) {
                 submitResizeImageInView(minW: minW, maxW: maxW)
@@ -241,6 +321,7 @@ struct WorkbenchDialogSheetView: View {
                 .font(.headline)
             TextField(mode == .resampleWidth ? localization.tr("Width (px)") : "%", text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
                 .onSubmit { submitScaleOrResample(mode: mode) }
             dialogButtons(primaryTitle: localization.tr("Apply")) {
                 submitScaleOrResample(mode: mode)
@@ -251,26 +332,14 @@ struct WorkbenchDialogSheetView: View {
                 .font(.headline)
             TextField(localization.tr("From (YYYY-MM-DD)"), text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
+                .onSubmit { submitFilterDateRange() }
             TextField(localization.tr("To (YYYY-MM-DD)"), text: $secondaryTextInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .secondary)
+                .onSubmit { submitFilterDateRange() }
             dialogButtons(primaryTitle: localization.tr("Apply")) {
-                guard let doc = workbench.activeDocument else { closeSheet(); return }
-                do {
-                    let fOpts = FilterOptions(
-                        union: workbench.settings.filterUnion,
-                        showSubgrids: workbench.settings.filterShowSubgrids,
-                        showRows: workbench.settings.filterShowRows
-                    )
-                    try doc.applyFilter(
-                        .dateRange(from: textFieldInput, to: secondaryTextInput),
-                        options: fOpts,
-                        variables: workbench.variables(for: doc)
-                    )
-                    workbench.bumpRevision()
-                    closeSheet()
-                } catch {
-                    errorBanner = localization.tr(error.localizedDescription)
-                }
+                submitFilterDateRange()
             }
 
         case .filterByTag(let tags):
@@ -297,46 +366,99 @@ struct WorkbenchDialogSheetView: View {
                 }
             }
 
+        case .applyTagPrompt(let tags):
+            Text(localization.tr("Apply Tag…"))
+                .font(.headline)
+            Picker(localization.tr("Tags"), selection: $selectedTag) {
+                ForEach(tags, id: \.self) { t in
+                    Text(t).tag(t)
+                }
+            }
+            dialogButtons(primaryTitle: localization.tr("Apply")) {
+                guard let doc = workbench.activeDocument else { closeSheet(); return }
+                do {
+                    try workbench.applyTagToSelection(selectedTag, in: doc)
+                    workbench.syncLinkedViews(from: doc)
+                    workbench.bumpRevision()
+                    closeSheet()
+                } catch {
+                    errorBanner = error.localizedDescription
+                }
+            }
+
         case .gridSizePrompt(let isSubgrid):
             Text(isSubgrid ? localization.tr("New subgrid") : localization.tr("New Sheet"))
                 .font(.headline)
-            Stepper(
-                "\(localization.tr("Rows")): \(intValue2)",
-                value: Binding(
-                    get: { intValue2 },
-                    set: { next in
-                        intValue2 = next
-                        if syncColumnsWithRows {
-                            intValue1 = next
+            Text(
+                isSubgrid
+                    ? localization.tr("What subgrid size would you like to start with?")
+                    : localization.tr("What size grid would you like to start with?")
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+
+            // Field 1: `Rows:` (first & auto-selected on open; editing `rows` auto-syncs `columns` while `columns` hasn't been manually edited — `Dialog.tsx` lines 54–62)
+            HStack(spacing: 8) {
+                Text(localization.tr("Rows:"))
+                    .frame(width: 84, alignment: .leading)
+                TextField(
+                    "10",
+                    text: Binding(
+                        get: { workbench.gridSizePromptDraft.rowsText },
+                        set: { next in
+                            workbench.gridSizePromptDraft.updateRows(next)
                         }
-                    }
-                ),
-                in: 1...50
-            )
-            Stepper(
-                "\(localization.tr("Columns")): \(intValue1)",
-                value: Binding(
-                    get: { intValue1 },
-                    set: { next in
-                        syncColumnsWithRows = false
-                        intValue1 = next
-                    }
-                ),
-                in: 1...50
-            )
-            dialogButtons(primaryTitle: localization.tr("OK")) {
-                if isSubgrid {
-                    try? workbench.activeDocument?.enterGrid(
-                        cols: intValue1,
-                        rows: intValue2,
-                        width: workbench.settings.defaultColumnWidth
                     )
-                    workbench.activeDocument?.zoomTiny(options: workbench.settings.viewOptions)
-                } else {
-                    workbench.createNewDocument(cols: intValue1, rows: intValue2)
-                }
-                workbench.bumpRevision()
-                closeSheet()
+                )
+                .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
+                .onSubmit { submitGridSize(isSubgrid: isSubgrid) }
+
+                Stepper(
+                    "",
+                    value: Binding(
+                        get: { max(1, min(250, Int(workbench.gridSizePromptDraft.rowsText) ?? 10)) },
+                        set: { next in
+                            workbench.gridSizePromptDraft.updateRows("\(next)")
+                        }
+                    ),
+                    in: 1...250
+                )
+                .labelsHidden()
+            }
+
+            // Field 2: `Columns:` (editing `columns` independently breaks row->column auto-sync — `Dialog.tsx` line 60)
+            HStack(spacing: 8) {
+                Text(localization.tr("Columns:"))
+                    .frame(width: 84, alignment: .leading)
+                TextField(
+                    "10",
+                    text: Binding(
+                        get: { workbench.gridSizePromptDraft.columnsText },
+                        set: { next in
+                            workbench.gridSizePromptDraft.updateColumns(next)
+                        }
+                    )
+                )
+                .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .secondary)
+                .onSubmit { submitGridSize(isSubgrid: isSubgrid) }
+
+                Stepper(
+                    "",
+                    value: Binding(
+                        get: { max(1, min(250, Int(workbench.gridSizePromptDraft.columnsText) ?? 10)) },
+                        set: { next in
+                            workbench.gridSizePromptDraft.updateColumns("\(next)")
+                        }
+                    ),
+                    in: 1...250
+                )
+                .labelsHidden()
+            }
+
+            dialogButtons(primaryTitle: localization.tr("OK")) {
+                submitGridSize(isSubgrid: isSubgrid)
             }
 
         case .pageSetup:
@@ -354,29 +476,14 @@ struct WorkbenchDialogSheetView: View {
             .pickerStyle(.segmented)
             TextField(localization.tr("Margins (mm)"), text: $marginText)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
+                .onSubmit { submitPageSetup() }
             TextField(localization.tr("Print scale width (px, 0 = auto fit)"), text: $printScaleText)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .secondary)
+                .onSubmit { submitPageSetup() }
             dialogButtons(primaryTitle: localization.tr("Apply")) {
-                guard let doc = workbench.activeDocument else { closeSheet(); return }
-                let marginVal = Double(marginText) ?? 0.0
-                let scaleVal = Double(printScaleText) ?? 0.0
-                let candidate = PrintSettings(
-                    paper: selectedPaper,
-                    landscape: landscapeToggle,
-                    marginMM: max(0.0, marginVal),
-                    scaleWidthPixels: max(0.0, scaleVal)
-                )
-                do {
-                    _ = try TreeSheetsVectorPDFRenderer.computePageMetrics(
-                        documentSize: CGSize(width: 400, height: 400),
-                        settings: candidate
-                    )
-                    doc.printing = candidate
-                    workbench.bumpRevision()
-                    closeSheet()
-                } catch {
-                    errorBanner = localization.tr("The margins must leave space on the page.")
-                }
+                submitPageSetup()
             }
 
         case .numberPrompt(let kind, _):
@@ -384,17 +491,10 @@ struct WorkbenchDialogSheetView: View {
                 .font(.headline)
             TextField("", text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
+                .onSubmit { submitNumberPrompt(kind: kind) }
             dialogButtons(primaryTitle: localization.tr("Apply")) {
-                if let val = Int(textFieldInput) {
-                    if kind == .defaultColumnWidth {
-                        workbench.settings.defaultColumnWidth = max(5, min(1000, val))
-                        workbench.savePreferences()
-                    } else {
-                        workbench.activeDocument?.printing.scaleWidthPixels = Double(max(0, min(5000, val)))
-                    }
-                    workbench.bumpRevision()
-                    closeSheet()
-                }
+                submitNumberPrompt(kind: kind)
             }
 
         case .backgroundColorPrompt:
@@ -428,20 +528,32 @@ struct WorkbenchDialogSheetView: View {
                 .font(.headline)
             TextField(localization.tr("Font"), text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
+                .onSubmit { submitFontPrompt(isFixed: isFixed) }
             Stepper("\(localization.tr("Size")): \(intValue1)", value: $intValue1, in: 10...20)
             dialogButtons(primaryTitle: localization.tr("Apply")) {
-                let trimmed = textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    if isFixed {
-                        workbench.settings.viewOptions.fixedFont = trimmed
-                    } else {
-                        workbench.settings.viewOptions.font = trimmed
-                    }
+                submitFontPrompt(isFixed: isFixed)
+            }
+
+        case .languagePrompt:
+            let langOptions = localization.supportedLanguageOptions()
+            Text(localization.tr("Change language..."))
+                .font(.headline)
+            Picker(localization.tr("Language"), selection: $selectedListValue) {
+                ForEach(langOptions, id: \.code) { opt in
+                    Text(opt.label).tag(opt.code)
                 }
-                workbench.settings.viewOptions.baseSize = Double(max(10, min(20, intValue1)))
-                workbench.savePreferences()
-                workbench.bumpRevision()
-                closeSheet()
+            }
+            dialogButtons(primaryTitle: localization.tr("OK")) {
+                do {
+                    try localization.trySetLanguage(selectedListValue)
+                    workbench.settings.languagePreference = selectedListValue
+                    workbench.savePreferences()
+                    workbench.bumpRevision()
+                    closeSheet()
+                } catch {
+                    errorBanner = error.localizedDescription
+                }
             }
 
         case .customizeShortcuts:
@@ -464,6 +576,11 @@ struct WorkbenchDialogSheetView: View {
                 TextField(localization.tr("Shortcut (e.g. CTRL+SHIFT+F4 or CTRL+SHIFT++)"), text: $shortcutKeyInput)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12.5, design: .monospaced))
+                    .focused($focusedField, equals: .primary)
+                    .onSubmit {
+                        workbench.setCustomShortcut(commandID: shortcutCommandID, shortcut: shortcutKeyInput)
+                        closeSheet()
+                    }
 
                 Button(isRecordingKeystroke ? localization.tr("Press keys…") : localization.tr("Record Key")) {
                     toggleRecordKeystroke()
@@ -485,6 +602,7 @@ struct WorkbenchDialogSheetView: View {
                 Button(localization.tr("Cancel"), role: .cancel) {
                     closeSheet(wasCancelled: true)
                 }
+                .keyboardShortcut(.cancelAction)
                 Button(localization.tr("Apply")) {
                     workbench.setCustomShortcut(commandID: shortcutCommandID, shortcut: shortcutKeyInput)
                     closeSheet()
@@ -517,13 +635,10 @@ struct WorkbenchDialogSheetView: View {
                 .font(.headline)
             TextField(localization.tr("Template name"), text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: .primary)
+                .onSubmit { submitSaveTemplate() }
             dialogButtons(primaryTitle: localization.tr("Save")) {
-                do {
-                    _ = try workbench.saveCurrentDocumentAsTemplate(named: textFieldInput)
-                    closeSheet()
-                } catch {
-                    errorBanner = error.localizedDescription
-                }
+                submitSaveTemplate()
             }
 
         case .openExamplePicker:
@@ -561,6 +676,7 @@ struct WorkbenchDialogSheetView: View {
             TextEditor(text: $scriptCode)
                 .font(.system(size: 12, design: .monospaced))
                 .frame(minHeight: 220)
+                .focused($focusedField, equals: .primary)
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(Color.primary.opacity(0.16), lineWidth: 1)
@@ -575,8 +691,9 @@ struct WorkbenchDialogSheetView: View {
                 }
                 Spacer()
                 Button(localization.tr("Close"), role: .cancel) {
-                    closeSheet()
+                    closeSheet(wasCancelled: true)
                 }
+                .keyboardShortcut(.cancelAction)
                 Button(localization.tr("Run")) {
                     runLobsterSnippet()
                 }
@@ -592,14 +709,16 @@ struct WorkbenchDialogSheetView: View {
                 .foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button(localization.tr("Keep Local Edits")) {
+                Button(localization.tr("Keep Local Edits"), role: .cancel) {
                     workbench.resolveDirtyReloadConflict(documentID: documentID, fileURL: fileURL, reloadFromDisk: false)
                     closeSheet()
                 }
+                .keyboardShortcut(.cancelAction)
                 Button(localization.tr("Reload Disk Version"), role: .destructive) {
                     workbench.resolveDirtyReloadConflict(documentID: documentID, fileURL: fileURL, reloadFromDisk: true)
                     closeSheet()
                 }
+                .keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -611,10 +730,112 @@ struct WorkbenchDialogSheetView: View {
             Button(localization.tr("Cancel"), role: .cancel) {
                 closeSheet(wasCancelled: true)
             }
+            .keyboardShortcut(.cancelAction)
             Button(primaryTitle) {
                 onPrimary()
             }
             .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func submitEditHyperlink() {
+        do {
+            try workbench.activeDocument?.applyHyperlink(target: textFieldInput, internalLink: internalLinkToggle)
+            workbench.bumpRevision()
+            closeSheet()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    private func submitFilterDateRange() {
+        guard let doc = workbench.activeDocument else { closeSheet(); return }
+        do {
+            let fOpts = FilterOptions(
+                union: workbench.settings.filterUnion,
+                showSubgrids: workbench.settings.filterShowSubgrids,
+                showRows: workbench.settings.filterShowRows
+            )
+            try doc.applyFilter(
+                .dateRange(from: textFieldInput, to: secondaryTextInput),
+                options: fOpts,
+                variables: workbench.variables(for: doc)
+            )
+            workbench.bumpRevision()
+            closeSheet()
+        } catch {
+            errorBanner = localization.tr(error.localizedDescription)
+        }
+    }
+
+    private func submitGridSize(isSubgrid: Bool) {
+        do {
+            try workbench.submitGridSizePrompt(isSubgrid: isSubgrid)
+            closeSheet()
+        } catch {
+            errorBanner = "Enter rows and columns between 1 and 250."
+        }
+    }
+
+    private func submitPageSetup() {
+        guard let doc = workbench.activeDocument else { closeSheet(); return }
+        let marginVal = Double(marginText) ?? 0.0
+        let scaleVal = Double(printScaleText) ?? 0.0
+        let candidate = PrintSettings(
+            paper: selectedPaper,
+            landscape: landscapeToggle,
+            marginMM: max(0.0, marginVal),
+            scaleWidthPixels: max(0.0, scaleVal)
+        )
+        do {
+            _ = try TreeSheetsVectorPDFRenderer.computePageMetrics(
+                documentSize: CGSize(width: 400, height: 400),
+                settings: candidate
+            )
+            doc.printing = candidate
+            workbench.bumpRevision()
+            closeSheet()
+        } catch {
+            errorBanner = localization.tr("The margins must leave space on the page.")
+        }
+    }
+
+    private func submitNumberPrompt(kind: NumberPromptKind) {
+        if let val = Int(textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            if kind == .defaultColumnWidth {
+                workbench.settings.defaultColumnWidth = max(5, min(1000, val))
+                workbench.savePreferences()
+            } else {
+                workbench.activeDocument?.printing.scaleWidthPixels = Double(max(0, min(5000, val)))
+            }
+            workbench.bumpRevision()
+            closeSheet()
+        } else {
+            errorBanner = "Enter a valid whole number."
+        }
+    }
+
+    private func submitFontPrompt(isFixed: Bool) {
+        let trimmed = textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            if isFixed {
+                workbench.settings.viewOptions.fixedFont = trimmed
+            } else {
+                workbench.settings.viewOptions.font = trimmed
+            }
+        }
+        workbench.settings.viewOptions.baseSize = Double(max(10, min(20, intValue1)))
+        workbench.savePreferences()
+        workbench.bumpRevision()
+        closeSheet()
+    }
+
+    private func submitSaveTemplate() {
+        do {
+            _ = try workbench.saveCurrentDocumentAsTemplate(named: textFieldInput)
+            closeSheet()
+        } catch {
+            errorBanner = error.localizedDescription
         }
     }
 
@@ -671,7 +892,8 @@ struct WorkbenchDialogSheetView: View {
     }
 
     private func submitResizeImageInView(minW: Int, maxW: Int) {
-        guard let val = Double(textFieldInput), val >= Double(minW), val <= Double(maxW) else {
+        guard let val = Double(textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)),
+              val >= Double(minW), val <= Double(maxW) else {
             errorBanner = "Enter a width between \(minW) and \(maxW) px."
             return
         }
@@ -682,7 +904,8 @@ struct WorkbenchDialogSheetView: View {
 
     private func submitScaleOrResample(mode: ImageSizePromptMode) {
         guard let doc = workbench.activeDocument,
-              let val = Double(textFieldInput), val > 0 else {
+              let val = Double(textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)),
+              val > 0 else {
             errorBanner = "Enter a positive number."
             return
         }

@@ -99,6 +99,9 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var startMinimized: Bool = false
     /// `GLOBALKEY`: Register system-wide `Ctrl+Alt+Shift+Space` show/minimize shortcut.
     var globalHotKey: Bool = false
+    /// `TOTRAY` & `SINGLETRAY`: Cross-platform tray compatibility options (`window-options.ts` / `tsframe.h`).
+    var minimizeToTray: Bool = false
+    var singleClickTray: Bool = false
     var zoomWheel: Bool = false
     var hoverZoom: Bool = false
     var inverted: Bool = false
@@ -187,6 +190,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let v = boolVal("minimizeOnClose", "MINCLOSE") { result.minimizeOnClose = v }
         if let v = boolVal("startMinimized", "STARTMINIMIZED") { result.startMinimized = v }
         if let v = boolVal("globalHotKey", "GLOBALKEY") { result.globalHotKey = v }
+        if let v = boolVal("minimizeToTray", "TOTRAY") { result.minimizeToTray = v }
+        if let v = boolVal("singleClickTray", "SINGLETRAY") { result.singleClickTray = v }
         if let v = boolVal("zoomWheel") { result.zoomWheel = v }
         if let v = boolVal("hoverZoom") { result.hoverZoom = v }
         if let v = boolVal("inverted") { result.inverted = v }
@@ -239,6 +244,9 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
             if let n = dict["baseSize"] as? NSNumber, n.doubleValue.isFinite {
                 result.viewOptions.baseSize = max(10.0, min(20.0, n.doubleValue))
             }
+            if let n = dict["roundness"] as? NSNumber, n.doubleValue.isFinite {
+                result.viewOptions.roundness = max(0.0, min(6.0, n.doubleValue))
+            }
         }
         result.viewOptions.search = ""
         return result
@@ -272,6 +280,42 @@ enum RemoveListItemKind: String, Sendable {
     case userScript
 }
 
+// MARK: - Synchronized `New Sheet` / `New subgrid` Draft (`Dialog.tsx` lines 54–62)
+
+struct GridSizePromptState: Equatable, Sendable {
+    var rowsText: String = "10"
+    var columnsText: String = "10"
+    /// While `true` (until `columns` is edited independently), editing `rows` automatically syncs `columns` to the same value (`Dialog.tsx` lines 58–60).
+    var syncColumnsWithRows: Bool = true
+
+    mutating func reset(rows: Int = 10, columns: Int = 10) {
+        rowsText = "\(rows)"
+        columnsText = "\(columns)"
+        syncColumnsWithRows = (rows == columns)
+    }
+
+    mutating func updateRows(_ nextRows: String) {
+        rowsText = nextRows
+        if syncColumnsWithRows {
+            columnsText = nextRows
+        }
+    }
+
+    mutating func updateColumns(_ nextColumns: String) {
+        columnsText = nextColumns
+        syncColumnsWithRows = false
+    }
+
+    var parsedDimensions: (cols: Int, rows: Int)? {
+        guard let r = Int(rowsText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let c = Int(columnsText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              r >= 1, r <= 250, c >= 1, c <= 250 else {
+            return nil
+        }
+        return (cols: c, rows: r)
+    }
+}
+
 // MARK: - Modal Sheet Requests
 
 enum WorkbenchDialog: Identifiable {
@@ -283,12 +327,14 @@ enum WorkbenchDialog: Identifiable {
     case scaleOrResampleImage(mode: ImageSizePromptMode, initialValue: Int)
     case filterDateRange(from: String, to: String)
     case filterByTag(tags: [String])
+    case applyTagPrompt(tags: [String])
     case gridSizePrompt(isSubgrid: Bool)
     case pageSetup(settings: PrintSettings)
     case numberPrompt(kind: NumberPromptKind, currentValue: Int)
     case backgroundColorPrompt(currentColor: UInt32)
     case customColorPrompt(currentColor: UInt32)
     case fontPrompt(isFixedFont: Bool)
+    case languagePrompt(currentPreference: String)
     case customizeShortcuts
     case removeFromList(kind: RemoveListItemKind, items: [String])
     case saveTemplateNamePrompt(suggestedName: String)
@@ -306,12 +352,14 @@ enum WorkbenchDialog: Identifiable {
         case .scaleOrResampleImage(let mode, _): return "imageSize:\(mode.rawValue)"
         case .filterDateRange: return "filterDateRange"
         case .filterByTag: return "filterByTag"
+        case .applyTagPrompt: return "applyTagPrompt"
         case .gridSizePrompt(let sub): return "gridSize:\(sub)"
         case .pageSetup: return "pageSetup"
         case .numberPrompt(let kind, _): return "numberPrompt:\(kind.rawValue)"
         case .backgroundColorPrompt: return "backgroundColorPrompt"
         case .customColorPrompt: return "customColorPrompt"
         case .fontPrompt(let fixed): return "fontPrompt:\(fixed)"
+        case .languagePrompt: return "languagePrompt"
         case .customizeShortcuts: return "customizeShortcuts"
         case .removeFromList(let kind, _): return "removeFromList:\(kind.rawValue)"
         case .saveTemplateNamePrompt: return "saveTemplateNamePrompt"
@@ -331,12 +379,14 @@ enum WorkbenchDialog: Identifiable {
         case .scaleOrResampleImage(let mode, _): return "scaleOrResampleImage:\(mode.rawValue)"
         case .filterDateRange: return "filterDateRange"
         case .filterByTag: return "filterByTag"
+        case .applyTagPrompt: return "applyTagPrompt"
         case .gridSizePrompt(let sub): return sub ? "newSubgrid" : "newSheet"
         case .pageSetup: return "pageSetup"
         case .numberPrompt(let kind, _): return "numberPrompt:\(kind.rawValue)"
         case .backgroundColorPrompt: return "backgroundColorPrompt"
         case .customColorPrompt: return "customColorPrompt"
         case .fontPrompt(let fixed): return fixed ? "fixedFontPrompt" : "fontPrompt"
+        case .languagePrompt: return "setLanguage"
         case .customizeShortcuts: return "customizeShortcuts"
         case .removeFromList(let kind, _): return "removeFromList:\(kind.rawValue)"
         case .saveTemplateNamePrompt: return "saveTemplateNamePrompt"
@@ -362,6 +412,7 @@ enum WorkbenchDialog: Identifiable {
             }
         case .filterDateRange: return localization.tr("Filter by Date Range…")
         case .filterByTag: return localization.tr("Filter by Tag…")
+        case .applyTagPrompt: return localization.tr("Apply Tag…")
         case .gridSizePrompt(let isSubgrid): return isSubgrid ? localization.tr("New subgrid") : localization.tr("New Sheet")
         case .pageSetup: return localization.tr("Page setup")
         case .numberPrompt(let kind, _):
@@ -369,6 +420,7 @@ enum WorkbenchDialog: Identifiable {
         case .backgroundColorPrompt: return localization.tr("Document Background Color…")
         case .customColorPrompt: return localization.tr("Colors…")
         case .fontPrompt(let isFixed): return isFixed ? localization.tr("Typewriter Font…") : localization.tr("Font…")
+        case .languagePrompt: return localization.tr("Change language...")
         case .customizeShortcuts: return localization.tr("Customize Shortcuts…")
         case .removeFromList(let kind, _): return kind == .template ? localization.tr("Remove Template…") : localization.tr("Remove Script from Menu…")
         case .saveTemplateNamePrompt: return localization.tr("Save Current Document as Template…")
@@ -387,9 +439,11 @@ protocol SystemPasteboardControlling: AnyObject {
     func writeRich(text: String, html: String?, ctsData: Data?) throws
     func writePlainText(_ text: String) throws
     func writePNG(_ pngData: Data) throws
+    func writeSVG(_ svgString: String) throws
     func readString() -> String?
     func readCTSData() -> Data?
     func readImageData() -> Data?
+    func readSVGData() -> Data?
 }
 
 @MainActor
@@ -433,6 +487,17 @@ final class LiveNSPasteboardAdapter: SystemPasteboardControlling {
         }
     }
 
+    func writeSVG(_ svgString: String) throws {
+        let svgData = Data(svgString.utf8)
+        let item = NSPasteboardItem()
+        let okSVG = item.setData(svgData, forType: WorkbenchState.svgPasteboardType)
+        let okStr = item.setString(svgString, forType: .string)
+        pasteboard.clearContents()
+        guard okSVG && okStr, pasteboard.writeObjects([item]) else {
+            throw TreeSheetsError.corruptedFile("Clipboard SVG write rejected.")
+        }
+    }
+
     func readString() -> String? {
         pasteboard.string(forType: .string)
     }
@@ -444,9 +509,13 @@ final class LiveNSPasteboardAdapter: SystemPasteboardControlling {
     func readImageData() -> Data? {
         pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
     }
+
+    func readSVGData() -> Data? {
+        pasteboard.data(forType: WorkbenchState.svgPasteboardType)
+    }
 }
 
-/// Isolated in-process pasteboard supporting rich, plain-text-only (`R027`), rejected-write (`R028`), and PNG (`R068`) simulation.
+/// Isolated in-process pasteboard supporting rich, plain-text-only (`R027`), rejected-write (`R028`), PNG (`R068`), and SVG (`COPYSVG`) simulation.
 @MainActor
 final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
     enum WriteBehavior: String, Sendable {
@@ -461,6 +530,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
     private(set) var storedHTML: String? = nil
     private(set) var storedCTSData: Data? = nil
     private(set) var storedImageData: Data? = nil
+    private(set) var storedSVGData: Data? = nil
 
     func writeRich(text: String, html: String?, ctsData: Data?) throws {
         switch behavior {
@@ -474,6 +544,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
             storedHTML = html
             storedCTSData = ctsData
             storedImageData = nil
+            storedSVGData = nil
         }
     }
 
@@ -486,6 +557,7 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
         storedHTML = nil
         storedCTSData = nil
         storedImageData = nil
+        storedSVGData = nil
     }
 
     func writePNG(_ pngData: Data) throws {
@@ -497,19 +569,34 @@ final class SimulatedPasteboardAdapter: SystemPasteboardControlling {
         storedHTML = nil
         storedCTSData = nil
         storedImageData = pngData
+        storedSVGData = nil
     }
 
-    func setExternalContent(string: String? = nil, html: String? = nil, ctsData: Data? = nil, imageData: Data? = nil) {
+    func writeSVG(_ svgString: String) throws {
+        if behavior == .rejectAllWrites {
+            throw TreeSheetsError.corruptedFile("Copy cancelled")
+        }
+        changeCount += 1
+        storedString = svgString
+        storedHTML = nil
+        storedCTSData = nil
+        storedImageData = nil
+        storedSVGData = (behavior == .plainTextOnly) ? nil : Data(svgString.utf8)
+    }
+
+    func setExternalContent(string: String? = nil, html: String? = nil, ctsData: Data? = nil, imageData: Data? = nil, svgData: Data? = nil) {
         changeCount += 1
         storedString = string
         storedHTML = html
         storedCTSData = ctsData
         storedImageData = imageData
+        storedSVGData = svgData
     }
 
     func readString() -> String? { storedString }
     func readCTSData() -> Data? { storedCTSData }
     func readImageData() -> Data? { storedImageData }
+    func readSVGData() -> Data? { storedSVGData }
 }
 
 enum ImageSizePromptMode: String, Sendable {
@@ -539,6 +626,7 @@ enum TreeSheetsPalette {
 @MainActor
 final class WorkbenchState: ObservableObject {
     static let structuredPasteboardType = NSPasteboard.PasteboardType("org.treesheets.cts-tile")
+    static let svgPasteboardType = NSPasteboard.PasteboardType("public.svg-image")
 
     let launchConfig: LaunchConfiguration
     let localization: AppLocalization
@@ -557,6 +645,7 @@ final class WorkbenchState: ObservableObject {
     @Published var showPrintPreview: Bool = false
     @Published var statusMessage: String = ""
     @Published var activeDialog: WorkbenchDialog? = nil
+    @Published var gridSizePromptDraft: GridSizePromptState = GridSizePromptState()
     @Published var agentServerRunning: Bool = false
 
     // Tab drag-and-drop & window lifecycle state
@@ -2353,6 +2442,7 @@ final class WorkbenchState: ObservableObject {
             "EXPHTMLT": "html",
             "EXPHTMLB": "html",
             "EXPHTMLO": "html",
+            "EXPSVG": "svg",
             "EXPPDF": "pdf",
             "EXPIMAGE": "png",
             "EXPXML": "xml",
@@ -2397,6 +2487,10 @@ final class WorkbenchState: ObservableObject {
                 )
             )
             try writeHTMLExport(out, to: dest)
+
+        case "EXPSVG":
+            let svgData = try renderVectorSVGData(for: doc, cropToSelection: false, includeLinks: true)
+            try Self.writeDataAtomically(svgData, to: dest)
 
         case "EXPPDF":
             let pdfData = try renderVectorPDFData(for: doc, usePrintSettings: false)
@@ -2457,6 +2551,46 @@ final class WorkbenchState: ObservableObject {
             }
         }
         try Self.writeDataAtomically(Data(result.page.utf8), to: htmlURL)
+    }
+
+    func renderVectorSVGString(
+        for doc: SheetDocument,
+        cropToSelection: Bool = false,
+        includeLinks: Bool = true
+    ) throws -> String {
+        let evaluated = doc.evaluatedFormulas(variables: variables(for: doc))
+        let layoutRoot = TreeSheetsLayout.layout(
+            sheet: doc.doc,
+            options: settings.viewOptions,
+            filter: doc.filtered,
+            formulaResults: evaluated
+        )
+        if cropToSelection {
+            return try TreeSheetsVectorSVGRenderer.renderSelectionSVG(
+                sheet: doc.doc,
+                layoutRoot: layoutRoot,
+                options: settings.viewOptions,
+                formulaResults: evaluated,
+                selection: doc.doc.selection,
+                includeLinks: includeLinks
+            )
+        }
+        return TreeSheetsVectorSVGRenderer.renderSVG(
+            sheet: doc.doc,
+            layoutRoot: layoutRoot,
+            options: settings.viewOptions,
+            formulaResults: evaluated,
+            cropRect: nil,
+            includeLinks: includeLinks
+        )
+    }
+
+    func renderVectorSVGData(
+        for doc: SheetDocument,
+        cropToSelection: Bool = false,
+        includeLinks: Bool = true
+    ) throws -> Data {
+        Data(try renderVectorSVGString(for: doc, cropToSelection: cropToSelection, includeLinks: includeLinks).utf8)
     }
 
     func renderVectorPDFData(for doc: SheetDocument, usePrintSettings: Bool = false) throws -> Data {
@@ -2768,6 +2902,8 @@ final class WorkbenchState: ObservableObject {
         case "MINCLOSE", "MINIMIZEONCLOSE": return p.minimizeOnClose
         case "STARTMINIMIZED": return p.startMinimized
         case "GLOBALKEY": return p.globalHotKey
+        case "TOTRAY": return p.minimizeToTray
+        case "SINGLETRAY": return p.singleClickTray
         case "HOVERZOOM": return p.hoverZoom
         case "HOVERSHADOW": return p.viewOptions.hoverShadow
         case "ZOOMSCR": return p.zoomWheel
@@ -2779,8 +2915,15 @@ final class WorkbenchState: ObservableObject {
         case "DEFAULTIMAGE_JPEG": return p.defaultJPEG
         case "AGENTSERVER": return agentServerRunning
         case "FORMAT": return inspectorOpen
-        case "FIND": return findMode == .find
+        case "FIND", "SEARCH": return findMode == .find
         case "REPLACE": return findMode == .replace
+        case "ROUND0": return Int(p.viewOptions.roundness) == 0
+        case "ROUND1": return Int(p.viewOptions.roundness) == 1
+        case "ROUND2": return Int(p.viewOptions.roundness) == 2
+        case "ROUND3": return Int(p.viewOptions.roundness) == 3
+        case "ROUND4": return Int(p.viewOptions.roundness) == 4
+        case "ROUND5": return Int(p.viewOptions.roundness) == 5
+        case "ROUND6": return Int(p.viewOptions.roundness) == 6
         default: break
         }
 
@@ -2789,7 +2932,14 @@ final class WorkbenchState: ObservableObject {
         }
         if id.hasPrefix("lang:") {
             let code = String(id.dropFirst(5))
-            return p.languagePreference == code
+            if code.isEmpty || p.languagePreference.isEmpty {
+                return p.languagePreference == code
+            }
+            if p.languagePreference == code {
+                return true
+            }
+            return AppLocalization.resolveCatalogCode(preference: p.languagePreference)
+                == AppLocalization.resolveCatalogCode(preference: code)
         }
 
         guard let doc = activeDocument else { return false }
@@ -2851,12 +3001,113 @@ final class WorkbenchState: ObservableObject {
         case "FILTERCLEAR": return "FILTEROFF"
         case "MINIMIZEONCLOSE": return "MINCLOSE"
         case "PREVIEW": return "PRINTPREVIEW"
+        case "SEARCH": return "FIND"
+        case "TUTORIAL": return "HELP"
+        case "OPREF", "OPERATIONREFERENCE": return "HELP_OP_REF"
+        case "PREFERENCES": return "SELECT_FONT"
         default: return id
         }
     }
 
+    func openGridSizePrompt(isSubgrid: Bool, initialRows: Int = 10, initialColumns: Int = 10) {
+        gridSizePromptDraft.reset(rows: initialRows, columns: initialColumns)
+        activeDialog = .gridSizePrompt(isSubgrid: isSubgrid)
+    }
+
+    func submitGridSizePrompt(isSubgrid: Bool) throws {
+        guard let dims = gridSizePromptDraft.parsedDimensions else {
+            throw TreeSheetsError.invalidDimensions("Invalid grid dimensions.")
+        }
+        if isSubgrid {
+            try activeDocument?.enterGrid(
+                cols: dims.cols,
+                rows: dims.rows,
+                width: settings.defaultColumnWidth
+            )
+            activeDocument?.zoomTiny(options: settings.viewOptions)
+        } else {
+            createNewDocument(cols: dims.cols, rows: dims.rows)
+        }
+        activeDialog = nil
+        bumpRevision()
+    }
+
+    func applyTagToSelection(_ tagText: String, in doc: SheetDocument) throws {
+        doc.finish()
+        let targets = doc.multiSelectedCellPaths(recursive: false)
+        guard !targets.isEmpty else {
+            throw TreeSheetsError.missingSelection
+        }
+        doc.change {
+            for entry in targets {
+                doc.doc.root.modifyCell(at: entry.path) { cell in
+                    TreeSheetsRichText.updateText(&cell, next: tagText)
+                }
+            }
+        }
+    }
+
+    private func resolveTemplateURL(_ pathOrName: String) -> URL? {
+        let direct = URL(fileURLWithPath: pathOrName).standardizedFileURL
+        if FileManager.default.isReadableFile(atPath: direct.path) {
+            return direct
+        }
+        let stem = ((pathOrName as NSString).lastPathComponent as NSString).deletingPathExtension
+        if let matched = settings.templates.first(where: {
+            $0 == pathOrName
+                || ($0 as NSString).lastPathComponent == pathOrName
+                || (($0 as NSString).lastPathComponent as NSString).deletingPathExtension == stem
+        }) {
+            return URL(fileURLWithPath: matched).standardizedFileURL
+        }
+        let inTemplatesDir = templatesDirectoryURL.appendingPathComponent(
+            pathOrName.lowercased().hasSuffix(".cts") ? pathOrName : "\(pathOrName).cts"
+        ).standardizedFileURL
+        if FileManager.default.isReadableFile(atPath: inTemplatesDir.path) {
+            return inTemplatesDir
+        }
+        return nil
+    }
+
+    private func runBundledOrUserScript(namedOrAt target: String) throws {
+        if let bundledURL = AppResources.bundledScriptURL(named: target.lowercased().hasSuffix(".lobster") ? target : "\(target).lobster")
+            ?? AppResources.bundledScriptURL(named: target) {
+            let code = try String(contentsOf: bundledURL, encoding: .utf8)
+            Task { @MainActor in
+                do {
+                    _ = try await self.lobsterEngine.runScript(file: bundledURL.path, code: code)
+                } catch {
+                    self.statusMessage = error.localizedDescription
+                }
+                self.bumpRevision()
+            }
+            return
+        }
+        let resolvedPath: String
+        if FileManager.default.isReadableFile(atPath: target) {
+            resolvedPath = target
+        } else if let hit = settings.userScripts.first(where: {
+            $0 == target
+                || ($0 as NSString).lastPathComponent == target
+                || (($0 as NSString).lastPathComponent as NSString).deletingPathExtension == target
+        }) {
+            resolvedPath = hit
+        } else {
+            throw TreeSheetsError.scriptError("Script not found: \(target)")
+        }
+        let code = try String(contentsOfFile: resolvedPath, encoding: .utf8)
+        Task { @MainActor in
+            do {
+                _ = try await self.lobsterEngine.runScript(file: resolvedPath, code: code)
+            } catch {
+                self.statusMessage = error.localizedDescription
+            }
+            self.bumpRevision()
+        }
+    }
+
     private func dispatchCommand(_ rawID: String, recursive: Bool) throws {
-        // 1. Dynamic prefixed commands
+        // 1. Dynamic prefixed & indexed commands (`tab:`, `example:`, `recent:`, `template:`, `TEMPLATE`, `script:`, `SCRIPT`, `tag:`, `TAGSET`, `FILE1`..`FILE9`)
         if rawID.hasPrefix("tab:") {
             activateTab(id: String(rawID.dropFirst(4)))
             return
@@ -2870,9 +3121,34 @@ final class WorkbenchState: ObservableObject {
             _ = try openDocument(at: URL(fileURLWithPath: path))
             return
         }
+        if rawID.count == 5, rawID.hasPrefix("FILE"), let idx = Int(rawID.dropFirst(4)), idx >= 1, idx <= 9 {
+            let pos = idx - 1
+            if pos < settings.recentFiles.count {
+                _ = try openDocument(at: URL(fileURLWithPath: settings.recentFiles[pos]))
+            }
+            return
+        }
         if rawID.hasPrefix("template:") {
-            let path = String(rawID.dropFirst(9))
-            _ = try openDocument(at: URL(fileURLWithPath: path), asTemplate: true)
+            let spec = String(rawID.dropFirst(9))
+            let url = resolveTemplateURL(spec) ?? URL(fileURLWithPath: spec)
+            _ = try openDocument(at: url, asTemplate: true)
+            return
+        }
+        if rawID.hasPrefix("TEMPLATE:") {
+            let spec = String(rawID.dropFirst(9))
+            if let idx = Int(spec), idx >= 0, idx < settings.templates.count {
+                _ = try openDocument(at: URL(fileURLWithPath: settings.templates[idx]), asTemplate: true)
+            } else if let url = resolveTemplateURL(spec) {
+                _ = try openDocument(at: url, asTemplate: true)
+            } else {
+                throw TreeSheetsError.corruptedFile("Template not found: \(spec)")
+            }
+            return
+        }
+        if rawID.count > 8, rawID.hasPrefix("TEMPLATE"), let idx = Int(rawID.dropFirst(8)) {
+            if idx >= 0 && idx < settings.templates.count {
+                _ = try openDocument(at: URL(fileURLWithPath: settings.templates[idx]), asTemplate: true)
+            }
             return
         }
         if rawID == "CLEARRECENT" {
@@ -2890,40 +3166,50 @@ final class WorkbenchState: ObservableObject {
         }
         if rawID.hasPrefix("script:") {
             let scriptName = String(rawID.dropFirst(7))
-            guard let url = AppResources.bundledScriptURL(named: scriptName) else {
-                throw TreeSheetsError.scriptError("Script not found: \(scriptName)")
-            }
-            let code = try String(contentsOf: url, encoding: .utf8)
-            Task { @MainActor in
-                do {
-                    _ = try await self.lobsterEngine.runScript(file: url.path, code: code)
-                } catch {
-                    self.statusMessage = error.localizedDescription
-                }
-                self.bumpRevision()
-            }
+            try runBundledOrUserScript(namedOrAt: scriptName)
             return
         }
         if rawID.hasPrefix("userscript:") {
             let path = String(rawID.dropFirst(11))
-            let code = try String(contentsOfFile: path, encoding: .utf8)
-            Task { @MainActor in
-                do {
-                    _ = try await self.lobsterEngine.runScript(file: path, code: code)
-                } catch {
-                    self.statusMessage = error.localizedDescription
-                }
-                self.bumpRevision()
+            try runBundledOrUserScript(namedOrAt: path)
+            return
+        }
+        if rawID.hasPrefix("SCRIPT:") {
+            let spec = String(rawID.dropFirst(7))
+            let combined = AppResources.allBundledScriptNames() + settings.userScripts
+            if let idx = Int(spec), idx >= 0, idx < combined.count {
+                try runBundledOrUserScript(namedOrAt: combined[idx])
+            } else {
+                try runBundledOrUserScript(namedOrAt: spec)
             }
             return
         }
-        if rawID.hasPrefix("tag:"), let doc = activeDocument, let path = doc.onePath {
-            let tagText = String(rawID.dropFirst(4))
-            doc.change {
-                doc.doc.root.modifyCell(at: path) { cell in
-                    TreeSheetsRichText.updateText(&cell, next: tagText)
-                }
+        if rawID != "SCRIPTREFERENCE", rawID.count > 6, rawID.hasPrefix("SCRIPT"), let idx = Int(rawID.dropFirst(6)) {
+            let combined = AppResources.allBundledScriptNames() + settings.userScripts
+            if idx >= 0 && idx < combined.count {
+                try runBundledOrUserScript(namedOrAt: combined[idx])
             }
+            return
+        }
+        if rawID.hasPrefix("tag:"), let doc = activeDocument {
+            let tagText = String(rawID.dropFirst(4))
+            try applyTagToSelection(tagText, in: doc)
+            return
+        }
+        if rawID.hasPrefix("TAGSET:"), let doc = activeDocument {
+            let spec = String(rawID.dropFirst(7))
+            if let idx = Int(spec), idx >= 0, idx < doc.doc.tags.count {
+                try applyTagToSelection(doc.doc.tags[idx].name, in: doc)
+            } else {
+                try applyTagToSelection(spec, in: doc)
+            }
+            return
+        }
+        if rawID.count > 6, rawID.hasPrefix("TAGSET"), let idx = Int(rawID.dropFirst(6)), let doc = activeDocument {
+            guard idx >= 0 && idx < doc.doc.tags.count else {
+                throw TreeSheetsError.invalidDimensions("No tags.")
+            }
+            try applyTagToSelection(doc.doc.tags[idx].name, in: doc)
             return
         }
 
@@ -2937,11 +3223,38 @@ final class WorkbenchState: ObservableObject {
             if launchConfig.headless {
                 createNewDocument(cols: 10, rows: 10)
             } else {
-                activeDialog = .gridSizePrompt(isSubgrid: false)
+                openGridSizePrompt(isSubgrid: false)
             }
             return
         case "NEWQUICK":
             createNewDocument(cols: 10, rows: 10)
+            return
+        case "TEMPLATE":
+            if let firstTemplate = settings.templates.first {
+                _ = try openDocument(at: URL(fileURLWithPath: firstTemplate), asTemplate: true)
+            } else if !launchConfig.headless {
+                try dispatchCommand("OPENTEMPLATE", recursive: false)
+            }
+            return
+        case "SCRIPT":
+            let combined = AppResources.allBundledScriptNames() + settings.userScripts
+            if let firstScript = combined.first {
+                try runBundledOrUserScript(namedOrAt: firstScript)
+            } else {
+                activeDialog = .lobsterScriptRunner(initialCode: settings.lastLobsterScript)
+            }
+            return
+        case "SETLANG":
+            activeDialog = .languagePrompt(currentPreference: settings.languagePreference)
+            return
+        case "OSX_HIDE":
+            if !launchConfig.headless { NSApp.hide(nil) }
+            return
+        case "OSX_HIDEOTHERS":
+            if !launchConfig.headless { NSApp.hideOtherApplications(nil) }
+            return
+        case "OSX_SHOWALL":
+            if !launchConfig.headless { NSApp.unhideAllApplications(nil) }
             return
         case "OPEN", "OPENTEMPLATE", "ADDTEMPLATE":
             guard !launchConfig.headless else { return }
@@ -3187,7 +3500,7 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "EXPHTMLTE", "EXPHTMLTI", "EXPHTMLT", "EXPHTMLB", "EXPHTMLO",
-             "EXPPDF", "EXPIMAGE", "EXPXML", "EXPCSV", "EXPTSV", "EXPTEXT", "EXPMD", "EXPJSON":
+             "EXPSVG", "EXPPDF", "EXPIMAGE", "EXPXML", "EXPCSV", "EXPTSV", "EXPTEXT", "EXPMD", "EXPJSON":
             _ = try exportDocument(doc, commandID: id)
             return
 
@@ -3200,6 +3513,11 @@ final class WorkbenchState: ObservableObject {
             let png = try renderRetinaPNGData(for: doc, scale: 2.0)
             try pasteboard.writePNG(png)
             statusMessage = "PNG copied to clipboard."
+            return
+        case "COPYSVG":
+            let svg = try renderVectorSVGString(for: doc, cropToSelection: true, includeLinks: true)
+            try pasteboard.writeSVG(svg)
+            statusMessage = localization.tr("SVG copied to clipboard")
             return
         case "PASTE", "PASTESTYLE", "PASTETSV", "PASTETEXT":
             try pasteFromSystemPasteboard(doc: doc, commandID: id)
@@ -3217,22 +3535,38 @@ final class WorkbenchState: ObservableObject {
         case "FORMULABAR":
             inspectorOpen = true
             formulaFocusToken &+= 1
+            saveSession()
             return
-        case "OPENCELLCOLOR":
+        case "OPENCELLCOLOR", "CELLCOLOR":
             inspectorOpen = true
             activeInspectorPicker = .cell
+            saveSession()
             return
-        case "OPENTEXTCOLOR":
+        case "OPENTEXTCOLOR", "TEXTCOLOR":
             inspectorOpen = true
             activeInspectorPicker = .text
+            saveSession()
             return
-        case "OPENBORDCOLOR":
+        case "OPENBORDCOLOR", "BORDCOLOR":
             inspectorOpen = true
             activeInspectorPicker = .border
+            saveSession()
             return
-        case "OPENIMGDROPDOWN":
+        case "OPENIMGDROPDOWN", "DDIMAGE":
             inspectorOpen = true
             activeInspectorPicker = .symbol
+            saveSession()
+            return
+        case "TAGSET":
+            let tagNames = doc.doc.tags.map(\.name)
+            guard !tagNames.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("No tags.")
+            }
+            if tagNames.count == 1 || launchConfig.headless {
+                try applyTagToSelection(tagNames[0], in: doc)
+            } else {
+                activeDialog = .applyTagPrompt(tags: tagNames)
+            }
             return
         case "COLCELL":
             if let c = doc.one {
@@ -3308,11 +3642,14 @@ final class WorkbenchState: ObservableObject {
 
         // Subgrid with size dialog
         case "ENTERGRIDN":
+            if doc.doc.selection.map({ $0.w * $0.h > 1 }) == true {
+                throw TreeSheetsError.invalidDimensions("Single cell required.")
+            }
             if doc.one?.grid != nil {
                 try doc.enterGrid(width: settings.defaultColumnWidth)
                 doc.zoomTiny(options: settings.viewOptions)
             } else {
-                activeDialog = .gridSizePrompt(isSubgrid: true)
+                openGridSizePrompt(isSubgrid: true)
             }
             return
 
@@ -3514,6 +3851,15 @@ final class WorkbenchState: ObservableObject {
         case "GLOBALKEY":
             settings.globalHotKey.toggle()
             applyGlobalHotKeySetting(settings.globalHotKey)
+        case "TOTRAY": settings.minimizeToTray.toggle()
+        case "SINGLETRAY": settings.singleClickTray.toggle()
+        case "ROUND0": settings.viewOptions.roundness = 0.0
+        case "ROUND1": settings.viewOptions.roundness = 1.0
+        case "ROUND2": settings.viewOptions.roundness = 2.0
+        case "ROUND3": settings.viewOptions.roundness = 3.0
+        case "ROUND4": settings.viewOptions.roundness = 4.0
+        case "ROUND5": settings.viewOptions.roundness = 5.0
+        case "ROUND6": settings.viewOptions.roundness = 6.0
         case "HOVERZOOM": settings.hoverZoom.toggle()
         case "HOVERSHADOW": settings.viewOptions.hoverShadow.toggle()
         case "ZOOMSCR": settings.zoomWheel.toggle()
