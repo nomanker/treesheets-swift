@@ -1013,7 +1013,10 @@ final class AppLocalization: ObservableObject {
         "Image(s) have been saved to disk.": "图像已保存到磁盘。",
         "Bitmap copied to clipboard": "位图已复制到剪贴板",
         "There are no images in the selection.": "选区中没有图像。",
-        "This operation works on a single selected cell only.": "此操作仅适用于单个选中的单元格。"
+        "This operation works on a single selected cell only.": "此操作仅适用于单个选中的单元格。",
+        "The document will be encrypted when saved.": "保存时将加密该文档。",
+        "The document will be saved unencrypted.": "该文档将以未加密形式保存。",
+        "Password unchanged.": "密码未更改。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1514,7 +1517,10 @@ final class AppLocalization: ObservableObject {
         "Image(s) have been saved to disk.": "影像已儲存到磁碟。",
         "Bitmap copied to clipboard": "點陣圖已複製到剪貼簿",
         "There are no images in the selection.": "選取範圍中沒有影像。",
-        "This operation works on a single selected cell only.": "此操作僅適用於單一選取的儲存格。"
+        "This operation works on a single selected cell only.": "此操作僅適用於單一選取的儲存格。",
+        "The document will be encrypted when saved.": "儲存時將加密該文件。",
+        "The document will be saved unencrypted.": "該文件將以未加密形式儲存。",
+        "Password unchanged.": "密碼未變更。"
     ]
 }
 

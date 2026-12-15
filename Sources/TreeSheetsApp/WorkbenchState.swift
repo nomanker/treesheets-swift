@@ -1800,11 +1800,11 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    func handlePeriodicMaintenance() {
+    func handlePeriodicMaintenance(forceInactive: Bool? = nil) {
         guard isReady, !isTerminating else { return }
         if settings.autoSaveRecovery {
             lastAutoSaveCheckTime = Date()
-            performAutoSaveRecoveryCheck(forceInactive: !NSApp.isActive || isWindowMinimized)
+            performAutoSaveRecoveryCheck(forceInactive: forceInactive ?? (!NSApp.isActive || isWindowMinimized))
         }
         if settings.autoReloadFiles {
             performAutoReloadCheck()
@@ -1845,26 +1845,29 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
-    func performAutoSaveRecoveryCheck(forceInactive: Bool = false) {
+    func performAutoSaveRecoveryCheck(forceInactive: Bool = false, ignoreAutoSaveSetting: Bool = false) {
+        if !ignoreAutoSaveSetting && !settings.autoSaveRecovery {
+            return
+        }
         var didUpdateAny = false
         var processedClusters = Set<String>()
         var errors: [String] = []
         for doc in documents {
             let cluster = linkedClusterID(for: doc.id)
             guard processedClusters.insert(cluster).inserted else { continue }
+            // `upstream/src/document.h:2291-2297`: skip untitled documents (`filename.empty()`) and clean documents.
+            guard let fileURL = doc.fileURL else { continue }
             guard doc.recoveryDue(inactive: forceInactive) else { continue }
             do {
                 let version = doc.saveVersion
                 let bytes = try serializeCTSBytes(for: doc)
                 let recURL = recoveryFileURL(for: doc)
                 try Self.writeDataAtomically(bytes, to: recURL)
-                if let fileURL = doc.fileURL {
-                    try Self.writeDataAtomically(bytes, to: siblingRecoveryFileURL(for: fileURL))
-                    if (doc.doc.autoExport & 7) != 0 {
-                        // Do NOT swallow companion export errors (`desktop-export.ts` lines 176–205):
-                        // if companion write fails (e.g. `north.html` is a directory), leave `doc` unmarked so autosave retries cleanly!
-                        try writeAutoExportCompanions(for: doc, alongside: fileURL)
-                    }
+                try Self.writeDataAtomically(bytes, to: siblingRecoveryFileURL(for: fileURL))
+                if (doc.doc.autoExport & 7) != 0 {
+                    // Do NOT swallow companion export errors (`desktop-export.ts` lines 176–205):
+                    // if companion write fails (e.g. `north.html` is a directory), leave `doc` unmarked so autosave retries cleanly!
+                    try writeAutoExportCompanions(for: doc, alongside: fileURL)
                 }
                 doc.markWritten(version, recovery: true)
                 syncLinkedViews(from: doc)
@@ -2646,7 +2649,10 @@ final class WorkbenchState: ObservableObject {
     }
 
     func cancelPendingSaveAs() {
+        guard pendingSaveAsSnapshot != nil else { return }
         pendingSaveAsSnapshot = nil
+        statusMessage = localization.tr("Save cancelled.")
+        bumpRevision()
     }
 
     @discardableResult
@@ -2728,7 +2734,11 @@ final class WorkbenchState: ObservableObject {
         let snapshot = captureSaveSnapshot(for: doc)
         var targetURL: URL? = explicitURL ?? (saveAs ? nil : doc.fileURL)
         if targetURL == nil {
-            guard !launchConfig.headless else { return false }
+            guard !launchConfig.headless else {
+                statusMessage = localization.tr("Save cancelled.")
+                bumpRevision()
+                return false
+            }
             let panel = NSSavePanel()
             panel.title = localization.tr("Save As…")
             panel.allowedContentTypes = [UTType(filenameExtension: "cts") ?? .data]
@@ -2738,6 +2748,10 @@ final class WorkbenchState: ObservableObject {
             let fallbackName = doc.name.isEmpty ? "untitled.cts" : (doc.name.lowercased().hasSuffix(".cts") ? doc.name : "\(doc.name).cts")
             panel.nameFieldStringValue = fallbackName
             guard panel.runModal() == .OK, let chosen = panel.url else {
+                // `upstream/src/document.h:2286`: cancelled Save/SaveAs reports `"Save cancelled."`
+                // without modifying `doc.fileURL` or clearing `doc.dirty`.
+                statusMessage = localization.tr("Save cancelled.")
+                bumpRevision()
                 return false
             }
             targetURL = chosen
@@ -4509,10 +4523,12 @@ final class WorkbenchState: ObservableObject {
             let modes = ["AUTOEXPORT_HTML_NONE", "AUTOEXPORT_HTML_WITH_IMAGES", "AUTOEXPORT_HTML_WITHOUT_IMAGES"]
             if let modeBits = modes.firstIndex(of: id) {
                 doc.setAutoExport((doc.doc.autoExport & 4) | UInt8(modeBits))
+                syncLinkedViews(from: doc)
             }
             return
         case "AUTOEXPORT_PDF":
             doc.setAutoExport(doc.doc.autoExport ^ 4)
+            syncLinkedViews(from: doc)
             return
 
         // Import & Export

@@ -891,8 +891,10 @@ public enum TreeSheetsTextNavigation {
         word: Bool
     ) -> (start: Int, length: Int)? {
         let chars = Array(text.unicodeScalars)
-        var start = scalarOffset(in: text, fromUTF16: caret.start)
-        var end = scalarOffset(in: text, fromUTF16: caret.end)
+        let rawStart = scalarOffset(in: text, fromUTF16: caret.start)
+        let rawEnd = scalarOffset(in: text, fromUTF16: caret.end)
+        var start = min(rawStart, rawEnd)
+        var end = max(rawStart, rawEnd)
         if before ? (end == 0) : (start == chars.count) {
             return nil
         }

@@ -247,14 +247,24 @@ public final class SheetDocument {
         return doc
     }
 
+    /// Marks the document as modified due to a non-undoable document-level setting mutation
+    /// (e.g. password protection or auto-export flags), matching `Document::ModifiedWithoutUndo()`
+    /// (`upstream/src/document.h:2273-2279`).
+    /// Invalidates `saved` and advances `settingsRevision` so undoing prior cell edits can never
+    /// accidentally flip `dirty` back to `false` and recovery autosave schedules a fresh write.
+    public func markModifiedWithoutUndo(now: Date = Date()) {
+        saved = nil
+        changedAtMs = Self.nowMillis(now)
+        settingsRevision += 1
+    }
+
     public func setAutoExport(_ flags: UInt8) {
         let htmlBits = flags & 3
         let normalized = (htmlBits <= 2 ? htmlBits : 0) | (flags & 4)
         guard doc.autoExport != normalized else { return }
         finish()
         doc.autoExport = normalized
-        changedAtMs = Self.nowMillis()
-        settingsRevision += 1
+        markModifiedWithoutUndo()
     }
 
     /// Compacts unreferenced images out of the live `doc.images` table without altering `revision`, `dirty`,
@@ -275,8 +285,7 @@ public final class SheetDocument {
         if value == nil && protection == nil { return }
         finish()
         protection = value
-        changedAtMs = Self.nowMillis()
-        settingsRevision += 1
+        markModifiedWithoutUndo()
     }
 
     // MARK: - Selection Accessors

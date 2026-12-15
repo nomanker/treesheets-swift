@@ -379,6 +379,8 @@ public enum TreeSheetsEditCommands {
                     }
                 }
             } else if arrow.prefix == "SC" {
+                // `upstream/src/document.h:3222-3247`: extend selection to grid edge while keeping thin
+                // selections at the min/max edges intact, and clear any stale multi-selection/anchor.
                 if dx != 0 {
                     if dx < 0 {
                         if s.x + s.w > 0 {
@@ -398,7 +400,7 @@ public enum TreeSheetsEditCommands {
                         s.h = g.rows - s.y
                     }
                 }
-                d.doc.selection = s
+                d.choose(s)
             } else {
                 // `upstream/src/document.h:3198-3204`: Left on the top thin line or Up on the leftmost
                 // thin line at `(0, 0)` of a nested subgrid goes to the parent cell.

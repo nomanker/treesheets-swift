@@ -1718,11 +1718,16 @@ final class AgentSocketServer {
             _ = workbench.createNewDocument(cols: cols, rows: rows)
 
         case "checkMaintenance":
-            workbench.handlePeriodicMaintenance()
+            let forceInactive = args["forceInactive"] as? Bool
+            workbench.handlePeriodicMaintenance(forceInactive: forceInactive)
 
         case "checkAutoSaveRecovery":
             let forceInactive = (args["forceInactive"] as? Bool) ?? true
-            workbench.performAutoSaveRecoveryCheck(forceInactive: forceInactive)
+            let respectSetting = (args["respectSetting"] as? Bool) ?? false
+            workbench.performAutoSaveRecoveryCheck(
+                forceInactive: forceInactive,
+                ignoreAutoSaveSetting: !respectSetting
+            )
 
         case "checkAutoReload":
             workbench.performAutoReloadCheck()
@@ -2641,6 +2646,9 @@ final class AgentSocketServer {
             guard workbench.beginPendingSaveAs() else {
                 throw TreeSheetsError.scriptError("No document open.")
             }
+
+        case "cancelSaveAs":
+            workbench.cancelPendingSaveAs()
 
         case "completeSaveAs":
             guard let destPath = args["path"] as? String, !destPath.isEmpty else {
