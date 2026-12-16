@@ -3810,6 +3810,39 @@ final class AgentSocketServer {
                 throw error
             }
 
+        case "exportUserPlugin":
+            guard let kind = args["kind"] as? String, !kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'kind' ('transition'|'script'|'theme').")
+            }
+            guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'id'.")
+            }
+            let rawPath = (args["path"] as? String) ?? (args["to"] as? String) ?? ""
+            let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing destination archive 'path'.")
+            }
+            let destURL = URL(fileURLWithPath: trimmedPath).standardizedFileURL
+            let exported = try workbench.exportUserPlugin(kind: kind, id: pluginID, to: destURL)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["exportedPlugin"] = [
+                "kind": exported.kind.rawValue,
+                "id": exported.pluginID,
+                "displayName": exported.displayName,
+                "archivePath": exported.archiveURL.path,
+                "archivedFiles": exported.archivedFiles
+            ] as [String: Any]
+            return state
+
+        case "isCommandChecked":
+            guard let cmdID = args["id"] as? String, !cmdID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing command 'id'.")
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["commandID"] = cmdID
+            state["checked"] = workbench.isCommandChecked(cmdID)
+            return state
+
         case "uninstallUserPlugin":
             if let rawManifestPath = (args["manifestPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawManifestPath.isEmpty {
@@ -4067,6 +4100,7 @@ final class AgentSocketServer {
                 let durationScale = workbench.settings.hierarchyTransitionDurationScale
                 info["activeTransitionPluginID"] = workbench.settings.hierarchyTransitionPluginID
                 info["hierarchyTransitionDurationScale"] = durationScale
+                info["showSpatialDepthHUD"] = workbench.settings.showSpatialDepthHUD
                 info["pluginsDirectory"] = workbench.pluginsDirectoryURL().path
                 info["transitionPlugins"] = HierarchyTransitionRegistry.shared.allPlugins.map { plugin -> [String: Any] in
                     let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
@@ -4222,6 +4256,8 @@ final class AgentSocketServer {
                 "templatePickerInitialDirectory": workbench.templatePickerInitialDirectoryURL()?.path ?? NSNull(),
                 "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
                 "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
+                "showSpatialDepthHUD": workbench.settings.showSpatialDepthHUD,
+                "checkedSHOWDEPTHHUD": workbench.isCommandChecked("SHOWDEPTHHUD"),
                 "pluginsDirectory": workbench.pluginsDirectoryURL().path,
                 "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
                 "transitionPlugins": transitionPluginsInspection,
@@ -4241,6 +4277,7 @@ final class AgentSocketServer {
                 "pluginLoadErrors": workbench.lastPluginLoadErrors,
                 "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
                 "lastRevealedPluginManifestURL": workbench.lastRevealedPluginManifestURL?.path ?? NSNull(),
+                "lastExportedPluginArchiveURL": workbench.lastExportedPluginArchiveURL?.path ?? NSNull(),
                 "lastPreviewedTransitionPluginID": workbench.lastPreviewedTransitionPluginID ?? NSNull(),
                 "activeDialog": activeDialogDict,
                 "dialogError": workbench.encryptedDialogErrorMessage,
@@ -4371,6 +4408,7 @@ final class AgentSocketServer {
             "MAKEBAKS": s.backupOnSave,
             "SHOWTBAR": s.showToolbar,
             "SHOWSBAR": s.showStatusBar,
+            "SHOWDEPTHHUD": s.showSpatialDepthHUD,
             "BOTTOMTABS": s.bottomTabs,
             "DEFAULTJPEG": s.defaultJPEG,
             "FLATCOPY": s.flatCopy
@@ -4478,6 +4516,8 @@ final class AgentSocketServer {
             "roundness": workbench.settings.viewOptions.roundness,
             "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
             "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
+            "showSpatialDepthHUD": workbench.settings.showSpatialDepthHUD,
+            "checkedSHOWDEPTHHUD": workbench.isCommandChecked("SHOWDEPTHHUD"),
             "pluginsDirectory": workbench.pluginsDirectoryURL().path,
             "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
             "transitionPlugins": transitionPluginsInspection,
@@ -4497,6 +4537,7 @@ final class AgentSocketServer {
             "pluginLoadErrors": workbench.lastPluginLoadErrors,
             "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
             "lastRevealedPluginManifestURL": workbench.lastRevealedPluginManifestURL?.path ?? NSNull(),
+            "lastExportedPluginArchiveURL": workbench.lastExportedPluginArchiveURL?.path ?? NSNull(),
             "lastPreviewedTransitionPluginID": workbench.lastPreviewedTransitionPluginID ?? NSNull(),
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,

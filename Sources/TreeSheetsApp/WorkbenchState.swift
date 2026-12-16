@@ -181,6 +181,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     /// Duration scale multiplier for hierarchy transitions (clamped to `0.4...2.5`;
     /// `0.65` = Fast, `1.0` = Smooth default, `1.45` = Cinematic).
     var hierarchyTransitionDurationScale: Double = HierarchyTransitionSpeedPreset.defaultDurationScale
+    /// Controls visibility of the interactive Spatial Depth HUD (`HierarchyOrientationHUD`) over the canvas (`SHOWDEPTHHUD`).
+    var showSpatialDepthHUD: Bool = true
     /// Disabled drop-in `"kind": "script"` plugin IDs persisted across sessions without deleting files.
     var disabledScriptPluginIDs: Set<String> = []
     var cellColor: UInt32 = 0xffffff
@@ -255,6 +257,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
 
         if let v = boolVal("showToolbar", "toolbar") { result.showToolbar = v }
         if let v = boolVal("showStatusBar", "statusbar") { result.showStatusBar = v }
+        if let v = boolVal("showSpatialDepthHUD", "SHOWDEPTHHUD") { result.showSpatialDepthHUD = v }
         if let v = boolVal("bottomTabs") { result.bottomTabs = v }
         if let v = strVal("languagePreference", "lang") { result.languagePreference = v }
         if let v = intVal("defaultColumnWidth", "defaultWidth") { result.defaultColumnWidth = max(1, min(1000, v)) }
@@ -1102,6 +1105,8 @@ final class WorkbenchState: ObservableObject {
     private(set) var lastOpenedPluginsFolderURL: URL? = nil
     /// Records the last user plugin manifest URL revealed in Finder (for headless test verification).
     private(set) var lastRevealedPluginManifestURL: URL? = nil
+    /// Records the last user plugin archive URL exported via `exportUserPlugin` (for headless test verification).
+    private(set) var lastExportedPluginArchiveURL: URL? = nil
     /// Records the last transition plugin ID previewed via `previewTransitionPlugin(id:)`.
     private(set) var lastPreviewedTransitionPluginID: String? = nil
 
@@ -1801,7 +1806,8 @@ final class WorkbenchState: ObservableObject {
         return result
     }
 
-    /// Opens an `NSOpenPanel` accepting `.tsplugin.json` / `plugin.json` manifests and plugin directories (`INSTALLPLUGIN`).
+    /// Opens an `NSOpenPanel` accepting `.tsplugin.zip` / `.zip` archives, `.tsplugin.json` / `plugin.json` manifests,
+    /// and plugin directories (`INSTALLPLUGIN`).
     func promptInstallPlugin() {
         guard !launchConfig.headless else { return }
         let panel = NSOpenPanel()
@@ -1809,7 +1815,7 @@ final class WorkbenchState: ObservableObject {
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.json, .folder]
+        panel.allowedContentTypes = [.zip, .json, .folder]
         guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
         do {
             _ = try installPlugin(from: selectedURL, emitStatus: true)
@@ -1817,6 +1823,95 @@ final class WorkbenchState: ObservableObject {
             statusMessage = localization.tr("Plugin install failed: %s")
                 .replacingOccurrences(of: "%s", with: error.localizedDescription)
             bumpRevision()
+        }
+    }
+
+    /// Exports a user-loaded plugin (`"transition"`, `"script"`, or `"theme"`) as a portable `.tsplugin.zip` archive,
+    /// staging ONLY the clean plugin bundle strictly inside `<userDataDirectory>/plugins/`, emitting localized status.
+    @discardableResult
+    func exportUserPlugin(kind: String, id: String, to destinationURL: URL) throws -> ExportedPluginArchiveResult {
+        let normalizedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw PluginBundleArchiveError.pluginNotFound("Plugin ID must not be empty.")
+        }
+
+        let pluginKind: PluginKind
+        let manifestURL: URL?
+
+        switch normalizedKind {
+        case "transition":
+            pluginKind = .transition
+            if HierarchyTransitionRegistry.builtInPluginIDs.contains(trimmedID) {
+                throw PluginBundleArchiveError.builtInPluginProtected(
+                    "Built-in transition plugin '\(trimmedID)' cannot be exported."
+                )
+            }
+            guard HierarchyTransitionRegistry.shared.contains(id: trimmedID) else {
+                throw PluginBundleArchiveError.pluginNotFound("Transition plugin not found: \(trimmedID)")
+            }
+            manifestURL = HierarchyTransitionRegistry.shared.userPluginManifestURL(for: trimmedID)
+        case "script":
+            pluginKind = .script
+            guard let script = loadedScriptPlugins.first(where: { $0.id == trimmedID }) else {
+                throw PluginBundleArchiveError.pluginNotFound("Script plugin not found: \(trimmedID)")
+            }
+            manifestURL = script.manifestURL
+        case "theme":
+            pluginKind = .theme
+            if ThemePlugin.builtInThemeIDs.contains(trimmedID) {
+                throw PluginBundleArchiveError.builtInPluginProtected(
+                    "Built-in theme plugin '\(trimmedID)' cannot be exported."
+                )
+            }
+            guard let theme = loadedThemePlugins.first(where: { $0.id == trimmedID && !$0.isBuiltIn }) else {
+                throw PluginBundleArchiveError.pluginNotFound("Theme plugin not found: \(trimmedID)")
+            }
+            manifestURL = theme.manifestURL
+        default:
+            throw PluginBundleArchiveError.pluginNotFound(
+                "Unsupported plugin kind '\(kind)' (expected 'transition', 'script', or 'theme')."
+            )
+        }
+
+        guard let resolvedManifestURL = manifestURL else {
+            throw PluginBundleArchiveError.pluginNotFound(
+                "Manifest URL not found for user plugin '\(trimmedID)'."
+            )
+        }
+
+        let result = try PluginBundleArchiver.exportPluginArchive(
+            manifestURL: resolvedManifestURL,
+            pluginsDirectory: pluginsDirectoryURL(),
+            to: destinationURL,
+            kind: pluginKind,
+            pluginID: trimmedID
+        )
+        lastExportedPluginArchiveURL = result.archiveURL
+        statusMessage = localization.tr("Plugin exported: %s").replacingOccurrences(of: "%s", with: result.displayName)
+        bumpRevision()
+        return result
+    }
+
+    /// Presents an `NSSavePanel` defaulting to `<id>.tsplugin.zip` to export a user plugin bundle archive.
+    @discardableResult
+    func promptExportUserPlugin(kind: String, id: String) throws -> ExportedPluginArchiveResult? {
+        guard !launchConfig.headless else { return nil }
+        let safeID = PluginBundleImporter.sanitizeDirectoryName(id)
+        let defaultName = "\(safeID.isEmpty ? "plugin" : safeID).tsplugin.zip"
+        let panel = NSSavePanel()
+        panel.title = localization.tr("Export Plugin")
+        panel.nameFieldStringValue = defaultName
+        panel.allowedContentTypes = [.zip]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destURL = panel.url else { return nil }
+        do {
+            return try exportUserPlugin(kind: kind, id: id, to: destURL)
+        } catch {
+            statusMessage = localization.tr("Plugin export failed: %s")
+                .replacingOccurrences(of: "%s", with: error.localizedDescription)
+            bumpRevision()
+            throw error
         }
     }
 
@@ -5145,9 +5240,15 @@ final class WorkbenchState: ObservableObject {
         }
         let url = urls[0]
         var droppedIsDir: ObjCBool = false
-        if url.lastPathComponent.lowercased().hasSuffix(".tsplugin.json"),
-           FileManager.default.fileExists(atPath: url.path, isDirectory: &droppedIsDir),
-           !droppedIsDir.boolValue {
+        let droppedLower = url.lastPathComponent.lowercased()
+        let isRegularDroppedFile = FileManager.default.fileExists(atPath: url.path, isDirectory: &droppedIsDir)
+            && !droppedIsDir.boolValue
+        let isDroppedPluginBundle = isRegularDroppedFile && (
+            droppedLower.hasSuffix(".tsplugin.json")
+            || droppedLower.hasSuffix(".tsplugin.zip")
+            || (droppedLower.hasSuffix(".zip") && PluginBundleImporter.archiveContainsPluginManifest(at: url))
+        )
+        if isDroppedPluginBundle {
             do {
                 _ = try installPlugin(from: url, emitStatus: true)
             } catch {
@@ -5199,6 +5300,7 @@ final class WorkbenchState: ObservableObject {
         switch id {
         case "SHOWTBAR": return p.showToolbar
         case "SHOWSBAR": return p.showStatusBar
+        case "SHOWDEPTHHUD": return p.showSpatialDepthHUD
         case "BOTTOMTABS": return p.bottomTabs
         case "CENTERED": return p.viewOptions.centered
         case "THINSELC": return p.viewOptions.thin
@@ -6847,6 +6949,7 @@ final class WorkbenchState: ObservableObject {
             // `upstream/src/tsframe.h:1606-1615`: guard statusbar visibility toggle while fullscreen.
             guard !isFullScreen else { return true }
             settings.showStatusBar.toggle()
+        case "SHOWDEPTHHUD": settings.showSpatialDepthHUD.toggle()
         case "BOTTOMTABS": settings.bottomTabs.toggle()
         case "CENTERED":
             // `upstream/src/tsframe.h:1848-1856` (`A_CENTERED`): reset scroll/overscroll anchor across open canvases and refresh.

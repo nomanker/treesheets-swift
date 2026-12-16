@@ -833,6 +833,7 @@ enum PluginBundleImportError: LocalizedError, Equatable {
     case missingReferencedFile(String)
     case invalidThemeColors(String)
     case invalidTransitionDuration(String)
+    case invalidArchive(String)
     case copyFailed(String)
 
     var errorDescription: String? {
@@ -851,15 +852,39 @@ enum PluginBundleImportError: LocalizedError, Equatable {
              .missingReferencedFile(let msg),
              .invalidThemeColors(let msg),
              .invalidTransitionDuration(let msg),
+             .invalidArchive(let msg),
              .copyFailed(let msg):
             return msg
         }
     }
 }
 
-/// Validates and atomically installs either a standalone `.tsplugin.json` manifest (+ referenced sibling
-/// `.metal` / `.lobster` file) or a plugin bundle directory into `<pluginsDir>/<sanitized-id>/`.
+/// Validates and atomically installs a `.tsplugin.zip` / `.zip` plugin archive, a standalone
+/// `.tsplugin.json` manifest (+ referenced sibling `.metal` / `.lobster` file), or a plugin
+/// bundle directory into `<pluginsDir>/<sanitized-id>/`.
 enum PluginBundleImporter {
+    static let maxArchiveEntryCount: Int = 256
+    static let maxArchiveUncompressedBytes: UInt64 = 32 * 1024 * 1024
+
+    /// Performs a read-only, zero-extraction Central Directory scan to determine whether `archiveURL`
+    /// is a valid ZIP archive containing at least one TreeSheets plugin manifest entry
+    /// (`manifest.tsplugin.json`, `plugin.json`, or `*.tsplugin.json`).
+    static func archiveContainsPluginManifest(at archiveURL: URL) -> Bool {
+        guard let entries = try? inspectZipCentralDirectory(at: archiveURL, enforceSecurity: false) else {
+            return false
+        }
+        return entries.contains { entry in
+            let name = entry.name
+            guard !name.hasSuffix("/") else { return false }
+            let components = name.split(separator: "/").map(String.init)
+            if components.contains("__MACOSX") { return false }
+            guard let fileName = components.last?.lowercased() else { return false }
+            return fileName == "manifest.tsplugin.json"
+                || fileName == "plugin.json"
+                || fileName.hasSuffix(".tsplugin.json")
+        }
+    }
+
     static func installPlugin(
         from sourceURL: URL,
         into pluginsDir: URL
@@ -869,6 +894,13 @@ enum PluginBundleImporter {
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: resolvedSource.path, isDirectory: &isDir) else {
             throw PluginBundleImportError.sourceNotFound("Plugin source not found: \(resolvedSource.lastPathComponent)")
+        }
+
+        if !isDir.boolValue {
+            let lowerName = resolvedSource.lastPathComponent.lowercased()
+            if lowerName.hasSuffix(".tsplugin.zip") || lowerName.hasSuffix(".zip") {
+                return try installPluginArchive(from: resolvedSource, into: pluginsDir)
+            }
         }
 
         let sourceManifestURL: URL
@@ -882,7 +914,7 @@ enum PluginBundleImporter {
             let lowerName = resolvedSource.lastPathComponent.lowercased()
             guard lowerName.hasSuffix(".tsplugin.json") || lowerName == "plugin.json" else {
                 throw PluginBundleImportError.unsupportedFileType(
-                    "Unsupported plugin file '\(resolvedSource.lastPathComponent)' (expected .tsplugin.json, plugin.json, or a plugin folder)."
+                    "Unsupported plugin file '\(resolvedSource.lastPathComponent)' (expected .tsplugin.zip, .zip, .tsplugin.json, plugin.json, or a plugin folder)."
                 )
             }
             sourceManifestURL = resolvedSource
@@ -1398,6 +1430,908 @@ enum PluginBundleImporter {
 
         try walk(rootStd, relPrefix: "", depth: 0)
         return results
+    }
+
+    private static func normalizedRelativePath(_ raw: String) -> String {
+        var components: [String] = []
+        for part in raw.split(separator: "/") {
+            let s = String(part)
+            if s.isEmpty || s == "." { continue }
+            components.append(s)
+        }
+        return components.joined(separator: "/")
+    }
+
+    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
+        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        let candPath = candidate.path
+        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
+    }
+
+    // MARK: - Zip-Slip & Symlink-Safe `.tsplugin.zip` Archive Import
+
+    private struct ZipEntrySummary {
+        let name: String
+        let uncompressedSize: UInt64
+        let isSymlink: Bool
+    }
+
+    private static func installPluginArchive(
+        from archiveURL: URL,
+        into pluginsDir: URL
+    ) throws -> InstalledPluginResult {
+        // 1. Pre-extraction Central Directory & Local File Header security inspection (rejects zip-slip,
+        //    absolute paths, symlinks, and bomb/oversized archives before extracting a single byte).
+        _ = try inspectZipCentralDirectory(at: archiveURL, enforceSecurity: true)
+
+        let fm = FileManager.default
+        let extractRoot = fm.temporaryDirectory
+            .appendingPathComponent("tsplugin-zip-extract-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        defer { try? fm.removeItem(at: extractRoot) }
+
+        do {
+            try fm.createDirectory(at: extractRoot, withIntermediateDirectories: true)
+        } catch {
+            throw PluginBundleImportError.copyFailed(
+                "Could not create archive staging directory: \(error.localizedDescription)"
+            )
+        }
+
+        // 2. Extract into the isolated temporary staging directory using macOS native `/usr/bin/ditto -x -k`.
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        proc.arguments = ["-x", "-k", archiveURL.path, extractRoot.path]
+        let stderrPipe = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = stderrPipe
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            throw PluginBundleImportError.invalidArchive(
+                "Failed to extract plugin archive '\(archiveURL.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+        guard proc.terminationStatus == 0 else {
+            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            let errText = String(data: errData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let suffix = errText.isEmpty ? "" : " (\(errText))"
+            throw PluginBundleImportError.invalidArchive(
+                "Invalid or corrupted plugin archive '\(archiveURL.lastPathComponent)'\(suffix)."
+            )
+        }
+
+        // 3. Post-extraction verification BEFORE copying anything into `pluginsDir`:
+        //    reject symlinks, any path escaping `extractRoot`, and actual extracted size/count bombs.
+        try verifyExtractedStagingTree(at: extractRoot, fm: fm)
+
+        // 4. Locate the single unambiguous plugin bundle root inside `extractRoot` and verify exactly one manifest.
+        let bundleRoot = try locateExtractedArchiveBundleRoot(
+            in: extractRoot,
+            archiveName: archiveURL.lastPathComponent,
+            fm: fm
+        )
+
+        // 5. Delegate to standard validated + atomic directory install into `<pluginsDir>/<sanitized-id>/`.
+        return try installPlugin(from: bundleRoot, into: pluginsDir)
+    }
+
+    private static func readUInt16LE(_ data: Data, at offset: Int) -> UInt16 {
+        let b0 = UInt16(data[offset])
+        let b1 = UInt16(data[offset + 1]) << 8
+        return b0 | b1
+    }
+
+    private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
+        let b0 = UInt32(data[offset])
+        let b1 = UInt32(data[offset + 1]) << 8
+        let b2 = UInt32(data[offset + 2]) << 16
+        let b3 = UInt32(data[offset + 3]) << 24
+        return b0 | b1 | b2 | b3
+    }
+
+    private static func inspectZipCentralDirectory(
+        at archiveURL: URL,
+        enforceSecurity: Bool
+    ) throws -> [ZipEntrySummary] {
+        let data: Data
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: archiveURL.path)
+            if let fileSize = (attrs[.size] as? NSNumber)?.uint64Value,
+               fileSize > maxArchiveUncompressedBytes {
+                throw PluginBundleImportError.invalidArchive(
+                    "Plugin archive exceeds maximum allowed size (\(maxArchiveUncompressedBytes / (1024 * 1024)) MB)."
+                )
+            }
+            data = try Data(contentsOf: archiveURL, options: [.mappedIfSafe])
+        } catch let importErr as PluginBundleImportError {
+            throw importErr
+        } catch {
+            throw PluginBundleImportError.invalidArchive(
+                "Could not read plugin archive '\(archiveURL.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        guard data.count >= 22 else {
+            throw PluginBundleImportError.invalidArchive(
+                "Invalid or corrupted plugin archive '\(archiveURL.lastPathComponent)'."
+            )
+        }
+
+        // Locate End-of-Central-Directory record (`0x06054b50`).
+        let minSearch = max(0, data.count - 65557)
+        var eocdOffset: Int? = nil
+        var cursor = data.count - 22
+        while cursor >= minSearch {
+            if readUInt32LE(data, at: cursor) == 0x06054b50 {
+                let commentLen = Int(readUInt16LE(data, at: cursor + 20))
+                if cursor + 22 + commentLen == data.count {
+                    eocdOffset = cursor
+                    break
+                }
+            }
+            cursor -= 1
+        }
+
+        guard let eocd = eocdOffset else {
+            throw PluginBundleImportError.invalidArchive(
+                "Invalid or corrupted plugin archive '\(archiveURL.lastPathComponent)'."
+            )
+        }
+
+        let diskNumber = readUInt16LE(data, at: eocd + 4)
+        let cdDisk = readUInt16LE(data, at: eocd + 6)
+        guard diskNumber == 0 && cdDisk == 0 else {
+            throw PluginBundleImportError.invalidArchive(
+                "Multi-volume plugin archives are not supported."
+            )
+        }
+
+        let totalEntries = readUInt16LE(data, at: eocd + 10)
+        let cdSize = readUInt32LE(data, at: eocd + 12)
+        let cdOffset = readUInt32LE(data, at: eocd + 16)
+
+        if totalEntries == 0xFFFF || cdSize == 0xFFFFFFFF || cdOffset == 0xFFFFFFFF {
+            throw PluginBundleImportError.invalidArchive(
+                "Plugin archive exceeds maximum allowed safety limits."
+            )
+        }
+
+        guard totalEntries > 0 else {
+            throw PluginBundleImportError.invalidArchive(
+                "Plugin archive '\(archiveURL.lastPathComponent)' is empty."
+            )
+        }
+
+        if enforceSecurity && Int(totalEntries) > maxArchiveEntryCount {
+            throw PluginBundleImportError.invalidArchive(
+                "Plugin archive exceeds maximum allowed file count (\(maxArchiveEntryCount))."
+            )
+        }
+
+        let cdStart = Int(cdOffset)
+        let cdEnd = cdStart + Int(cdSize)
+        guard cdStart >= 0, cdEnd <= data.count, cdEnd <= eocd else {
+            throw PluginBundleImportError.invalidArchive(
+                "Invalid or corrupted plugin archive '\(archiveURL.lastPathComponent)'."
+            )
+        }
+
+        var entries: [ZipEntrySummary] = []
+        entries.reserveCapacity(Int(totalEntries))
+        var offset = cdStart
+        var totalUncompressed: UInt64 = 0
+
+        for _ in 0..<Int(totalEntries) {
+            guard offset + 46 <= cdEnd,
+                  readUInt32LE(data, at: offset) == 0x02014b50 else {
+                throw PluginBundleImportError.invalidArchive(
+                    "Invalid or corrupted plugin archive '\(archiveURL.lastPathComponent)'."
+                )
+            }
+
+            let uncompSize32 = readUInt32LE(data, at: offset + 24)
+            let nameLen = Int(readUInt16LE(data, at: offset + 28))
+            let extraLen = Int(readUInt16LE(data, at: offset + 30))
+            let commentLen = Int(readUInt16LE(data, at: offset + 32))
+            let externalAttr = readUInt32LE(data, at: offset + 38)
+            let localHeaderOffset = Int(readUInt32LE(data, at: offset + 42))
+
+            let headerTotal = 46 + nameLen + extraLen + commentLen
+            guard offset + headerTotal <= cdEnd else {
+                throw PluginBundleImportError.invalidArchive(
+                    "Invalid or corrupted plugin archive '\(archiveURL.lastPathComponent)'."
+                )
+            }
+
+            let nameRange = (offset + 46)..<(offset + 46 + nameLen)
+            let nameBytes = data[nameRange]
+            if nameBytes.contains(0) {
+                throw PluginBundleImportError.pathTraversalRejected(
+                    "Path traversal rejected in plugin archive: entry name contains NUL byte."
+                )
+            }
+            guard let entryName = String(data: nameBytes, encoding: .utf8), !entryName.isEmpty else {
+                throw PluginBundleImportError.invalidArchive(
+                    "Invalid entry filename encoding in plugin archive '\(archiveURL.lastPathComponent)'."
+                )
+            }
+
+            if enforceSecurity {
+                try validateSafeArchiveEntryPath(entryName)
+
+                // Cross-check Local File Header filename to block split-view ZIP parser confusion attacks.
+                guard localHeaderOffset >= 0,
+                      localHeaderOffset + 30 <= data.count,
+                      readUInt32LE(data, at: localHeaderOffset) == 0x04034b50 else {
+                    throw PluginBundleImportError.invalidArchive(
+                        "Invalid local file header in plugin archive '\(archiveURL.lastPathComponent)'."
+                    )
+                }
+                let localNameLen = Int(readUInt16LE(data, at: localHeaderOffset + 26))
+                guard localHeaderOffset + 30 + localNameLen <= data.count else {
+                    throw PluginBundleImportError.invalidArchive(
+                        "Invalid local file header in plugin archive '\(archiveURL.lastPathComponent)'."
+                    )
+                }
+                let localNameBytes = data[(localHeaderOffset + 30)..<(localHeaderOffset + 30 + localNameLen)]
+                if localNameBytes != nameBytes {
+                    throw PluginBundleImportError.pathTraversalRejected(
+                        "Path traversal rejected: mismatched local and central archive headers for '\(entryName)'."
+                    )
+                }
+            }
+
+            let unixMode = (externalAttr >> 16) & 0o170000
+            let isSymlink = (unixMode == 0o120000)
+            if enforceSecurity {
+                if isSymlink {
+                    throw PluginBundleImportError.pathTraversalRejected(
+                        "Path traversal rejected: symbolic link '\(entryName)' is not allowed in plugin archives."
+                    )
+                }
+                if unixMode == 0o060000 || unixMode == 0o020000 || unixMode == 0o010000 {
+                    throw PluginBundleImportError.invalidArchive(
+                        "Special device or FIFO entry '\(entryName)' is not allowed in plugin archives."
+                    )
+                }
+                if uncompSize32 == 0xFFFFFFFF {
+                    throw PluginBundleImportError.invalidArchive(
+                        "Plugin archive exceeds maximum allowed extracted size (\(maxArchiveUncompressedBytes / (1024 * 1024)) MB)."
+                    )
+                }
+                let (nextTotal, overflow) = totalUncompressed.addingReportingOverflow(UInt64(uncompSize32))
+                if overflow || nextTotal > maxArchiveUncompressedBytes {
+                    throw PluginBundleImportError.invalidArchive(
+                        "Plugin archive exceeds maximum allowed extracted size (\(maxArchiveUncompressedBytes / (1024 * 1024)) MB)."
+                    )
+                }
+                totalUncompressed = nextTotal
+            }
+
+            entries.append(ZipEntrySummary(
+                name: entryName,
+                uncompressedSize: UInt64(uncompSize32),
+                isSymlink: isSymlink
+            ))
+            offset += headerTotal
+        }
+
+        return entries
+    }
+
+    private static func validateSafeArchiveEntryPath(_ entryName: String) throws {
+        if entryName.hasPrefix("/")
+            || entryName.hasPrefix("~")
+            || entryName.contains("\\")
+            || entryName.contains("\0") {
+            throw PluginBundleImportError.pathTraversalRejected(
+                "Path traversal rejected in plugin archive: '\(entryName)'."
+            )
+        }
+        // Reject Windows drive-letter prefixes such as `C:...`
+        if entryName.count >= 2 {
+            let secondIdx = entryName.index(after: entryName.startIndex)
+            if entryName[secondIdx] == ":" {
+                throw PluginBundleImportError.pathTraversalRejected(
+                    "Path traversal rejected in plugin archive: '\(entryName)'."
+                )
+            }
+        }
+        for rawSegment in entryName.split(separator: "/", omittingEmptySubsequences: false) {
+            if rawSegment == ".." {
+                throw PluginBundleImportError.pathTraversalRejected(
+                    "Path traversal rejected in plugin archive: '\(entryName)'."
+                )
+            }
+        }
+    }
+
+    private static func verifyExtractedStagingTree(at extractRoot: URL, fm: FileManager) throws {
+        let rootStd = extractRoot.standardizedFileURL
+        let rootReal = rootStd.resolvingSymlinksInPath().standardizedFileURL
+        var totalFiles = 0
+        var totalBytes: UInt64 = 0
+
+        func walk(_ dir: URL, depth: Int) throws {
+            let children: [URL]
+            do {
+                children = try fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+                    options: []
+                )
+            } catch {
+                throw PluginBundleImportError.invalidArchive(
+                    "Could not inspect extracted archive contents: \(error.localizedDescription)"
+                )
+            }
+
+            for child in children {
+                let childStd = child.standardizedFileURL
+                // Reject ANY symbolic link in the extracted tree (including dangling symlinks).
+                if (try? fm.destinationOfSymbolicLink(atPath: childStd.path)) != nil {
+                    throw PluginBundleImportError.pathTraversalRejected(
+                        "Path traversal rejected: symbolic link '\(childStd.lastPathComponent)' is not allowed in plugin archives."
+                    )
+                }
+
+                let childReal = childStd.resolvingSymlinksInPath().standardizedFileURL
+                guard isStrictlyInside(candidate: childReal, directory: rootReal) else {
+                    throw PluginBundleImportError.pathTraversalRejected(
+                        "Path traversal rejected: extracted entry '\(childStd.lastPathComponent)' escapes staging directory."
+                    )
+                }
+
+                var childIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: childStd.path, isDirectory: &childIsDir) else {
+                    continue
+                }
+                if childIsDir.boolValue {
+                    guard depth < 12 else {
+                        throw PluginBundleImportError.invalidArchive(
+                            "Plugin archive directory nesting exceeds maximum allowed depth."
+                        )
+                    }
+                    try walk(childStd, depth: depth + 1)
+                } else {
+                    totalFiles += 1
+                    if totalFiles > maxArchiveEntryCount {
+                        throw PluginBundleImportError.invalidArchive(
+                            "Plugin archive exceeds maximum allowed file count (\(maxArchiveEntryCount))."
+                        )
+                    }
+                    let attrs = try fm.attributesOfItem(atPath: childStd.path)
+                    let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                    let (nextTotal, overflow) = totalBytes.addingReportingOverflow(size)
+                    if overflow || nextTotal > maxArchiveUncompressedBytes {
+                        throw PluginBundleImportError.invalidArchive(
+                            "Plugin archive exceeds maximum allowed extracted size (\(maxArchiveUncompressedBytes / (1024 * 1024)) MB)."
+                        )
+                    }
+                    totalBytes = nextTotal
+                }
+            }
+        }
+
+        try walk(rootStd, depth: 0)
+    }
+
+    private static func locateExtractedArchiveBundleRoot(
+        in extractRoot: URL,
+        archiveName: String,
+        fm: FileManager
+    ) throws -> URL {
+        // Count every plugin manifest anywhere under `extractRoot` (ignoring `__MACOSX` / hidden metadata)
+        // to ensure the archive contains a single unambiguous plugin manifest.
+        var allManifests: [URL] = []
+        func findManifests(_ dir: URL, depth: Int) {
+            guard let items = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = item.lastPathComponent
+                if name == "__MACOSX" || name == ".DS_Store" { continue }
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: item.path, isDirectory: &isDir) else { continue }
+                if isDir.boolValue {
+                    if depth < 6 { findManifests(item, depth: depth + 1) }
+                } else {
+                    let lower = name.lowercased()
+                    if lower == "manifest.tsplugin.json" || lower == "plugin.json" || lower.hasSuffix(".tsplugin.json") {
+                        allManifests.append(item.standardizedFileURL)
+                    }
+                }
+            }
+        }
+        findManifests(extractRoot, depth: 0)
+
+        if allManifests.isEmpty {
+            throw PluginBundleImportError.noManifestInDirectory(
+                "No manifest.tsplugin.json, plugin.json, or *.tsplugin.json found in '\(archiveName)'."
+            )
+        }
+        if allManifests.count > 1 {
+            throw PluginBundleImportError.multipleManifestsInDirectory(
+                "Plugin archive '\(archiveName)' contains multiple plugin manifests."
+            )
+        }
+
+        // Check if `extractRoot` directly contains the manifest, or a single top-level bundle folder does.
+        if (try? locateDirectoryManifest(in: extractRoot, fm: fm)) != nil {
+            return extractRoot
+        }
+
+        let topEntries = (try? fm.contentsOfDirectory(
+            at: extractRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        let visibleTopEntries = topEntries.filter {
+            let name = $0.lastPathComponent
+            return name != "__MACOSX" && name != ".DS_Store"
+        }
+        let topDirs = visibleTopEntries.filter { entry in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: entry.path, isDirectory: &isDir) && isDir.boolValue
+        }
+
+        if visibleTopEntries.count == 1, let singleDir = topDirs.first,
+           (try? locateDirectoryManifest(in: singleDir, fm: fm)) != nil {
+            return singleDir.standardizedFileURL
+        }
+
+        throw PluginBundleImportError.noManifestInDirectory(
+            "No manifest.tsplugin.json, plugin.json, or *.tsplugin.json found at the root of '\(archiveName)'."
+        )
+    }
+}
+
+// MARK: - Portable `.tsplugin.zip` Plugin Bundle Archiver
+
+struct ExportedPluginArchiveResult: Sendable, Equatable {
+    let archiveURL: URL
+    let pluginID: String
+    let displayName: String
+    let kind: PluginKind
+    let archivedFiles: [String]
+}
+
+enum PluginBundleArchiveError: LocalizedError, Equatable {
+    case builtInPluginProtected(String)
+    case pluginNotFound(String)
+    case pathOutsidePluginsDirectory(String)
+    case invalidManifest(String)
+    case archiveCreationFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .builtInPluginProtected(let msg),
+             .pluginNotFound(let msg),
+             .pathOutsidePluginsDirectory(let msg),
+             .invalidManifest(let msg),
+             .archiveCreationFailed(let msg):
+            return msg
+        }
+    }
+}
+
+/// Exports a validated user plugin strictly inside `<userDataDirectory>/plugins/` as a portable
+/// `.tsplugin.zip` archive containing ONLY that plugin's clean bundle (manifest + referenced
+/// `.metal`/`.lobster` asset or dedicated unshared plugin folder).
+enum PluginBundleArchiver {
+    @discardableResult
+    static func exportPluginArchive(
+        manifestURL: URL,
+        pluginsDirectory: URL,
+        to destinationURL: URL,
+        kind: PluginKind? = nil,
+        pluginID: String? = nil
+    ) throws -> ExportedPluginArchiveResult {
+        if let rawID = pluginID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawID.isEmpty {
+            try assertNotBuiltIn(id: rawID, kind: kind)
+        }
+
+        let fm = FileManager.default
+        let pluginsDirStd = pluginsDirectory.standardizedFileURL
+        var pluginsIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsDirStd.path, isDirectory: &pluginsIsDir),
+              pluginsIsDir.boolValue else {
+            throw PluginBundleArchiveError.pathOutsidePluginsDirectory(
+                "Plugins directory does not exist: \(pluginsDirStd.path)"
+            )
+        }
+        let pluginsDirReal = pluginsDirStd.resolvingSymlinksInPath().standardizedFileURL
+
+        let manifestStd = manifestURL.standardizedFileURL
+        guard isStrictlyInside(candidate: manifestStd, directory: pluginsDirStd) else {
+            throw PluginBundleArchiveError.pathOutsidePluginsDirectory(
+                "Refused export: manifest '\(manifestStd.path)' is not strictly inside plugins directory."
+            )
+        }
+        if let symDest = try? fm.destinationOfSymbolicLink(atPath: manifestStd.path) {
+            let resolvedDest: URL
+            if (symDest as NSString).isAbsolutePath {
+                resolvedDest = URL(fileURLWithPath: symDest).standardizedFileURL
+            } else {
+                resolvedDest = manifestStd.deletingLastPathComponent().appendingPathComponent(symDest).standardizedFileURL
+            }
+            let resolvedDestReal = resolvedDest.resolvingSymlinksInPath().standardizedFileURL
+            guard isStrictlyInside(candidate: resolvedDestReal, directory: pluginsDirReal) else {
+                throw PluginBundleArchiveError.pathOutsidePluginsDirectory(
+                    "Refused export: symlinked manifest escapes plugins directory."
+                )
+            }
+        }
+
+        let manifestReal = manifestStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: manifestReal, directory: pluginsDirReal) else {
+            throw PluginBundleArchiveError.pathOutsidePluginsDirectory(
+                "Refused export: resolved manifest path escapes plugins directory."
+            )
+        }
+
+        var manifestIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir),
+              !manifestIsDir.boolValue else {
+            throw PluginBundleArchiveError.pluginNotFound(
+                "Plugin manifest not found: \(manifestStd.lastPathComponent)"
+            )
+        }
+
+        // Parse manifest metadata & enforce built-in protection.
+        let manifestData: Data
+        do {
+            manifestData = try Data(contentsOf: manifestStd)
+        } catch {
+            throw PluginBundleArchiveError.invalidManifest(
+                "Could not read plugin manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+        guard let rawDict = (try? JSONSerialization.jsonObject(with: manifestData, options: [])) as? [String: Any] else {
+            throw PluginBundleArchiveError.invalidManifest(
+                "Malformed plugin manifest '\(manifestStd.lastPathComponent)'."
+            )
+        }
+
+        let resolvedKind: PluginKind
+        if let rawKind = rawDict["kind"] as? String {
+            let norm = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if norm.isEmpty || norm == "transition" {
+                resolvedKind = .transition
+            } else if norm == "script" {
+                resolvedKind = .script
+            } else if norm == "theme" {
+                resolvedKind = .theme
+            } else {
+                throw PluginBundleArchiveError.invalidManifest("Unsupported plugin kind '\(rawKind)'.")
+            }
+        } else {
+            resolvedKind = kind ?? .transition
+        }
+
+        let resolvedID = ((rawDict["id"] as? String) ?? pluginID ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolvedID.isEmpty else {
+            throw PluginBundleArchiveError.invalidManifest("Plugin manifest is missing 'id'.")
+        }
+        try assertNotBuiltIn(id: resolvedID, kind: resolvedKind)
+
+        let displayName = ((rawDict["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { $0.isEmpty ? nil : $0 } ?? resolvedID
+
+        let sanitizedFolderName = PluginBundleImporter.sanitizeDirectoryName(resolvedID)
+        guard !sanitizedFolderName.isEmpty else {
+            throw PluginBundleArchiveError.invalidManifest("Plugin ID '\(resolvedID)' cannot be mapped to a safe bundle folder.")
+        }
+
+        var referencedAssets: [String] = []
+        if let shader = (rawDict["shaderFile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !shader.isEmpty {
+            referencedAssets.append(shader)
+        }
+        if let script = (rawDict["scriptFile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !script.isEmpty {
+            referencedAssets.append(script)
+        }
+
+        let parentDirStd = manifestStd.deletingLastPathComponent().standardizedFileURL
+        let parentDirReal = parentDirStd.resolvingSymlinksInPath().standardizedFileURL
+
+        // Determine whether this plugin lives in a dedicated unshared subdirectory strictly inside `pluginsDirectory`.
+        var filesToStage: [(relativePath: String, sourceURL: URL)] = []
+        var usedDedicatedSubdir = false
+        if parentDirReal != pluginsDirReal
+            && isStrictlyInside(candidate: parentDirStd, directory: pluginsDirStd)
+            && isStrictlyInside(candidate: parentDirReal, directory: pluginsDirReal) {
+            let manifestsInSubtree = discoverAllManifestURLs(in: parentDirStd, rootReal: pluginsDirReal, fm: fm)
+            let otherManifests = manifestsInSubtree.filter {
+                $0.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path != manifestReal.path
+            }
+            if otherManifests.isEmpty {
+                usedDedicatedSubdir = true
+                filesToStage = try collectSafeExportFiles(
+                    in: parentDirStd,
+                    pluginsDirReal: pluginsDirReal,
+                    fm: fm
+                )
+            }
+        }
+
+        if !usedDedicatedSubdir {
+            // Standalone top-level manifest or shared folder: stage ONLY the manifest + referenced asset(s).
+            filesToStage.append(("manifest.tsplugin.json", manifestStd))
+            for relAsset in referencedAssets {
+                guard let assetURL = resolveContainedExportAsset(
+                    relativePath: relAsset,
+                    baseDirStd: parentDirStd,
+                    pluginsDirStd: pluginsDirStd,
+                    pluginsDirReal: pluginsDirReal,
+                    fm: fm
+                ) else {
+                    throw PluginBundleArchiveError.pathOutsidePluginsDirectory(
+                        "Refused export: referenced asset '\(relAsset)' escapes plugins directory."
+                    )
+                }
+                var assetIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: assetURL.path, isDirectory: &assetIsDir), !assetIsDir.boolValue else {
+                    throw PluginBundleArchiveError.pluginNotFound(
+                        "Referenced plugin asset not found: \(relAsset)"
+                    )
+                }
+                filesToStage.append((normalizedRelativePath(relAsset), assetURL))
+            }
+        }
+
+        // Stage clean bundle into an isolated temp directory, zip via `/usr/bin/ditto -c -k --sequesterRsrc --keepParent`,
+        // then atomically write to `destinationURL`.
+        let tempRoot = fm.temporaryDirectory
+            .appendingPathComponent("tsplugin-export-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let bundleFolder = tempRoot.appendingPathComponent(sanitizedFolderName, isDirectory: true)
+        do {
+            try fm.createDirectory(at: bundleFolder, withIntermediateDirectories: true)
+        } catch {
+            throw PluginBundleArchiveError.archiveCreationFailed(
+                "Could not create export staging folder: \(error.localizedDescription)"
+            )
+        }
+
+        var stagedRelativePaths: [String] = []
+        for entry in filesToStage {
+            let targetURL = bundleFolder.appendingPathComponent(entry.relativePath).standardizedFileURL
+            guard isStrictlyInside(candidate: targetURL, directory: bundleFolder.standardizedFileURL) else {
+                throw PluginBundleArchiveError.pathOutsidePluginsDirectory(
+                    "Refused export: staged file '\(entry.relativePath)' escapes bundle folder."
+                )
+            }
+            do {
+                try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let fileBytes = try Data(contentsOf: entry.sourceURL)
+                try fileBytes.write(to: targetURL, options: .atomic)
+                stagedRelativePaths.append(entry.relativePath)
+            } catch {
+                throw PluginBundleArchiveError.archiveCreationFailed(
+                    "Failed staging '\(entry.relativePath)': \(error.localizedDescription)"
+                )
+            }
+        }
+
+        let tempZipURL = tempRoot.appendingPathComponent("\(sanitizedFolderName).tsplugin.zip")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        proc.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", bundleFolder.path, tempZipURL.path]
+        let stderrPipe = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = stderrPipe
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            throw PluginBundleArchiveError.archiveCreationFailed(
+                "Failed to launch archive tool: \(error.localizedDescription)"
+            )
+        }
+        guard proc.terminationStatus == 0 else {
+            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            let errText = String(data: errData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let suffix = errText.isEmpty ? "" : " (\(errText))"
+            throw PluginBundleArchiveError.archiveCreationFailed(
+                "Failed to create plugin archive\(suffix)."
+            )
+        }
+
+        let destStd = destinationURL.standardizedFileURL
+        do {
+            try fm.createDirectory(at: destStd.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let zipBytes = try Data(contentsOf: tempZipURL)
+            try zipBytes.write(to: destStd, options: .atomic)
+        } catch {
+            throw PluginBundleArchiveError.archiveCreationFailed(
+                "Failed writing plugin archive to '\(destStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        return ExportedPluginArchiveResult(
+            archiveURL: destStd,
+            pluginID: resolvedID,
+            displayName: displayName,
+            kind: resolvedKind,
+            archivedFiles: stagedRelativePaths.sorted()
+        )
+    }
+
+    private static func assertNotBuiltIn(id: String, kind: PluginKind?) throws {
+        switch kind {
+        case .transition:
+            if HierarchyTransitionRegistry.builtInPluginIDs.contains(id) {
+                throw PluginBundleArchiveError.builtInPluginProtected(
+                    "Built-in transition plugin '\(id)' cannot be exported."
+                )
+            }
+        case .theme:
+            if ThemePlugin.builtInThemeIDs.contains(id) {
+                throw PluginBundleArchiveError.builtInPluginProtected(
+                    "Built-in theme plugin '\(id)' cannot be exported."
+                )
+            }
+        case .script:
+            break
+        case nil:
+            if HierarchyTransitionRegistry.builtInPluginIDs.contains(id)
+                || ThemePlugin.builtInThemeIDs.contains(id) {
+                throw PluginBundleArchiveError.builtInPluginProtected(
+                    "Built-in plugin '\(id)' cannot be exported."
+                )
+            }
+        }
+    }
+
+    private static func collectSafeExportFiles(
+        in bundleRoot: URL,
+        pluginsDirReal: URL,
+        fm: FileManager
+    ) throws -> [(relativePath: String, sourceURL: URL)] {
+        let rootStd = bundleRoot.standardizedFileURL
+        let rootReal = rootStd.resolvingSymlinksInPath().standardizedFileURL
+        var results: [(relativePath: String, sourceURL: URL)] = []
+        var visitedDirs = Set<String>([rootReal.path])
+
+        func walk(_ currentDir: URL, relPrefix: String, depth: Int) throws {
+            let entries: [URL]
+            do {
+                entries = try fm.contentsOfDirectory(
+                    at: currentDir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles]
+                )
+            } catch {
+                throw PluginBundleArchiveError.archiveCreationFailed(
+                    "Could not read plugin folder '\(currentDir.lastPathComponent)': \(error.localizedDescription)"
+                )
+            }
+
+            for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = entry.lastPathComponent
+                if name == ".DS_Store" || name == "__MACOSX" { continue }
+                let relPath = relPrefix.isEmpty ? name : "\(relPrefix)/\(name)"
+
+                if let symDest = try? fm.destinationOfSymbolicLink(atPath: entry.path) {
+                    let resolvedDest: URL
+                    if (symDest as NSString).isAbsolutePath {
+                        resolvedDest = URL(fileURLWithPath: symDest).standardizedFileURL
+                    } else {
+                        resolvedDest = entry.deletingLastPathComponent().appendingPathComponent(symDest).standardizedFileURL
+                    }
+                    let resolvedDestReal = resolvedDest.resolvingSymlinksInPath().standardizedFileURL
+                    guard isStrictlyInside(candidate: resolvedDestReal, directory: rootReal),
+                          isStrictlyInside(candidate: resolvedDestReal, directory: pluginsDirReal) else {
+                        throw PluginBundleArchiveError.pathOutsidePluginsDirectory(
+                            "Refused export: symlink '\(relPath)' escapes plugin directory."
+                        )
+                    }
+                }
+
+                let entryReal = entry.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+                guard isStrictlyInside(candidate: entryReal, directory: rootReal),
+                      isStrictlyInside(candidate: entryReal, directory: pluginsDirReal) else {
+                    throw PluginBundleArchiveError.pathOutsidePluginsDirectory(
+                        "Refused export: '\(relPath)' resolves outside plugin directory."
+                    )
+                }
+
+                var childIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: entry.path, isDirectory: &childIsDir) else { continue }
+                if childIsDir.boolValue {
+                    guard depth < 6, visitedDirs.insert(entryReal.path).inserted else { continue }
+                    try walk(entry, relPrefix: relPath, depth: depth + 1)
+                } else {
+                    results.append((relPath, entry.standardizedFileURL))
+                }
+            }
+        }
+
+        try walk(rootStd, relPrefix: "", depth: 0)
+        return results
+    }
+
+    private static func resolveContainedExportAsset(
+        relativePath: String,
+        baseDirStd: URL,
+        pluginsDirStd: URL,
+        pluginsDirReal: URL,
+        fm: FileManager
+    ) -> URL? {
+        if (relativePath as NSString).isAbsolutePath
+            || relativePath.hasPrefix("/")
+            || relativePath.hasPrefix("~")
+            || relativePath.contains("\\") {
+            return nil
+        }
+        let candidateStd = baseDirStd.appendingPathComponent(relativePath).standardizedFileURL
+        guard isStrictlyInside(candidate: candidateStd, directory: baseDirStd),
+              isStrictlyInside(candidate: candidateStd, directory: pluginsDirStd) else {
+            return nil
+        }
+        if let symDest = try? fm.destinationOfSymbolicLink(atPath: candidateStd.path) {
+            let resolvedDest: URL
+            if (symDest as NSString).isAbsolutePath {
+                resolvedDest = URL(fileURLWithPath: symDest).standardizedFileURL
+            } else {
+                resolvedDest = candidateStd.deletingLastPathComponent().appendingPathComponent(symDest).standardizedFileURL
+            }
+            let resolvedDestReal = resolvedDest.resolvingSymlinksInPath().standardizedFileURL
+            guard isStrictlyInside(candidate: resolvedDestReal, directory: pluginsDirReal) else {
+                return nil
+            }
+        }
+        let candidateReal = candidateStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: candidateReal, directory: pluginsDirReal) else {
+            return nil
+        }
+        return candidateStd
+    }
+
+    private static func discoverAllManifestURLs(in directory: URL, rootReal: URL, fm: FileManager) -> [URL] {
+        var manifests: [URL] = []
+        var visitedDirs = Set<String>()
+        let startReal = directory.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+        visitedDirs.insert(startReal.path)
+
+        func walk(_ dir: URL, depth: Int) {
+            guard let entries = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return
+            }
+            for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: entry.path, isDirectory: &isDir) else { continue }
+                let entryReal = entry.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+                guard isStrictlyInside(candidate: entryReal, directory: rootReal) else { continue }
+                if isDir.boolValue {
+                    guard depth < 6, visitedDirs.insert(entryReal.path).inserted else { continue }
+                    walk(entry, depth: depth + 1)
+                } else {
+                    let lower = entry.lastPathComponent.lowercased()
+                    if lower == "manifest.tsplugin.json" || lower == "plugin.json" || lower.hasSuffix(".tsplugin.json") {
+                        manifests.append(entry.standardizedFileURL)
+                    }
+                }
+            }
+        }
+
+        walk(directory, depth: 0)
+        return manifests
     }
 
     private static func normalizedRelativePath(_ raw: String) -> String {

@@ -315,7 +315,7 @@ private struct NotebookPaneView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        if !workbench.launchConfig.headless {
+                        if !workbench.launchConfig.headless && workbench.settings.showSpatialDepthHUD {
                             HierarchyOrientationHUD(
                                 workbench: workbench,
                                 localization: workbench.localization,

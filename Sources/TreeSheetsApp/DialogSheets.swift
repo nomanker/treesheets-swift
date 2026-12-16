@@ -1091,6 +1091,24 @@ struct WorkbenchDialogSheetView: View {
                             }
                         }
 
+                        HStack(alignment: .center, spacing: 10) {
+                            Toggle(
+                                localization.tr("Show Spatial Depth HUD"),
+                                isOn: Binding(
+                                    get: { workbench.settings.showSpatialDepthHUD },
+                                    set: { desired in
+                                        if workbench.settings.showSpatialDepthHUD != desired {
+                                            workbench.runCommand("SHOWDEPTHHUD")
+                                        }
+                                    }
+                                )
+                            )
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(.caption)
+                            Spacer(minLength: 8)
+                        }
+
                         VStack(spacing: 6) {
                             ForEach(transitionPlugins, id: \.id) { plugin in
                                 let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
@@ -1140,6 +1158,15 @@ struct WorkbenchDialogSheetView: View {
                                             .help(localization.tr("Preview"))
                                         }
                                         if !isBuiltIn {
+                                            Button {
+                                                exportPluginFromManager(kind: "transition", id: plugin.id)
+                                            } label: {
+                                                Image(systemName: "square.and.arrow.up")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Export Plugin"))
+                                            .accessibilityLabel(localization.tr("Export Plugin"))
+
                                             Button {
                                                 _ = workbench.revealUserPluginInFinder(kind: "transition", id: plugin.id)
                                             } label: {
@@ -1263,6 +1290,15 @@ struct WorkbenchDialogSheetView: View {
                                         .disabled(!canRun)
 
                                         Button {
+                                            exportPluginFromManager(kind: "script", id: plugin.id)
+                                        } label: {
+                                            Image(systemName: "square.and.arrow.up")
+                                        }
+                                        .controlSize(.small)
+                                        .help(localization.tr("Export Plugin"))
+                                        .accessibilityLabel(localization.tr("Export Plugin"))
+
+                                        Button {
                                             _ = workbench.revealUserPluginInFinder(kind: "script", id: plugin.id)
                                         } label: {
                                             Image(systemName: "folder")
@@ -1352,6 +1388,15 @@ struct WorkbenchDialogSheetView: View {
                                     Spacer(minLength: 8)
                                     HStack(spacing: 6) {
                                         if !theme.isBuiltIn {
+                                            Button {
+                                                exportPluginFromManager(kind: "theme", id: theme.id)
+                                            } label: {
+                                                Image(systemName: "square.and.arrow.up")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Export Plugin"))
+                                            .accessibilityLabel(localization.tr("Export Plugin"))
+
                                             Button {
                                                 _ = workbench.revealUserPluginInFinder(kind: "theme", id: theme.id)
                                             } label: {
@@ -1487,6 +1532,15 @@ struct WorkbenchDialogSheetView: View {
             } catch {
                 errorBanner = error.localizedDescription
             }
+        }
+    }
+
+    private func exportPluginFromManager(kind: String, id: String) {
+        errorBanner = ""
+        do {
+            _ = try workbench.promptExportUserPlugin(kind: kind, id: id)
+        } catch {
+            errorBanner = error.localizedDescription
         }
     }
 

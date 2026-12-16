@@ -410,7 +410,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
     ]
 
     private static let globalOptionToggleCommands: Set<String> = [
-        "SHOWTBAR", "SHOWSBAR", "BOTTOMTABS", "CENTERED", "THINSELC",
+        "SHOWTBAR", "SHOWSBAR", "SHOWDEPTHHUD", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
         "FULLSCREEN", "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
         "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINCLOSE", "MINIMIZEONCLOSE",
@@ -665,7 +665,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "STYLEGRID", "STYLEBUBBLE", "STYLELINE", "GS", "BS", "LS",
         "V_GS", "V_BS", "V_LS", "H_GS", "H_BS", "H_LS",
         "ORIENTATION", "TEXTGRID", "TOGGLECHECK", "HYPERLINK", "EDITNOTE",
-        "SHOWTBAR", "SHOWSBAR", "BOTTOMTABS", "CENTERED", "THINSELC",
+        "SHOWTBAR", "SHOWSBAR", "SHOWDEPTHHUD", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
         "FULLSCREEN", "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
         "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINCLOSE", "MINIMIZEONCLOSE",
@@ -1223,6 +1223,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             mi.toolTip = plugin.descriptionText
             menu.addItem(mi)
         }
+        menu.addItem(.separator())
+        menu.addItem(item("Show Spatial Depth HUD", command: "SHOWDEPTHHUD"))
         menu.addItem(.separator())
         menu.addItem(item("Manage Plugins…", command: "MANAGEPLUGINS"))
         menu.addItem(item("Install Plugin…", command: "INSTALLPLUGIN"))
