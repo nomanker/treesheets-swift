@@ -490,7 +490,7 @@ public struct SpatialGatherTransitionPlugin: HierarchyTransitionPlugin {
             let neighborOpacity = Float(1.0 - TransitionMath.smoothstep(0.06, 0.80, disperse))
             let heroChildMix = Float(TransitionMath.smoothstep(0.08, 0.54, t))
             let cardShadowOpacity = Float(sin(Double.pi * s) * 0.24)
-            let cardCornerRadius = Float(TransitionMath.lerp(4.0, 10.0, sin(Double.pi * s)))
+            let cardCornerRadius = Float(10.0 * pow(max(0.0, sin(Double.pi * s)), 0.65))
             let ringOpacity = Float(sin(Double.pi * t) * 0.62)
 
             let incoming = TransitionMath.rectToRectTransform(from: dst, to: heroBox, minScale: 0.14, maxScale: 1.0)
@@ -538,7 +538,7 @@ public struct SpatialGatherTransitionPlugin: HierarchyTransitionPlugin {
             let neighborOpacity = Float(TransitionMath.smoothstep(0.02, 0.60, s))
             let heroChildMix = Float(1.0 - TransitionMath.smoothstep(0.50, 0.94, t))
             let cardShadowOpacity = Float(sin(Double.pi * s) * 0.24)
-            let cardCornerRadius = Float(TransitionMath.lerp(4.0, 10.0, sin(Double.pi * s)))
+            let cardCornerRadius = Float(10.0 * pow(max(0.0, sin(Double.pi * s)), 0.65))
             let ringOpacity = Float(sin(Double.pi * t) * 0.72)
 
             let outgoing = TransitionMath.rectToRectTransform(from: src, to: heroBox, minScale: 0.14, maxScale: 1.0)

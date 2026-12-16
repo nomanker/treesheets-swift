@@ -150,6 +150,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "PREVSIBLING": "CTRL+ALT+[",
         "NEXTSIBLING": "CTRL+ALT+]",
         "QUICKJUMP": "CTRL+SHIFT+O",
+        "COMMANDPALETTE": "CTRL+ALT+SHIFT+P",
         "VIEWBACK": "CTRL+[",
         "VIEWFORWARD": "CTRL+]",
         "INCFONTSIZE": "CTRL+.",
@@ -175,75 +176,107 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "HELP_OP_REF": "CTRL+ALT+F1"
     ]
 
+    /// Canonical catalog of customizable & Command Palette base TreeSheets commands `(id, englishTitle)`.
+    static let customizableBaseCommandPairs: [(id: String, englishTitle: String)] = [
+        ("NEW", "New"),
+        ("OPEN", "Open…"),
+        ("CLOSE", "Close Tab"),
+        ("SAVE", "Save"),
+        ("SAVEAS", "Save As…"),
+        ("SAVEALL", "Save All"),
+        ("PAGESETUP", "Page Setup…"),
+        ("PRINTPREVIEW", "Print Preview…"),
+        ("PRINT", "Print…"),
+        ("UNDO", "Undo"),
+        ("REDO", "Redo"),
+        ("CUT", "Cut"),
+        ("COPY", "Copy"),
+        ("PASTE", "Paste"),
+        ("PASTESTYLE", "Paste Style Only"),
+        ("COPYSVG", "Copy Selection as SVG"),
+        ("EXPSVG", "Export as SVG…"),
+        ("EXPPDF", "Export Vector PDF…"),
+        ("EXPHTMLTE", "Export HTML (Sidecar Images)…"),
+        ("EXPIMAGE", "Export 2x Retina PNG…"),
+        ("EXPMD", "Export Markdown…"),
+        ("EXPCSV", "Export CSV…"),
+        ("EXPJSON", "Export JSON…"),
+        ("SETLANG", "Change language..."),
+        ("FIND", "Find…"),
+        ("REPLACE", "Find & Replace…"),
+        ("SEARCHNEXT", "Find Next"),
+        ("SEARCHPREV", "Find Previous"),
+        ("FILTEROFF", "Clear Filter"),
+        ("FILTERRANGE", "Filter by Date Range…"),
+        ("ZOOMIN", "Zoom In"),
+        ("ZOOMOUT", "Zoom Out"),
+        ("PREVSIBLING", "Previous Sibling Subgrid"),
+        ("NEXTSIBLING", "Next Sibling Subgrid"),
+        ("QUICKJUMP", "Quick Jump to Subgrid…"),
+        ("COMMANDPALETTE", "Command Palette…"),
+        ("VIEWBACK", "Back in View History"),
+        ("VIEWFORWARD", "Forward in View History"),
+        ("INCFONTSIZE", "Increase Base Font Size"),
+        ("DECFONTSIZE", "Decrease Base Font Size"),
+        ("RESETFONTSIZE", "Reset Base Font Size"),
+        ("FORMAT", "Toggle Format Inspector"),
+        ("FULLSCREEN", "Toggle Full Screen"),
+        ("SCALED", "Fit Document to Viewport"),
+        ("SHOWDEPTHHUD", "Show Spatial Depth HUD"),
+        ("SHOWMINIMAP", "Show Spatial Minimap"),
+        ("ENTERGRID", "Add Subgrid"),
+        ("ENTERGRIDN", "New Subgrid (Custom Size)…"),
+        ("WRAP", "Wrap in Parent"),
+        ("FOLD", "Fold / Unfold Subgrid"),
+        ("FOLDALL", "Fold All Subgrids"),
+        ("UNFOLDALL", "Unfold All Subgrids"),
+        ("COLLAPSE", "Collapse Cells"),
+        ("TRANSPOSE", "Transpose Grid"),
+        ("SORT", "Sort Ascending"),
+        ("SORTD", "Sort Descending"),
+        ("HSWAP", "Hierarchy Swap (F8)"),
+        ("HIFY", "Hierarchify"),
+        ("FLATTEN", "Flatten Hierarchy"),
+        ("BOLD", "Bold"),
+        ("ITALIC", "Italic"),
+        ("UNDERLINE", "Underline"),
+        ("STRIKETHROUGH", "Strikethrough"),
+        ("TT", "Monospace"),
+        ("HYPERLINK", "Edit Hyperlink…"),
+        ("EDITNOTE", "Edit Note…"),
+        ("TOGGLECHECK", "Toggle Checkbox"),
+        ("INCSIZE", "Increase Text Size"),
+        ("DECSIZE", "Decrease Text Size"),
+        ("INCWIDTH", "Increase Column Width"),
+        ("DECWIDTH", "Decrease Column Width"),
+        ("EXECUTE", "Execute Program"),
+        ("MARKDATA", "Mark as Data"),
+        ("MARKCODE", "Mark as Operation Code"),
+        ("MARKVARD", "Mark as Variable Assign"),
+        ("MARKVARU", "Mark as Variable Read (Horizontal View)"),
+        ("MARKVIEWH", "Mark as Horizontal View"),
+        ("MARKVIEWV", "Mark as Vertical View"),
+        ("MARKFORMULA", "Mark as Formula (=)"),
+        ("RUNSCRIPTCODE", "Run Lobster Code…"),
+        ("SPLITHORIZONTAL", "Split Pane Right"),
+        ("SPLITVERTICAL", "Split Pane Down"),
+        ("CLONESPLITHORIZONTAL", "Duplicate View in Split Right"),
+        ("CLOSESPLIT", "Close Split Pane"),
+        ("NEXTFILE", "Next Tab"),
+        ("PREVFILE", "Previous Tab"),
+        ("MANAGEPLUGINS", "Manage Plugins…"),
+        ("RELOADPLUGINS", "Reload Plugins"),
+        ("CUSTKEY", "Customize Shortcuts…"),
+        ("ABOUT", "About TreeSheets")
+    ]
+
     static func customizableCommands(
         localization: AppLocalization,
         scriptPlugins: [ScriptPlugin] = [],
         transitionPlugins: [any HierarchyTransitionPlugin] = HierarchyTransitionRegistry.shared.allPlugins,
         themePlugins: [ThemePlugin] = ThemePlugin.builtInThemes
     ) -> [(id: String, title: String)] {
-        let pairs: [(String, String)] = [
-            ("NEW", "New"),
-            ("OPEN", "Open…"),
-            ("CLOSE", "Close Tab"),
-            ("SAVE", "Save"),
-            ("SAVEAS", "Save As…"),
-            ("SAVEALL", "Save All"),
-            ("PAGESETUP", "Page Setup…"),
-            ("PRINTPREVIEW", "Print Preview…"),
-            ("PRINT", "Print…"),
-            ("UNDO", "Undo"),
-            ("REDO", "Redo"),
-            ("CUT", "Cut"),
-            ("COPY", "Copy"),
-            ("PASTE", "Paste"),
-            ("PASTESTYLE", "Paste Style Only"),
-            ("COPYSVG", "Copy Selection as SVG"),
-            ("EXPSVG", "Export as SVG…"),
-            ("SETLANG", "Change language..."),
-            ("FIND", "Find…"),
-            ("REPLACE", "Find & Replace…"),
-            ("SEARCHNEXT", "Find Next"),
-            ("SEARCHPREV", "Find Previous"),
-            ("ZOOMIN", "Zoom In"),
-            ("ZOOMOUT", "Zoom Out"),
-            ("PREVSIBLING", "Previous Sibling Subgrid"),
-            ("NEXTSIBLING", "Next Sibling Subgrid"),
-            ("QUICKJUMP", "Quick Jump to Subgrid…"),
-            ("VIEWBACK", "Back in View History"),
-            ("VIEWFORWARD", "Forward in View History"),
-            ("INCFONTSIZE", "Increase Base Font Size"),
-            ("DECFONTSIZE", "Decrease Base Font Size"),
-            ("RESETFONTSIZE", "Reset Base Font Size"),
-            ("FORMAT", "Toggle Format Inspector"),
-            ("ENTERGRID", "Add Subgrid"),
-            ("ENTERGRIDN", "New Subgrid (Custom Size)…"),
-            ("WRAP", "Wrap in Parent"),
-            ("FOLD", "Fold / Unfold Subgrid"),
-            ("BOLD", "Bold"),
-            ("ITALIC", "Italic"),
-            ("UNDERLINE", "Underline"),
-            ("STRIKETHROUGH", "Strikethrough"),
-            ("TT", "Monospace"),
-            ("HYPERLINK", "Edit Hyperlink…"),
-            ("EDITNOTE", "Edit Note…"),
-            ("TOGGLECHECK", "Toggle Checkbox"),
-            ("INCSIZE", "Increase Text Size"),
-            ("DECSIZE", "Decrease Text Size"),
-            ("INCWIDTH", "Increase Column Width"),
-            ("DECWIDTH", "Decrease Column Width"),
-            ("EXECUTE", "Execute Program"),
-            ("MARKDATA", "Mark as Data"),
-            ("MARKCODE", "Mark as Operation Code"),
-            ("MARKVARD", "Mark as Variable Assign"),
-            ("MARKVARU", "Mark as Variable Read (Horizontal View)"),
-            ("MARKVIEWH", "Mark as Horizontal View"),
-            ("MARKVIEWV", "Mark as Vertical View"),
-            ("MARKFORMULA", "Mark as Formula (=)"),
-            ("RUNSCRIPTCODE", "Run Lobster Code…"),
-            ("SPLITHORIZONTAL", "Split Pane Right"),
-            ("SPLITVERTICAL", "Split Pane Down")
-        ]
-        var result = pairs.map { ($0.0, localization.tr($0.1)) }
+        var result = customizableBaseCommandPairs.map { ($0.id, localization.tr($0.englishTitle)) }
         let pluginFormat = localization.tr("Plugin: %s")
         for plugin in scriptPlugins {
             let title = pluginFormat.replacingOccurrences(of: "%s", with: plugin.displayName)
@@ -520,6 +553,16 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             menuItem.state = (workbench.activeDocument?.id == tabID) ? .on : .off
         }
 
+        return Self.isCommandEnabled(cmd, workbench: workbench, respectNativeTextField: true)
+    }
+
+    /// Evaluates live enablement for `cmd` matching native macOS `NSMenuItemValidation` rules.
+    /// Shared by `validateMenuItem(_:)` and the Spotlight `>` Command & Plugin Palette.
+    static func isCommandEnabled(
+        _ cmd: String,
+        workbench: WorkbenchState,
+        respectNativeTextField: Bool = true
+    ) -> Bool {
         if cmd == "DETTEMPLATE" {
             return !workbench.settings.templates.isEmpty
         }
@@ -536,7 +579,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                     "TUTORIALWEBPAGE", "SCRIPTREFERENCE", "CUSTKEY", "SETLANG", "SELECT_FONT",
                     "SET_FIXED_FONT", "COLORS", "DEFAULTMAXCOLWIDTH", "RESETPERSPECTIVE",
                     "ADDSCRIPT", "MANAGEPLUGINS", "INSTALLPLUGIN", "RELOADPLUGINS", "OPENPLUGINSFOLDER",
-                    "INSTALLSTARTERPLUGINS", "RESETTHEMECOLORS"].contains(cmd)
+                    "INSTALLSTARTERPLUGINS", "RESETTHEMECOLORS", "COMMANDPALETTE"].contains(cmd)
                 || Self.globalOptionToggleCommands.contains(cmd)
                 || cmd.hasPrefix("example:")
                 || cmd.hasPrefix("template:")
@@ -546,7 +589,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                 || cmd.hasPrefix("lang:")
         }
 
-        let nativeTextView = (NSApp.keyWindow ?? workbench.mainWindow)?.firstResponder as? NSTextView
+        let nativeTextView = respectNativeTextField
+            ? ((NSApp.keyWindow ?? workbench.mainWindow)?.firstResponder as? NSTextView)
+            : nil
         let inNativeTextField = (nativeTextView != nil)
         let hasSel = (doc.doc.selection != nil)
         let hasCells = (doc.doc.selection.map { $0.w > 0 && $0.h > 0 } ?? false) || !doc.extraSelections.isEmpty
@@ -633,7 +678,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return !doc.doc.view.isEmpty
         case "PREVSIBLING", "NEXTSIBLING":
             return !doc.doc.view.isEmpty && workbench.siblingSubgridIndices(in: doc).count >= 2
-        case "QUICKJUMP":
+        case "QUICKJUMP", "COMMANDPALETTE":
             return true
         case "VIEWBACK":
             return doc.canNavigateViewBack
@@ -1218,6 +1263,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Quick Jump to Subgrid…", command: "QUICKJUMP"))
         menu.addItem(item("Back in View History", command: "VIEWBACK"))
         menu.addItem(item("Forward in View History", command: "VIEWFORWARD"))
+        menu.addItem(item("Command Palette…", command: "COMMANDPALETTE"))
         menu.addItem(submenuItem("Hierarchy Transition", items: [], dynamicIdentifier: "DYNAMIC_TRANSITIONS"))
         menu.addItem(.separator())
 

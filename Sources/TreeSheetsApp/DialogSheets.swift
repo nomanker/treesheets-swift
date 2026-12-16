@@ -311,9 +311,9 @@ struct WorkbenchDialogSheetView: View {
         case .pluginManager:
             pluginFilterQuery = ""
             resetNewPluginCreator(collapse: true)
-        case .quickJump:
-            quickJumpQuery = ""
-            quickJumpSelectedIndex = defaultQuickJumpSelectionIndex(for: workbench.activeDocument, query: "")
+        case .quickJump(let initialQuery):
+            quickJumpQuery = initialQuery
+            quickJumpSelectedIndex = defaultQuickJumpSelectionIndex(for: workbench.activeDocument, query: initialQuery)
         case .dirtyReloadConflict, .about:
             break
         }
@@ -2049,25 +2049,27 @@ struct WorkbenchDialogSheetView: View {
     @ViewBuilder
     private var quickJumpSheetBody: some View {
         let doc = workbench.activeDocument
-        let entries: [QuickJumpOutlineEntry] = doc.map {
-            workbench.quickJumpEntries(for: $0, query: quickJumpQuery)
-        } ?? []
+        let entries = workbench.quickJumpEntries(for: doc, query: quickJumpQuery)
         let effectiveIndex = entries.isEmpty ? 0 : min(max(0, quickJumpSelectedIndex), entries.count - 1)
         let trimmedQuery = quickJumpQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isTagMode = trimmedQuery.hasPrefix("#")
+        let isCommandMode = trimmedQuery.hasPrefix(">")
+        let isTagMode = !isCommandMode && trimmedQuery.hasPrefix("#")
+        let searchIconName = isCommandMode ? "command" : (isTagMode ? "tag.fill" : "magnifyingglass")
+        let placeholderText = localization.tr(isCommandMode ? "Run command or plugin…" : "Jump to subgrid or section…")
+        let selectedEntryDisabled = isCommandMode && !entries.isEmpty && !entries[effectiveIndex].isEnabled
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                Image(systemName: isTagMode ? "tag.fill" : "magnifyingglass")
+                Image(systemName: searchIconName)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(WorkbenchPalette.accent)
-                TextField(localization.tr("Jump to subgrid or section…"), text: $quickJumpQuery)
+                TextField(placeholderText, text: $quickJumpQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .focused($focusedField, equals: .primary)
-                    .accessibilityLabel(localization.tr("Jump to subgrid or section…"))
+                    .accessibilityLabel(placeholderText)
                     .accessibilityValue(quickJumpQuery)
-                    .accessibilityHint(localization.tr("Filter subgrids by title, breadcrumb path, or #tag"))
+                    .accessibilityHint(localization.tr("Filter subgrids, #tags, or >commands"))
                     .onSubmit {
                         submitQuickJump(entries: entries, selectedIndex: effectiveIndex, in: doc)
                     }
@@ -2116,9 +2118,13 @@ struct WorkbenchDialogSheetView: View {
 
             if entries.isEmpty {
                 HStack(spacing: 8) {
-                    Image(systemName: isTagMode ? "tag" : "magnifyingglass")
+                    Image(systemName: isCommandMode ? "command" : (isTagMode ? "tag" : "magnifyingglass"))
                         .foregroundStyle(WorkbenchPalette.secondary)
-                    Text(localization.tr(isTagMode ? "No matching tagged cells." : "No matching subgrids."))
+                    Text(localization.tr(
+                        isCommandMode
+                            ? "No matching commands or plugins."
+                            : (isTagMode ? "No matching tagged cells." : "No matching subgrids.")
+                    ))
                         .font(.system(size: 12.5))
                         .foregroundStyle(WorkbenchPalette.secondary)
                     Spacer(minLength: 8)
@@ -2149,6 +2155,23 @@ struct WorkbenchDialogSheetView: View {
                             ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
                                 let isSelected = (idx == effectiveIndex)
                                 let rowA11yLabel: String = {
+                                    if entry.isCommand {
+                                        var parts: [String] = []
+                                        if let cat = entry.categoryLabel, !cat.isEmpty {
+                                            parts.append(cat)
+                                        }
+                                        parts.append(entry.title)
+                                        if entry.isCurrentView {
+                                            parts.append(localization.tr("Current"))
+                                        }
+                                        if let sc = entry.shortcutDisplay, !sc.isEmpty {
+                                            parts.append(sc)
+                                        }
+                                        if !entry.isEnabled {
+                                            parts.append(localization.tr("Disabled"))
+                                        }
+                                        return parts.joined(separator: ", ")
+                                    }
                                     var parts: [String] = ["L\(entry.depth)"]
                                     if entry.isTagMatch {
                                         parts.append(localization.tr("Tag"))
@@ -2171,22 +2194,28 @@ struct WorkbenchDialogSheetView: View {
 
                                 Button {
                                     quickJumpSelectedIndex = idx
-                                    if let doc {
-                                        _ = workbench.jumpToQuickJumpEntry(entry, in: doc)
-                                    } else {
-                                        closeSheet()
-                                    }
+                                    _ = workbench.executeQuickJumpEntry(entry, in: doc)
                                 } label: {
                                     HStack(alignment: .center, spacing: 10) {
-                                        Text("L\(entry.depth)")
-                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(isSelected || entry.isCurrentView ? WorkbenchPalette.accent : WorkbenchPalette.secondary)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 3)
-                                            .background(
-                                                (isSelected || entry.isCurrentView ? WorkbenchPalette.tint : WorkbenchPalette.subtle),
-                                                in: Capsule()
-                                            )
+                                        if entry.isCommand {
+                                            let badgeTint = quickJumpCommandCategoryTint(for: entry.commandID ?? "")
+                                            Text(entry.categoryLabel ?? localization.tr("Command"))
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(badgeTint)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 3)
+                                                .background(badgeTint.opacity(0.14), in: Capsule())
+                                        } else {
+                                            Text("L\(entry.depth)")
+                                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(isSelected || entry.isCurrentView ? WorkbenchPalette.accent : WorkbenchPalette.secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 3)
+                                                .background(
+                                                    (isSelected || entry.isCurrentView ? WorkbenchPalette.tint : WorkbenchPalette.subtle),
+                                                    in: Capsule()
+                                                )
+                                        }
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(entry.title)
@@ -2203,45 +2232,64 @@ struct WorkbenchDialogSheetView: View {
                                         Spacer(minLength: 8)
 
                                         HStack(spacing: 5) {
-                                            if entry.isTagMatch {
-                                                quickJumpTagBadge(
-                                                    name: entry.tagName ?? entry.title,
-                                                    bgBGR: entry.tagBg,
-                                                    fgBGR: entry.tagFg
-                                                )
-                                            }
-                                            if entry.isRecentView && !entry.isCurrentView {
-                                                pluginBadge(
-                                                    localization.tr("Recent"),
-                                                    tint: Color.indigo,
-                                                    fill: Color.indigo.opacity(0.14)
-                                                )
-                                            }
-                                            if entry.isFolded {
-                                                pluginBadge(
-                                                    localization.tr("Folded"),
-                                                    tint: Color.orange,
-                                                    fill: Color.orange.opacity(0.15)
-                                                )
-                                            }
-                                            if entry.isCurrentView {
-                                                pluginBadge(
-                                                    localization.tr("Current"),
-                                                    tint: WorkbenchPalette.accent,
-                                                    fill: WorkbenchPalette.tint
-                                                )
-                                            }
-                                            if !entry.isTagMatch || entry.childCount > 0 {
-                                                Text("\(entry.childCount)")
-                                                    .font(.system(size: 10.5, design: .monospaced))
-                                                    .foregroundStyle(WorkbenchPalette.secondary)
-                                                    .padding(.leading, 2)
+                                            if entry.isCommand {
+                                                if entry.isCurrentView {
+                                                    pluginBadge(
+                                                        localization.tr("Current"),
+                                                        tint: WorkbenchPalette.accent,
+                                                        fill: WorkbenchPalette.tint
+                                                    )
+                                                }
+                                                if let sc = entry.shortcutDisplay, !sc.isEmpty {
+                                                    Text(sc)
+                                                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                        .foregroundStyle(WorkbenchPalette.secondary)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(WorkbenchPalette.subtle, in: RoundedRectangle(cornerRadius: 4))
+                                                }
+                                            } else {
+                                                if entry.isTagMatch {
+                                                    quickJumpTagBadge(
+                                                        name: entry.tagName ?? entry.title,
+                                                        bgBGR: entry.tagBg,
+                                                        fgBGR: entry.tagFg
+                                                    )
+                                                }
+                                                if entry.isRecentView && !entry.isCurrentView {
+                                                    pluginBadge(
+                                                        localization.tr("Recent"),
+                                                        tint: Color.indigo,
+                                                        fill: Color.indigo.opacity(0.14)
+                                                    )
+                                                }
+                                                if entry.isFolded {
+                                                    pluginBadge(
+                                                        localization.tr("Folded"),
+                                                        tint: Color.orange,
+                                                        fill: Color.orange.opacity(0.15)
+                                                    )
+                                                }
+                                                if entry.isCurrentView {
+                                                    pluginBadge(
+                                                        localization.tr("Current"),
+                                                        tint: WorkbenchPalette.accent,
+                                                        fill: WorkbenchPalette.tint
+                                                    )
+                                                }
+                                                if !entry.isTagMatch || entry.childCount > 0 {
+                                                    Text("\(entry.childCount)")
+                                                        .font(.system(size: 10.5, design: .monospaced))
+                                                        .foregroundStyle(WorkbenchPalette.secondary)
+                                                        .padding(.leading, 2)
+                                                }
                                             }
                                         }
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 7)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                    .opacity(entry.isEnabled ? 1.0 : 0.48)
                                     .background(
                                         RoundedRectangle(cornerRadius: 7)
                                             .fill(isSelected ? WorkbenchPalette.tint.opacity(0.45) : WorkbenchPalette.chrome.opacity(0.65))
@@ -2256,10 +2304,15 @@ struct WorkbenchDialogSheetView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(entry.isCommand && !entry.isEnabled)
                                 .id(entry.id)
                                 .accessibilityElement(children: .ignore)
                                 .accessibilityLabel(rowA11yLabel)
-                                .accessibilityHint(localization.tr(entry.isTagMatch ? "Jump to this tagged cell" : "Jump to this subgrid"))
+                                .accessibilityHint(localization.tr(
+                                    entry.isCommand
+                                        ? "Run this command"
+                                        : (entry.isTagMatch ? "Jump to this tagged cell" : "Jump to this subgrid")
+                                ))
                                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
                             }
                         }
@@ -2278,7 +2331,7 @@ struct WorkbenchDialogSheetView: View {
             Divider()
 
             HStack(spacing: 8) {
-                Text(localization.tr("Type #tag to filter tagged cells"))
+                Text(localization.tr("Type #tag for tags or >cmd for commands"))
                     .font(.caption)
                     .foregroundStyle(WorkbenchPalette.secondary)
                 Spacer()
@@ -2288,12 +2341,12 @@ struct WorkbenchDialogSheetView: View {
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel(localization.tr("Cancel"))
 
-                Button(localization.tr("Jump")) {
+                Button(localization.tr(isCommandMode ? "Run" : "Jump")) {
                     submitQuickJump(entries: entries, selectedIndex: effectiveIndex, in: doc)
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(entries.isEmpty || doc == nil)
-                .accessibilityLabel(localization.tr("Jump"))
+                .disabled(entries.isEmpty || (!isCommandMode && doc == nil) || selectedEntryDisabled)
+                .accessibilityLabel(localization.tr(isCommandMode ? "Run" : "Jump"))
             }
         }
         .onKeyPress(.downArrow) {
@@ -2308,6 +2361,19 @@ struct WorkbenchDialogSheetView: View {
             submitQuickJump(entries: entries, selectedIndex: effectiveIndex, in: doc)
             return .handled
         }
+    }
+
+    private func quickJumpCommandCategoryTint(for commandID: String) -> Color {
+        if commandID.hasPrefix("pluginscript:") {
+            return Color.purple
+        }
+        if commandID.hasPrefix("transition:") {
+            return Color.blue
+        }
+        if commandID.hasPrefix("theme:") {
+            return Color.teal
+        }
+        return WorkbenchPalette.accent
     }
 
     private func defaultQuickJumpSelectionIndex(for doc: SheetDocument?, query: String) -> Int {
@@ -2364,9 +2430,14 @@ struct WorkbenchDialogSheetView: View {
         selectedIndex: Int,
         in doc: SheetDocument?
     ) {
-        guard let doc, !entries.isEmpty else { return }
+        guard !entries.isEmpty else { return }
         let clamped = min(max(0, selectedIndex), entries.count - 1)
-        _ = workbench.jumpToQuickJumpEntry(entries[clamped], in: doc)
+        let entry = entries[clamped]
+        if entry.isCommand {
+            _ = workbench.executeQuickJumpEntry(entry, in: doc)
+        } else if let doc {
+            _ = workbench.executeQuickJumpEntry(entry, in: doc)
+        }
     }
 
     @ViewBuilder

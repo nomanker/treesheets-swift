@@ -575,7 +575,7 @@ enum WorkbenchDialog: Identifiable {
     case lobsterScriptRunner(initialCode: String, initialFile: String = "")
     case dirtyReloadConflict(documentID: String, fileURL: URL)
     case pluginManager
-    case quickJump
+    case quickJump(initialQuery: String = "")
     case about
 
     var id: String {
@@ -604,7 +604,8 @@ enum WorkbenchDialog: Identifiable {
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict(let docID, _): return "dirtyReload:\(docID)"
         case .pluginManager: return "pluginManager"
-        case .quickJump: return "quickJump"
+        case .quickJump(let initialQuery):
+            return initialQuery.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") ? "commandPalette" : "quickJump"
         case .about: return "about"
         }
     }
@@ -635,7 +636,8 @@ enum WorkbenchDialog: Identifiable {
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict: return "dirtyReloadConflict"
         case .pluginManager: return "pluginManager"
-        case .quickJump: return "quickJump"
+        case .quickJump(let initialQuery):
+            return initialQuery.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") ? "commandPalette" : "quickJump"
         case .about: return "about"
         }
     }
@@ -672,13 +674,16 @@ enum WorkbenchDialog: Identifiable {
             return trimmed.isEmpty ? base : "\(base) - \(trimmed)"
         case .dirtyReloadConflict: return localization.tr("File modification conflict!")
         case .pluginManager: return localization.tr("Plugins")
-        case .quickJump: return localization.tr("Quick Jump to Subgrid…")
+        case .quickJump(let initialQuery):
+            return initialQuery.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+                ? localization.tr("Command Palette…")
+                : localization.tr("Quick Jump to Subgrid…")
         case .about: return localization.tr("About TreeSheets")
         }
     }
 }
 
-/// Structured outline or `#tag` item displayed in the Spotlight Outline Quick-Jump Palette (`QUICKJUMP` / `⌘⇧O`).
+/// Structured outline, `#tag`, or `>` Command & Plugin item displayed in the Spotlight Quick-Jump / Command Palette (`QUICKJUMP` / `⌘⇧O`, `COMMANDPALETTE` / `⌘⌥⇧P`).
 struct QuickJumpOutlineEntry: Identifiable, Equatable, Sendable {
     let path: CellPath
     let targetViewPath: CellPath
@@ -694,6 +699,11 @@ struct QuickJumpOutlineEntry: Identifiable, Equatable, Sendable {
     let tagName: String?
     let tagBg: UInt32?
     let tagFg: UInt32?
+    let isCommand: Bool
+    let commandID: String?
+    let categoryLabel: String?
+    let shortcutDisplay: String?
+    let isEnabled: Bool
 
     init(
         path: CellPath,
@@ -709,7 +719,12 @@ struct QuickJumpOutlineEntry: Identifiable, Equatable, Sendable {
         isTagMatch: Bool = false,
         tagName: String? = nil,
         tagBg: UInt32? = nil,
-        tagFg: UInt32? = nil
+        tagFg: UInt32? = nil,
+        isCommand: Bool = false,
+        commandID: String? = nil,
+        categoryLabel: String? = nil,
+        shortcutDisplay: String? = nil,
+        isEnabled: Bool = true
     ) {
         self.path = path
         self.targetViewPath = targetViewPath ?? path
@@ -725,9 +740,17 @@ struct QuickJumpOutlineEntry: Identifiable, Equatable, Sendable {
         self.tagName = tagName
         self.tagBg = tagBg
         self.tagFg = tagFg
+        self.isCommand = isCommand
+        self.commandID = commandID
+        self.categoryLabel = categoryLabel
+        self.shortcutDisplay = shortcutDisplay
+        self.isEnabled = isEnabled
     }
 
     var id: String {
+        if isCommand, let commandID {
+            return "cmd:\(commandID)"
+        }
         let base = targetCellPath.isEmpty ? "root" : targetCellPath.map(String.init).joined(separator: ".")
         return isTagMatch ? "tag:\(base)" : base
     }
@@ -1838,6 +1861,11 @@ final class WorkbenchState: ObservableObject {
 
     /// Collects `L0 · Overview` (`path: []`) plus every cell in `doc` that owns a subgrid (`cell.grid != nil`)
     /// via pre-order traversal, then filters and ranks matches against `query`:
+    /// - When `query` starts with `">"`, enters **Command & Plugin Palette** mode (works even when `doc == nil`),
+    ///   indexing all actionable TreeSheets commands from `AppMenuController.customizableBaseCommandPairs`
+    ///   (searchable by BOTH localized title and English title + command ID), enabled `.lobster` Script plugins,
+    ///   Hierarchy Transition plugins (marking active), and Theme plugins (marking active), with active shortcut
+    ///   badges (respecting `CUSTKEY` overrides) and live enablement state matching menu validation.
     /// - When `query` starts with `"#"`, enters `#tag` mode and indexes cells whose text matches any document tag
     ///   in `doc.doc.tags` (case-insensitive, capped at `maxEntries`), carrying `{tagBg, tagFg}` color metadata and
     ///   resolving leaf vs. subgrid target paths cleanly.
@@ -1846,12 +1874,20 @@ final class WorkbenchState: ObservableObject {
     /// - Marks views appearing in `doc.viewHistoryBack` / `doc.viewHistoryForward` with `isRecentView = true`
     ///   and gently boosts recent subgrid views right beneath `L0 · Overview` on empty queries.
     func quickJumpEntries(
-        for doc: SheetDocument,
+        for doc: SheetDocument?,
         query: String = "",
         maxEntries: Int = WorkbenchState.quickJumpMaxEntries
     ) -> [QuickJumpOutlineEntry] {
         let limit = max(1, maxEntries)
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // `>` Command & Plugin Palette Mode (accessible even with 0 open documents!)
+        if trimmedQuery.hasPrefix(">") {
+            let rawCmdQuery = String(trimmedQuery.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            return quickJumpCommandEntries(query: rawCmdQuery, maxEntries: limit)
+        }
+
+        guard let doc else { return [] }
         let overviewTitle = localization.tr("Overview")
         let cellFallbackTemplate = localization.tr("Cell (%c, %r)")
         let currentView = doc.doc.view
@@ -2180,13 +2216,283 @@ final class WorkbenchState: ObservableObject {
         return ranked.map(\.entry)
     }
 
-    /// Jumps to a Quick-Jump entry (either an outline subgrid or a `#tag` leaf/subgrid match).
+    /// Indexes and multi-token prefix-ranks actionable TreeSheets commands, enabled `.lobster` Script plugins,
+    /// Hierarchy Transition plugins, and Theme plugins for Spotlight `>` Command & Plugin Palette mode.
+    private func quickJumpCommandEntries(
+        query rawQuery: String,
+        maxEntries: Int
+    ) -> [QuickJumpOutlineEntry] {
+        let limit = max(1, maxEntries)
+        let queryLower = rawQuery.lowercased()
+        let tokens = queryLower
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        let isFiltering = !tokens.isEmpty
+
+        let commandCategory = localization.tr("Command")
+        let scriptCategory = localization.tr("Script")
+        let transitionCategory = localization.tr("Transition")
+        let themeCategory = localization.tr("Theme")
+        let activeTransitionID = settings.hierarchyTransitionPluginID
+        let activeThemeID = activeMatchingThemePluginID
+
+        struct CommandCandidate {
+            let entry: QuickJumpOutlineEntry
+            let localizedTitleLower: String
+            let englishTitleLower: String
+            let idLower: String
+            let bareIDLower: String
+            let extraLower: String
+            let order: Int
+        }
+
+        var candidates: [CommandCandidate] = []
+        candidates.reserveCapacity(128)
+        var order = 0
+
+        // 1. Core TreeSheets commands (`AppMenuController.customizableBaseCommandPairs`)
+        for (cmdID, englishTitle) in AppMenuController.customizableBaseCommandPairs {
+            let localizedTitle = localization.tr(englishTitle)
+            let shortcut = effectiveShortcut(for: cmdID)
+            let shortcutDisp = ShortcutManager.displayString(for: shortcut)
+            let enabled = AppMenuController.isCommandEnabled(cmdID, workbench: self, respectNativeTextField: false)
+            let subtitle = (localizedTitle != englishTitle)
+                ? "\(commandCategory) · \(englishTitle) · \(cmdID)"
+                : "\(commandCategory) · \(cmdID)"
+            let entry = QuickJumpOutlineEntry(
+                path: [],
+                depth: 0,
+                title: localizedTitle,
+                breadcrumbTrail: subtitle,
+                childCount: 0,
+                isFolded: false,
+                isCurrentView: false,
+                isCommand: true,
+                commandID: cmdID,
+                categoryLabel: commandCategory,
+                shortcutDisplay: shortcutDisp.isEmpty ? nil : shortcutDisp,
+                isEnabled: enabled
+            )
+            candidates.append(CommandCandidate(
+                entry: entry,
+                localizedTitleLower: localizedTitle.lowercased(),
+                englishTitleLower: englishTitle.lowercased(),
+                idLower: cmdID.lowercased(),
+                bareIDLower: cmdID.lowercased(),
+                extraLower: "\(commandCategory.lowercased()) command",
+                order: order
+            ))
+            order += 1
+        }
+
+        // 2. Enabled drop-in `.lobster` Script plugins (`pluginscript:<id>`)
+        for plugin in enabledScriptPlugins {
+            let cmdID = "pluginscript:\(plugin.id)"
+            let shortcut = effectiveShortcut(for: cmdID)
+            let shortcutDisp = ShortcutManager.displayString(for: shortcut)
+            let enabled = AppMenuController.isCommandEnabled(cmdID, workbench: self, respectNativeTextField: false)
+            let desc = plugin.descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle = desc.isEmpty ? "\(scriptCategory) · \(plugin.id)" : "\(scriptCategory) · \(desc)"
+            let entry = QuickJumpOutlineEntry(
+                path: [],
+                depth: 0,
+                title: plugin.displayName,
+                breadcrumbTrail: subtitle,
+                childCount: 0,
+                isFolded: false,
+                isCurrentView: false,
+                isCommand: true,
+                commandID: cmdID,
+                categoryLabel: scriptCategory,
+                shortcutDisplay: shortcutDisp.isEmpty ? nil : shortcutDisp,
+                isEnabled: enabled
+            )
+            candidates.append(CommandCandidate(
+                entry: entry,
+                localizedTitleLower: plugin.displayName.lowercased(),
+                englishTitleLower: plugin.displayName.lowercased(),
+                idLower: cmdID.lowercased(),
+                bareIDLower: plugin.id.lowercased(),
+                extraLower: "\(scriptCategory.lowercased()) script plugin \(desc.lowercased())",
+                order: order
+            ))
+            order += 1
+        }
+
+        // 3. Hierarchy Transition plugins (`transition:<id>`)
+        for plugin in HierarchyTransitionRegistry.shared.allPlugins {
+            let cmdID = "transition:\(plugin.id)"
+            let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+            let localizedName = isBuiltIn ? localization.tr(plugin.displayName) : plugin.displayName
+            let shortcut = effectiveShortcut(for: cmdID)
+            let shortcutDisp = ShortcutManager.displayString(for: shortcut)
+            let enabled = AppMenuController.isCommandEnabled(cmdID, workbench: self, respectNativeTextField: false)
+            let desc = isBuiltIn ? localization.tr(plugin.descriptionText) : plugin.descriptionText
+            let subtitle = (localizedName != plugin.displayName)
+                ? "\(transitionCategory) · \(plugin.displayName)"
+                : (desc.isEmpty ? "\(transitionCategory) · \(plugin.id)" : "\(transitionCategory) · \(desc)")
+            let entry = QuickJumpOutlineEntry(
+                path: [],
+                depth: 0,
+                title: localizedName,
+                breadcrumbTrail: subtitle,
+                childCount: 0,
+                isFolded: false,
+                isCurrentView: (plugin.id == activeTransitionID),
+                isCommand: true,
+                commandID: cmdID,
+                categoryLabel: transitionCategory,
+                shortcutDisplay: shortcutDisp.isEmpty ? nil : shortcutDisp,
+                isEnabled: enabled
+            )
+            candidates.append(CommandCandidate(
+                entry: entry,
+                localizedTitleLower: localizedName.lowercased(),
+                englishTitleLower: plugin.displayName.lowercased(),
+                idLower: cmdID.lowercased(),
+                bareIDLower: plugin.id.lowercased(),
+                extraLower: "\(transitionCategory.lowercased()) transition \(desc.lowercased()) \(plugin.descriptionText.lowercased())",
+                order: order
+            ))
+            order += 1
+        }
+
+        // 4. Theme plugins (`theme:<id>`)
+        for theme in allThemePlugins {
+            let cmdID = "theme:\(theme.id)"
+            let localizedName = theme.isBuiltIn ? localization.tr(theme.displayName) : theme.displayName
+            let shortcut = effectiveShortcut(for: cmdID)
+            let shortcutDisp = ShortcutManager.displayString(for: shortcut)
+            let enabled = AppMenuController.isCommandEnabled(cmdID, workbench: self, respectNativeTextField: false)
+            let desc = theme.isBuiltIn ? localization.tr(theme.descriptionText) : theme.descriptionText
+            let subtitle = (localizedName != theme.displayName)
+                ? "\(themeCategory) · \(theme.displayName)"
+                : (desc.isEmpty ? "\(themeCategory) · \(theme.id)" : "\(themeCategory) · \(desc)")
+            let entry = QuickJumpOutlineEntry(
+                path: [],
+                depth: 0,
+                title: localizedName,
+                breadcrumbTrail: subtitle,
+                childCount: 0,
+                isFolded: false,
+                isCurrentView: (theme.id == activeThemeID),
+                isCommand: true,
+                commandID: cmdID,
+                categoryLabel: themeCategory,
+                shortcutDisplay: shortcutDisp.isEmpty ? nil : shortcutDisp,
+                isEnabled: enabled
+            )
+            candidates.append(CommandCandidate(
+                entry: entry,
+                localizedTitleLower: localizedName.lowercased(),
+                englishTitleLower: theme.displayName.lowercased(),
+                idLower: cmdID.lowercased(),
+                bareIDLower: theme.id.lowercased(),
+                extraLower: "\(themeCategory.lowercased()) theme \(desc.lowercased()) \(theme.descriptionText.lowercased())",
+                order: order
+            ))
+            order += 1
+        }
+
+        guard isFiltering else {
+            let ordered = candidates.sorted { lhs, rhs in
+                if lhs.entry.isEnabled != rhs.entry.isEnabled {
+                    return lhs.entry.isEnabled && !rhs.entry.isEnabled
+                }
+                return lhs.order < rhs.order
+            }
+            return ordered.count > limit ? ordered.prefix(limit).map(\.entry) : ordered.map(\.entry)
+        }
+
+        struct RankedCommand {
+            let entry: QuickJumpOutlineEntry
+            let rank: Int
+            let order: Int
+        }
+        var ranked: [RankedCommand] = []
+        ranked.reserveCapacity(min(candidates.count, 64))
+
+        for c in candidates {
+            var matchesAll = true
+            var allInTitle = true
+            var anyInTitle = false
+            for token in tokens {
+                let inTitle = c.localizedTitleLower.contains(token) || c.englishTitleLower.contains(token)
+                if inTitle {
+                    anyInTitle = true
+                } else {
+                    allInTitle = false
+                    if !c.idLower.contains(token) && !c.bareIDLower.contains(token) && !c.extraLower.contains(token) {
+                        matchesAll = false
+                        break
+                    }
+                }
+            }
+            guard matchesAll else { continue }
+
+            let rank: Int
+            if c.localizedTitleLower == queryLower || c.englishTitleLower == queryLower
+                || c.idLower == queryLower || c.bareIDLower == queryLower {
+                rank = 0
+            } else if c.localizedTitleLower.hasPrefix(queryLower) || c.englishTitleLower.hasPrefix(queryLower)
+                || c.bareIDLower.hasPrefix(queryLower) {
+                rank = 1
+            } else if allInTitle && (c.localizedTitleLower.hasPrefix(tokens[0]) || c.englishTitleLower.hasPrefix(tokens[0])) {
+                rank = 2
+            } else if allInTitle {
+                rank = 3
+            } else if anyInTitle {
+                rank = 4
+            } else {
+                rank = 5
+            }
+            ranked.append(RankedCommand(entry: c.entry, rank: rank, order: c.order))
+        }
+
+        ranked.sort { lhs, rhs in
+            if lhs.rank != rhs.rank {
+                return lhs.rank < rhs.rank
+            }
+            if lhs.entry.isEnabled != rhs.entry.isEnabled {
+                return lhs.entry.isEnabled && !rhs.entry.isEnabled
+            }
+            return lhs.order < rhs.order
+        }
+
+        if ranked.count > limit {
+            return ranked.prefix(limit).map(\.entry)
+        }
+        return ranked.map(\.entry)
+    }
+
+    /// Executes a Quick-Jump or Command Palette entry cleanly:
+    /// - Command/Plugin entries (`entry.isCommand == true`): skips disabled entries cleanly (returning `false`),
+    ///   dismisses the Quick-Jump sheet BEFORE invoking `runCommand(commandID)` so commands that open another modal
+    ///   sheet (`MANAGEPLUGINS`, `CUSTKEY`, `NEW`, etc.) remain cleanly presented, while non-dialog commands
+    ///   automatically restore `MetalCanvasView` focus.
+    /// - Outline & `#tag` entries: delegates to `jumpToOutlinePath(...)`.
     @discardableResult
-    func jumpToQuickJumpEntry(_ entry: QuickJumpOutlineEntry, in doc: SheetDocument? = nil) -> Bool {
+    func executeQuickJumpEntry(_ entry: QuickJumpOutlineEntry, in doc: SheetDocument? = nil) -> Bool {
+        if entry.isCommand {
+            guard entry.isEnabled, let commandID = entry.commandID, !commandID.isEmpty else {
+                return false
+            }
+            if case .quickJump = activeDialog {
+                activeDialog = nil
+            }
+            runCommand(commandID)
+            return true
+        }
         if entry.isTagMatch {
             return jumpToOutlinePath(entry.targetViewPath, selectingCell: entry.targetCellPath, in: doc)
         }
         return jumpToOutlinePath(entry.path, in: doc)
+    }
+
+    /// Jumps to or executes a Quick-Jump entry (outline subgrid, `#tag` match, or `>` command/plugin).
+    @discardableResult
+    func jumpToQuickJumpEntry(_ entry: QuickJumpOutlineEntry, in doc: SheetDocument? = nil) -> Bool {
+        executeQuickJumpEntry(entry, in: doc)
     }
 
     /// Jumps directly to any outline `targetPath` (`[]` = `L0 · Overview` or any subgrid path), optionally
@@ -3578,12 +3884,76 @@ final class WorkbenchState: ObservableObject {
         return false
     }
 
+    /// Prunes non-existent / unreadable entries from `settings.templates` while preserving
+    /// canonical symlink deduplication, persisting preferences and rebuilding menus if anything changed.
+    @discardableResult
+    func pruneMissingTemplates() -> [String] {
+        let fm = FileManager.default
+        var seenCanonical = Set<String>()
+        var pruned: [String] = []
+        pruned.reserveCapacity(settings.templates.count)
+        for path in settings.templates {
+            let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: trimmed, isDirectory: &isDir),
+                  !isDir.boolValue,
+                  fm.isReadableFile(atPath: trimmed) else {
+                continue
+            }
+            let canonical = Self.canonicalFileURL(URL(fileURLWithPath: trimmed)).path
+            if seenCanonical.insert(canonical).inserted {
+                pruned.append(trimmed)
+            }
+        }
+        if pruned != settings.templates {
+            settings.templates = pruned
+            savePreferences()
+            rebuildMenus?()
+            bumpRevision()
+        }
+        return pruned
+    }
+
+    /// Opens a single `.cts` file as an untitled template copy (`upstream/src/tsframe.h:1766-1774`, `system.h:709`):
+    /// - If the template file is missing or unreadable on disk, does NOT add an empty/corrupt tab,
+    ///   prunes the stale path from `settings.templates` (persisting preferences & refreshing menus),
+    ///   emits exact localized `"File load error."`, and throws.
+    /// - Valid readable templates open untitled & clean and never touch `recentFiles`.
+    @discardableResult
+    func openTemplate(at rawURL: URL) throws -> SheetDocument? {
+        let fileURL = rawURL.standardizedFileURL
+        var isDir: ObjCBool = false
+        let readable = FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir)
+            && !isDir.boolValue
+            && FileManager.default.isReadableFile(atPath: fileURL.path)
+        guard readable else {
+            _ = removeTemplate(path: fileURL.path)
+            _ = pruneMissingTemplates()
+            let errMsg = localization.tr("File load error.")
+            statusMessage = errMsg
+            bumpRevision()
+            throw TreeSheetsError.corruptedFile(errMsg)
+        }
+        do {
+            return try openDocument(at: fileURL, asTemplate: true)
+        } catch {
+            if case TreeSheetsError.passwordRequired = error {
+                throw error
+            }
+            let errMsg = localization.tr("File load error.")
+            statusMessage = errMsg
+            bumpRevision()
+            throw TreeSheetsError.corruptedFile(errMsg)
+        }
+    }
+
     /// Opens one or more `.cts` files as untitled template copies (`upstream/src/tsframe.h:1766-1774`).
     @discardableResult
     func openTemplates(at urls: [URL]) throws -> [SheetDocument] {
         var opened: [SheetDocument] = []
         for url in urls {
-            if let doc = try openDocument(at: url, asTemplate: true) {
+            if let doc = try openTemplate(at: url) {
                 opened.append(doc)
             }
         }
@@ -6880,23 +7250,26 @@ final class WorkbenchState: ObservableObject {
         if rawID.hasPrefix("template:") {
             let spec = String(rawID.dropFirst(9))
             let url = resolveTemplateURL(spec) ?? URL(fileURLWithPath: spec)
-            _ = try openDocument(at: url, asTemplate: true)
+            _ = try openTemplate(at: url)
             return
         }
         if rawID.hasPrefix("TEMPLATE:") {
             let spec = String(rawID.dropFirst(9))
             if let idx = Int(spec), idx >= 0, idx < settings.templates.count {
-                _ = try openDocument(at: URL(fileURLWithPath: settings.templates[idx]), asTemplate: true)
+                _ = try openTemplate(at: URL(fileURLWithPath: settings.templates[idx]))
             } else if let url = resolveTemplateURL(spec) {
-                _ = try openDocument(at: url, asTemplate: true)
+                _ = try openTemplate(at: url)
             } else {
-                throw TreeSheetsError.corruptedFile("Template not found: \(spec)")
+                _ = pruneMissingTemplates()
+                let errMsg = localization.tr("File load error.")
+                statusMessage = errMsg
+                throw TreeSheetsError.corruptedFile(errMsg)
             }
             return
         }
         if rawID.count > 8, rawID.hasPrefix("TEMPLATE"), let idx = Int(rawID.dropFirst(8)) {
             if idx >= 0 && idx < settings.templates.count {
-                _ = try openDocument(at: URL(fileURLWithPath: settings.templates[idx]), asTemplate: true)
+                _ = try openTemplate(at: URL(fileURLWithPath: settings.templates[idx]))
             }
             return
         }
@@ -7023,7 +7396,7 @@ final class WorkbenchState: ObservableObject {
             return
         case "TEMPLATE":
             if let firstTemplate = settings.templates.first {
-                _ = try openDocument(at: URL(fileURLWithPath: firstTemplate), asTemplate: true)
+                _ = try openTemplate(at: URL(fileURLWithPath: firstTemplate))
             } else if !launchConfig.headless {
                 try dispatchCommand("OPENTEMPLATE", recursive: false)
             }
@@ -7117,6 +7490,10 @@ final class WorkbenchState: ObservableObject {
             return
         case "CUSTKEY":
             activeDialog = .customizeShortcuts
+            return
+        case "COMMANDPALETTE":
+            activeDocument?.finish()
+            activeDialog = .quickJump(initialQuery: ">")
             return
         case "SELECT_FONT":
             activeDialog = .fontPrompt(isFixedFont: false)
@@ -7343,7 +7720,7 @@ final class WorkbenchState: ObservableObject {
             return
         case "QUICKJUMP":
             doc.finish()
-            activeDialog = .quickJump
+            activeDialog = .quickJump(initialQuery: "")
             return
         case "VIEWBACK":
             _ = navigateViewBack(in: doc)

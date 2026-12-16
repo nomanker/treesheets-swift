@@ -1645,7 +1645,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             return true
 
         case "p":
-            if hasShift && !hasOpt {
+            if hasShift && hasOpt {
+                delegate?.canvas(document, didRequestCommand: "COMMANDPALETTE", recursive: false)
+            } else if hasShift && !hasOpt {
                 delegate?.canvas(document, didRequestCommand: "PAGESETUP", recursive: false)
             } else if hasOpt && !hasShift {
                 delegate?.canvas(document, didRequestCommand: "PRINTPREVIEW", recursive: false)

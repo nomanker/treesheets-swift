@@ -4236,19 +4236,65 @@ final class AgentSocketServer {
             return state
 
         case "quickJumpEntries":
-            guard let doc = workbench.activeDocument else {
+            let query = (args["query"] as? String) ?? ""
+            let isCommandQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+            let doc = workbench.activeDocument
+            if !isCommandQuery && doc == nil {
                 throw TreeSheetsError.scriptError("No document open.")
             }
-            let query = (args["query"] as? String) ?? ""
             let maxEntries = (args["maxEntries"] as? NSNumber)?.intValue ?? WorkbenchState.quickJumpMaxEntries
             let start = CFAbsoluteTimeGetCurrent()
             let entries = workbench.quickJumpEntries(for: doc, query: query, maxEntries: maxEntries)
             let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
             var state = buildStateInspection(inspectedPath: inspectedPath)
             state["query"] = query
+            state["isCommandMode"] = isCommandQuery
             state["elapsedMs"] = elapsedMs
             state["entryCount"] = entries.count
             state["entries"] = Self.serializeQuickJumpEntries(entries)
+            return state
+
+        case "executeQuickJumpEntry":
+            let query = (args["query"] as? String) ?? ">"
+            let isCommandQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+            let doc = workbench.activeDocument
+            if !isCommandQuery && doc == nil {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let maxEntries = (args["maxEntries"] as? NSNumber)?.intValue ?? WorkbenchState.quickJumpMaxEntries
+            let entries = workbench.quickJumpEntries(for: doc, query: query, maxEntries: maxEntries)
+            let targetEntry: QuickJumpOutlineEntry?
+            if let cmdID = (args["commandID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !cmdID.isEmpty {
+                targetEntry = entries.first(where: { $0.commandID == cmdID })
+            } else if let entryID = (args["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !entryID.isEmpty {
+                targetEntry = entries.first(where: { $0.id == entryID })
+            } else {
+                let idx = (args["index"] as? NSNumber)?.intValue ?? 0
+                targetEntry = (idx >= 0 && idx < entries.count) ? entries[idx] : nil
+            }
+            let previousScriptTask = workbench.activeScriptPluginTask
+            let executed: Bool
+            if let entry = targetEntry {
+                executed = workbench.executeQuickJumpEntry(entry, in: doc)
+            } else {
+                executed = false
+            }
+            if let spawnedTask = workbench.activeScriptPluginTask, spawnedTask != previousScriptTask {
+                await spawnedTask.value
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["executed"] = executed
+            if let entry = targetEntry {
+                state["entry"] = Self.serializeQuickJumpEntries([entry]).first ?? [:]
+            }
+            return state
+
+        case "pruneMissingTemplates":
+            let beforeCount = workbench.settings.templates.count
+            let remaining = workbench.pruneMissingTemplates()
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["prunedCount"] = max(0, beforeCount - remaining.count)
+            state["templates"] = remaining
             return state
 
         case "jumpToOutlinePath":
@@ -4352,7 +4398,9 @@ final class AgentSocketServer {
                 "isFolded": entry.isFolded,
                 "isCurrentView": entry.isCurrentView,
                 "isRecentView": entry.isRecentView,
-                "isTagMatch": entry.isTagMatch
+                "isTagMatch": entry.isTagMatch,
+                "isCommand": entry.isCommand,
+                "isEnabled": entry.isEnabled
             ]
             if let tagName = entry.tagName {
                 dict["tagName"] = tagName
@@ -4362,6 +4410,15 @@ final class AgentSocketServer {
             }
             if let tagFg = entry.tagFg {
                 dict["tagFg"] = Int(tagFg)
+            }
+            if let commandID = entry.commandID {
+                dict["commandID"] = commandID
+            }
+            if let categoryLabel = entry.categoryLabel {
+                dict["categoryLabel"] = categoryLabel
+            }
+            if let shortcutDisplay = entry.shortcutDisplay {
+                dict["shortcutDisplay"] = shortcutDisplay
             }
             return dict
         }
@@ -4529,19 +4586,24 @@ final class AgentSocketServer {
                     "descriptionLabel": workbench.localization.tr("Description (optional)"),
                     "createButton": workbench.localization.tr("Create")
                 ]
-            case .quickJump:
-                let entries = workbench.activeDocument.map {
-                    workbench.quickJumpEntries(for: $0, query: "")
-                } ?? []
+            case .quickJump(let initialQuery):
+                let isCommandMode = initialQuery.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+                let entries = workbench.quickJumpEntries(for: workbench.activeDocument, query: initialQuery)
+                info["initialQuery"] = initialQuery
+                info["isCommandMode"] = isCommandMode
                 info["placeholder"] = workbench.localization.tr("Jump to subgrid or section…")
+                info["commandPlaceholder"] = workbench.localization.tr("Run command or plugin…")
                 info["emptyMessage"] = workbench.localization.tr("No matching subgrids.")
                 info["emptyTagsMessage"] = workbench.localization.tr("No matching tagged cells.")
+                info["emptyCommandsMessage"] = workbench.localization.tr("No matching commands or plugins.")
                 info["currentBadge"] = workbench.localization.tr("Current")
                 info["recentBadge"] = workbench.localization.tr("Recent")
                 info["tagBadge"] = workbench.localization.tr("Tag")
                 info["tagHint"] = workbench.localization.tr("Type #tag to filter tagged cells")
+                info["commandHint"] = workbench.localization.tr("Type #tag for tags or >cmd for commands")
                 info["foldedBadge"] = workbench.localization.tr("Folded")
                 info["jumpButton"] = workbench.localization.tr("Jump")
+                info["runButton"] = workbench.localization.tr("Run")
                 info["entryCount"] = entries.count
                 info["entries"] = Self.serializeQuickJumpEntries(entries)
             case .customizeShortcuts:

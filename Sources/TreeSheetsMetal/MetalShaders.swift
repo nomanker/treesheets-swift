@@ -830,9 +830,11 @@ public enum TreeSheetsMetalShaders {
                     if (dimAmt > 0.001) {
                         surround.rgb *= (1.0 - dimAmt);
                     }
-                    // Feather outer canvas edge + inner cutout edge (zero seam when gap == 0)
+                    // Feather outer canvas edge + inner cutout edge (zero seam and exact 1:1 viewport edge identity when undispersed)
                     float2 vpEdge = min(q, vp - q);
-                    float outerMask = smoothstep(0.0, 1.5, min(vpEdge.x, vpEdge.y));
+                    float outerMask = (gap < 0.5 && spreadScale < 0.001)
+                        ? 1.0
+                        : smoothstep(0.0, 1.5, min(vpEdge.x, vpEdge.y));
                     float innerMask = (gap < 0.5) ? 1.0 : smoothstep(0.0, 1.5, dGap);
                     float a = neighborOpacity * outerMask * innerMask;
                     float4 sPremul = float4(surround.rgb * a, a);
