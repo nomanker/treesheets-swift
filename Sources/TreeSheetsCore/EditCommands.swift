@@ -275,11 +275,15 @@ public enum TreeSheetsEditCommands {
             return true
         }
 
-        // Border spacing (`BORD0`...`BORD9`)
+        // Border spacing (`BORD0`...`BORD9`, `upstream/src/document.h:3493-3503`, `grid.h:859`)
         if id.count == 5 && id.hasPrefix("BORD"), let digit = Int(id.suffix(1)) {
+            let targetSpacing = digit + 1
+            guard g.spacing != targetSpacing else {
+                return true
+            }
             d.change {
                 d.doc.root.modifyCell(at: s.grid) { owner in
-                    owner.grid?.spacing = digit + 1
+                    owner.grid?.spacing = targetSpacing
                 }
             }
             return true

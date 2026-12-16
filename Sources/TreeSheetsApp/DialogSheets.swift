@@ -1114,6 +1114,8 @@ struct WorkbenchDialogSheetView: View {
                     .font(.system(size: 12.5))
                     .focused($focusedField, equals: .primary)
                     .accessibilityLabel(localization.tr("Filter plugins…"))
+                    .accessibilityValue(pluginFilterQuery)
+                    .accessibilityHint(localization.tr("Filter transitions, scripts, and themes by name or ID"))
                 if !pluginFilterQuery.isEmpty {
                     Button {
                         pluginFilterQuery = ""
@@ -1156,6 +1158,7 @@ struct WorkbenchDialogSheetView: View {
                                 pluginFilterQuery = ""
                             }
                             .controlSize(.small)
+                            .accessibilityLabel(localization.tr("Clear"))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
@@ -1173,8 +1176,17 @@ struct WorkbenchDialogSheetView: View {
                     if !isFiltering || !filteredTransitions.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 10) {
+                            let selectedSpeedPreset = HierarchyTransitionSpeedPreset.nearest(to: durationScale)
+                            let selectedSpeedValue: String = {
+                                switch selectedSpeedPreset {
+                                case .fast: return "\(localization.tr("Fast")) (0.65×)"
+                                case .smooth: return "\(localization.tr("Smooth")) (1.0×)"
+                                case .cinematic: return "\(localization.tr("Cinematic")) (1.45×)"
+                                }
+                            }()
                             Text(localization.tr("Hierarchy Transition Plugins"))
                                 .font(.subheadline.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
                             Spacer(minLength: 8)
                             HStack(spacing: 6) {
                                 Text(localization.tr("Transition Speed"))
@@ -1201,6 +1213,8 @@ struct WorkbenchDialogSheetView: View {
                                 .controlSize(.small)
                                 .fixedSize()
                                 .accessibilityLabel(localization.tr("Transition Speed"))
+                                .accessibilityValue(selectedSpeedValue)
+                                .accessibilityHint(localization.tr("Transition Speed"))
                             }
                         }
 
@@ -1219,6 +1233,7 @@ struct WorkbenchDialogSheetView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .font(.caption)
+                            .accessibilityLabel(localization.tr("Show Spatial Depth HUD"))
 
                             Toggle(
                                 localization.tr("Show Spatial Minimap"),
@@ -1234,6 +1249,7 @@ struct WorkbenchDialogSheetView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .font(.caption)
+                            .accessibilityLabel(localization.tr("Show Spatial Minimap"))
                             Spacer(minLength: 8)
                         }
 
@@ -1289,6 +1305,10 @@ struct WorkbenchDialogSheetView: View {
                                             .controlSize(.small)
                                             .disabled(workbench.activeDocument == nil)
                                             .help(localization.tr("Preview"))
+                                            .accessibilityLabel(
+                                                localization.tr("Preview %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Preview"))
                                         }
                                         if !isBuiltIn {
                                             Button {
@@ -1298,7 +1318,10 @@ struct WorkbenchDialogSheetView: View {
                                             }
                                             .controlSize(.small)
                                             .help(localization.tr("Export Plugin"))
-                                            .accessibilityLabel(localization.tr("Export Plugin"))
+                                            .accessibilityLabel(
+                                                localization.tr("Export %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Export Plugin"))
 
                                             Button {
                                                 _ = workbench.revealUserPluginInFinder(kind: "transition", id: plugin.id)
@@ -1307,7 +1330,10 @@ struct WorkbenchDialogSheetView: View {
                                             }
                                             .controlSize(.small)
                                             .help(localization.tr("Reveal in Finder"))
-                                            .accessibilityLabel(localization.tr("Reveal in Finder"))
+                                            .accessibilityLabel(
+                                                localization.tr("Reveal %s in Finder").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Reveal in Finder"))
 
                                             Button(role: .destructive) {
                                                 uninstallPluginFromManager(kind: "transition", id: plugin.id)
@@ -1317,7 +1343,10 @@ struct WorkbenchDialogSheetView: View {
                                             }
                                             .controlSize(.small)
                                             .help(localization.tr("Uninstall"))
-                                            .accessibilityLabel(localization.tr("Uninstall"))
+                                            .accessibilityLabel(
+                                                localization.tr("Uninstall %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Uninstall"))
                                         }
                                         if isActive {
                                             HStack(spacing: 4) {
@@ -1330,11 +1359,17 @@ struct WorkbenchDialogSheetView: View {
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
                                             .background(WorkbenchPalette.tint, in: Capsule())
+                                            .accessibilityElement(children: .combine)
+                                            .accessibilityLabel("\(title): \(localization.tr("Active"))")
                                         } else {
                                             Button(localization.tr("Activate")) {
                                                 workbench.runCommand("transition:\(plugin.id)")
                                             }
                                             .controlSize(.small)
+                                            .accessibilityLabel(
+                                                localization.tr("Activate %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Activate"))
                                         }
                                     }
                                 }
@@ -1357,6 +1392,7 @@ struct WorkbenchDialogSheetView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(localization.tr("Command / Script Plugins"))
                             .font(.subheadline.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
 
                         if filteredScripts.isEmpty {
                             HStack(spacing: 8) {
@@ -1421,13 +1457,20 @@ struct WorkbenchDialogSheetView: View {
                                         .toggleStyle(.switch)
                                         .controlSize(.small)
                                         .labelsHidden()
-                                        .accessibilityLabel(plugin.displayName)
+                                        .accessibilityLabel(
+                                            localization.tr("Enable %s").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                        )
+                                        .accessibilityValue(isEnabled ? localization.tr("Active") : localization.tr("Off"))
 
                                         Button(localization.tr("Run")) {
                                             runScriptPluginFromManager(pluginID: plugin.id)
                                         }
                                         .controlSize(.small)
                                         .disabled(!canRun)
+                                        .accessibilityLabel(
+                                            localization.tr("Run %s").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                        )
+                                        .accessibilityHint(localization.tr("Run"))
 
                                         Button {
                                             exportPluginFromManager(kind: "script", id: plugin.id)
@@ -1436,7 +1479,10 @@ struct WorkbenchDialogSheetView: View {
                                         }
                                         .controlSize(.small)
                                         .help(localization.tr("Export Plugin"))
-                                        .accessibilityLabel(localization.tr("Export Plugin"))
+                                        .accessibilityLabel(
+                                            localization.tr("Export %s").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                        )
+                                        .accessibilityHint(localization.tr("Export Plugin"))
 
                                         Button {
                                             _ = workbench.revealUserPluginInFinder(kind: "script", id: plugin.id)
@@ -1445,7 +1491,10 @@ struct WorkbenchDialogSheetView: View {
                                         }
                                         .controlSize(.small)
                                         .help(localization.tr("Reveal in Finder"))
-                                        .accessibilityLabel(localization.tr("Reveal in Finder"))
+                                        .accessibilityLabel(
+                                            localization.tr("Reveal %s in Finder").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                        )
+                                        .accessibilityHint(localization.tr("Reveal in Finder"))
 
                                         Button(role: .destructive) {
                                             uninstallPluginFromManager(kind: "script", id: plugin.id)
@@ -1455,7 +1504,10 @@ struct WorkbenchDialogSheetView: View {
                                         }
                                         .controlSize(.small)
                                         .help(localization.tr("Uninstall"))
-                                        .accessibilityLabel(localization.tr("Uninstall"))
+                                        .accessibilityLabel(
+                                            localization.tr("Uninstall %s").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                        )
+                                        .accessibilityHint(localization.tr("Uninstall"))
                                     }
                                     .padding(10)
                                     .background(
@@ -1478,11 +1530,13 @@ struct WorkbenchDialogSheetView: View {
                         HStack(alignment: .center, spacing: 8) {
                             Text(localization.tr("Color Palette Themes"))
                                 .font(.subheadline.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
                             Spacer(minLength: 8)
                             Button(localization.tr("Reset to Classic")) {
                                 workbench.resetThemeColorsToClassic()
                             }
                             .controlSize(.small)
+                            .accessibilityLabel(localization.tr("Reset to Classic"))
                         }
 
                         VStack(spacing: 6) {
@@ -1542,7 +1596,10 @@ struct WorkbenchDialogSheetView: View {
                                             }
                                             .controlSize(.small)
                                             .help(localization.tr("Export Plugin"))
-                                            .accessibilityLabel(localization.tr("Export Plugin"))
+                                            .accessibilityLabel(
+                                                localization.tr("Export %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Export Plugin"))
 
                                             Button {
                                                 _ = workbench.revealUserPluginInFinder(kind: "theme", id: theme.id)
@@ -1551,7 +1608,10 @@ struct WorkbenchDialogSheetView: View {
                                             }
                                             .controlSize(.small)
                                             .help(localization.tr("Reveal in Finder"))
-                                            .accessibilityLabel(localization.tr("Reveal in Finder"))
+                                            .accessibilityLabel(
+                                                localization.tr("Reveal %s in Finder").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Reveal in Finder"))
 
                                             Button(role: .destructive) {
                                                 uninstallPluginFromManager(kind: "theme", id: theme.id)
@@ -1561,7 +1621,10 @@ struct WorkbenchDialogSheetView: View {
                                             }
                                             .controlSize(.small)
                                             .help(localization.tr("Uninstall"))
-                                            .accessibilityLabel(localization.tr("Uninstall"))
+                                            .accessibilityLabel(
+                                                localization.tr("Uninstall %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Uninstall"))
                                         }
                                         if isActive {
                                             HStack(spacing: 4) {
@@ -1574,11 +1637,17 @@ struct WorkbenchDialogSheetView: View {
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
                                             .background(WorkbenchPalette.tint, in: Capsule())
+                                            .accessibilityElement(children: .combine)
+                                            .accessibilityLabel("\(title): \(localization.tr("Active"))")
                                         } else {
                                             Button(localization.tr("Apply")) {
                                                 workbench.runCommand("theme:\(theme.id)")
                                             }
                                             .controlSize(.small)
+                                            .accessibilityLabel(
+                                                localization.tr("Apply %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Apply"))
                                         }
                                     }
                                 }
@@ -1605,6 +1674,7 @@ struct WorkbenchDialogSheetView: View {
                                 Text(localization.tr("Diagnostics"))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.orange)
+                                    .accessibilityAddTraits(.isHeader)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(Array(diagnostics.enumerated()), id: \.offset) { _, message in
@@ -1639,22 +1709,27 @@ struct WorkbenchDialogSheetView: View {
                     errorBanner = ""
                     workbench.runCommand("INSTALLPLUGIN")
                 }
+                .accessibilityLabel(localization.tr("Install Plugin…"))
                 Button(localization.tr("Reload Plugins")) {
                     errorBanner = ""
                     _ = workbench.reloadAllPlugins(emitStatus: true)
                 }
+                .accessibilityLabel(localization.tr("Reload Plugins"))
                 Button(localization.tr("Install Starter Samples")) {
                     errorBanner = ""
                     workbench.runCommand("INSTALLSTARTERPLUGINS")
                 }
+                .accessibilityLabel(localization.tr("Install Starter Samples"))
                 Button(localization.tr("Open Plugins Folder…")) {
                     workbench.openPluginsFolder()
                 }
+                .accessibilityLabel(localization.tr("Open Plugins Folder…"))
                 Spacer()
                 Button(localization.tr("Close")) {
                     closeSheet()
                 }
                 .keyboardShortcut(.defaultAction)
+                .accessibilityLabel(localization.tr("Close"))
             }
         }
     }

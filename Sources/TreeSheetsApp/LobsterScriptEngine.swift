@@ -3996,6 +3996,13 @@ final class AgentSocketServer {
             state["jumped"] = jumped
             return state
 
+        case "stepSiblingSubgrid":
+            let delta = (args["delta"] as? NSNumber)?.intValue ?? 1
+            let stepped = workbench.stepSiblingSubgrid(delta: delta)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["stepped"] = stepped
+            return state
+
         case "runScriptPlugin":
             guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
@@ -4586,6 +4593,8 @@ final class AgentSocketServer {
             "checkedSHOWDEPTHHUD": workbench.isCommandChecked("SHOWDEPTHHUD"),
             "showSpatialMinimap": workbench.settings.showSpatialMinimap,
             "checkedSHOWMINIMAP": workbench.isCommandChecked("SHOWMINIMAP"),
+            "siblingSubgridIndices": workbench.siblingSubgridIndices(in: doc),
+            "canStepSiblingSubgrid": !doc.doc.view.isEmpty && workbench.siblingSubgridIndices(in: doc).count >= 2,
             "pluginsDirectory": workbench.pluginsDirectoryURL().path,
             "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
             "transitionPlugins": transitionPluginsInspection,

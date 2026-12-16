@@ -1643,6 +1643,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
             guard !hasOpt else { return false }
             if hasShift {
+                if key == "0" {
+                    executeEditCommand("TEXTGRID", recursive: true)
+                    return true
+                }
                 let borderMap: [String: String] = [
                     "1": "BORD1", "2": "BORD2", "3": "BORD3", "4": "BORD4", "5": "BORD5", "9": "BORD0"
                 ]
@@ -1675,6 +1679,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         case "[", "]":
             if hasShift && !hasOpt {
                 delegate?.canvas(document, didRequestCommand: key == "]" ? "NEXTFILE" : "PREVFILE", recursive: false)
+                return true
+            }
+            if hasOpt && !hasShift {
+                delegate?.canvas(document, didRequestCommand: key == "]" ? "NEXTSIBLING" : "PREVSIBLING", recursive: false)
                 return true
             }
             return false

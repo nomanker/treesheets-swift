@@ -166,7 +166,12 @@ struct HierarchyOrientationHUD: View {
     @ViewBuilder
     private func zoomedDepthAnchorPill(depth: Int, crumbs: [Crumb]) -> some View {
         let currentTitle = crumbs.last?.title ?? localization.tr("Overview")
+        let parentTitle = crumbs.count >= 2 ? crumbs[crumbs.count - 2].title : localization.tr("Overview")
         let levelLabel = localization.tr("Level %d").replacingOccurrences(of: "%d", with: "\(depth)")
+        let siblingIndices = workbench.siblingSubgridIndices(in: document)
+        let hasMultipleSiblings = siblingIndices.count >= 2
+        let currentSiblingPos = currentViewPath.last.flatMap { siblingIndices.firstIndex(of: $0) } ?? 0
+        let siblingPositionValue = "\(currentSiblingPos + 1)/\(max(1, siblingIndices.count))"
 
         HStack(spacing: 4) {
             Button {
@@ -180,6 +185,9 @@ struct HierarchyOrientationHUD: View {
             }
             .buttonStyle(.plain)
             .help(localization.tr("Back"))
+            .accessibilityLabel(localization.tr("Back"))
+            .accessibilityValue(parentTitle)
+            .accessibilityHint(localization.tr("Return to parent level"))
 
             Rectangle()
                 .fill(WorkbenchPalette.line)
@@ -233,6 +241,47 @@ struct HierarchyOrientationHUD: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("\(levelLabel) · \(crumbs.map(\.title).joined(separator: " › "))")
+            .accessibilityLabel("\(levelLabel) · \(currentTitle)")
+            .accessibilityValue(crumbs.map(\.title).joined(separator: " › "))
+            .accessibilityHint(localization.tr("Choose a hierarchy level to jump to"))
+
+            if hasMultipleSiblings {
+                Rectangle()
+                    .fill(WorkbenchPalette.line)
+                    .frame(width: 1, height: 14)
+
+                HStack(spacing: 1) {
+                    Button {
+                        _ = workbench.stepSiblingSubgrid(delta: -1, in: document)
+                    } label: {
+                        Text("‹")
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(WorkbenchPalette.secondary)
+                            .frame(width: 18, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(localization.tr("Previous Sibling Subgrid"))
+                    .accessibilityLabel(localization.tr("Previous Sibling Subgrid"))
+                    .accessibilityValue(siblingPositionValue)
+                    .accessibilityHint(localization.tr("Switch to the previous sibling subgrid"))
+
+                    Button {
+                        _ = workbench.stepSiblingSubgrid(delta: 1, in: document)
+                    } label: {
+                        Text("›")
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(WorkbenchPalette.secondary)
+                            .frame(width: 18, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(localization.tr("Next Sibling Subgrid"))
+                    .accessibilityLabel(localization.tr("Next Sibling Subgrid"))
+                    .accessibilityValue(siblingPositionValue)
+                    .accessibilityHint(localization.tr("Switch to the next sibling subgrid"))
+                }
+            }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
@@ -242,6 +291,8 @@ struct HierarchyOrientationHUD: View {
                 .strokeBorder(WorkbenchPalette.accent.opacity(0.28), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.10), radius: 6, x: 0, y: 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localization.tr("Show Spatial Depth HUD"))
     }
 
     @ViewBuilder
@@ -360,6 +411,9 @@ struct HierarchyOrientationHUD: View {
                     hoveredParentHeader = hovering
                 }
                 .help("\(localization.tr("Zoom Out")): \(parentTitle)")
+                .accessibilityLabel("\(localization.tr("Zoom Out")): \(parentTitle)")
+                .accessibilityValue("\(curRow + 1),\(curCol + 1)")
+                .accessibilityHint(localization.tr("Return to parent level"))
 
                 // Miniature enclosing parent grid (`visibleCols × visibleRows`, capped at 12×12)
                 VStack(spacing: 2) {
@@ -423,6 +477,18 @@ struct HierarchyOrientationHUD: View {
                                         }
                                     }
                                     .help(tooltipText)
+                                    .accessibilityLabel(tooltipText)
+                                    .accessibilityValue(
+                                        isCurrent
+                                            ? localization.tr("Current subgrid")
+                                            : (hasSubgrid ? localization.tr("Subgrid") : localization.tr("Cell"))
+                                    )
+                                    .accessibilityHint(
+                                        hasSubgrid
+                                            ? localization.tr("Jump to this sibling subgrid")
+                                            : localization.tr("Zoom out and select this cell")
+                                    )
+                                    .accessibilityAddTraits(isCurrent ? .isSelected : [])
                                 }
                             }
                         }
@@ -440,6 +506,7 @@ struct HierarchyOrientationHUD: View {
             .shadow(color: Color.black.opacity(0.11), radius: 8, x: 0, y: 2)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(localization.tr("Show Spatial Minimap"))
+            .accessibilityValue("\(parentTitle) (\(curRow + 1),\(curCol + 1))")
         }
     }
 }

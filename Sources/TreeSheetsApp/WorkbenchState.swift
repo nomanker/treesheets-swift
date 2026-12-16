@@ -1716,6 +1716,52 @@ final class WorkbenchState: ObservableObject {
         return true
     }
 
+    /// Returns all sibling cell indices (row-major order) in the enclosing parent grid
+    /// that own a non-empty subgrid when zoomed (`doc.doc.view.count > 0`).
+    /// Returns an empty array at root Overview (`doc.doc.view.isEmpty`).
+    func siblingSubgridIndices(in doc: SheetDocument? = nil) -> [Int] {
+        guard let targetDoc = doc ?? activeDocument,
+              !targetDoc.doc.view.isEmpty else {
+            return []
+        }
+        let parentPath = Array(targetDoc.doc.view.dropLast())
+        guard let parentGrid = targetDoc.doc.cell(at: parentPath)?.grid,
+              parentGrid.cols > 0,
+              parentGrid.rows > 0 else {
+            return []
+        }
+        return parentGrid.cells.indices.filter { idx in
+            guard let sub = parentGrid.cells[idx].grid else { return false }
+            return sub.cols > 0 && sub.rows > 0 && !sub.cells.isEmpty
+        }
+    }
+
+    /// Steps cyclically by `delta` (`-1` = `PREVSIBLING`, `+1` = `NEXTSIBLING`) across sibling cells
+    /// in the enclosing parent grid that own a non-empty subgrid, triggering the 120Hz directional
+    /// Metal lateral slide-morph via `jumpToSiblingCellInParentGrid(childIndex:in:)`.
+    /// Returns `false` as a zero-mutation no-op at root Overview or when `< 2` sibling subgrids exist.
+    @discardableResult
+    func stepSiblingSubgrid(delta: Int, in doc: SheetDocument? = nil) -> Bool {
+        guard delta != 0,
+              let targetDoc = doc ?? activeDocument,
+              !targetDoc.doc.view.isEmpty,
+              let currentIndex = targetDoc.doc.view.last else {
+            return false
+        }
+        let siblings = siblingSubgridIndices(in: targetDoc)
+        guard siblings.count >= 2,
+              let pos = siblings.firstIndex(of: currentIndex) else {
+            return false
+        }
+        let count = siblings.count
+        let nextPos = ((pos + delta) % count + count) % count
+        let targetIndex = siblings[nextPos]
+        guard targetIndex != currentIndex else {
+            return false
+        }
+        return jumpToSiblingCellInParentGrid(childIndex: targetIndex, in: targetDoc)
+    }
+
     // MARK: - Startup, Session & Directories
 
     var preferencesURL: URL {
@@ -5445,36 +5491,6 @@ final class WorkbenchState: ObservableObject {
         if id == "AUTOEXPORT_PDF" {
             return (doc.doc.autoExport & 4) != 0
         }
-        if id == "STYLEGRID" || id == "GS" {
-            return doc.one?.draw == 0
-        }
-        if id == "STYLEBUBBLE" || id == "BS" {
-            return doc.one?.draw == 1
-        }
-        if id == "STYLELINE" || id == "LS" {
-            return doc.one?.draw == 2
-        }
-        if id == "V_GS" {
-            return doc.one?.vertical == true && doc.one?.draw == 0
-        }
-        if id == "V_BS" {
-            return doc.one?.vertical == true && doc.one?.draw == 1
-        }
-        if id == "V_LS" {
-            return doc.one?.vertical == true && doc.one?.draw == 2
-        }
-        if id == "H_GS" {
-            return doc.one?.vertical == false && doc.one?.draw == 0
-        }
-        if id == "H_BS" {
-            return doc.one?.vertical == false && doc.one?.draw == 1
-        }
-        if id == "H_LS" {
-            return doc.one?.vertical == false && doc.one?.draw == 2
-        }
-        if id == "ORIENTATION" || id == "TEXTGRID" {
-            return doc.one?.vertical == false
-        }
         return doc.isCommandChecked(id)
     }
 
@@ -6454,6 +6470,9 @@ final class WorkbenchState: ObservableObject {
             return
         case "EXIT":
             NSApp.terminate(nil)
+            return
+        case "PREVSIBLING", "NEXTSIBLING":
+            _ = stepSiblingSubgrid(delta: (id == "NEXTSIBLING") ? 1 : -1, in: doc)
             return
         case "NEXTFILE", "PREVFILE":
             cycleTabs(delta: (id == "NEXTFILE") ? 1 : -1)

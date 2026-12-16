@@ -1126,6 +1126,11 @@ public final class SheetDocument {
         if let vIndex = TreeSheetsEditCommands.verticalAlignCommands.firstIndex(of: id) {
             return verticalAlignmentMenuState(for: UInt8(vIndex)) == .on
         }
+        if ["STYLEGRID", "STYLEBUBBLE", "STYLELINE", "GS", "BS", "LS",
+            "V_GS", "V_BS", "V_LS", "H_GS", "H_BS", "H_LS",
+            "ORIENTATION", "TEXTGRID"].contains(id) {
+            return layoutRenderState(for: id) == .on
+        }
         return false
     }
 

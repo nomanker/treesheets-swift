@@ -147,6 +147,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "REPLACEONCEJ": "CTRL+J",
         "ZOOMIN": "CTRL+PGUP",
         "ZOOMOUT": "CTRL+PGDN",
+        "PREVSIBLING": "CTRL+ALT+[",
+        "NEXTSIBLING": "CTRL+ALT+]",
         "INCFONTSIZE": "CTRL+.",
         "DECFONTSIZE": "CTRL+,",
         "RESETFONTSIZE": "CTRL+-",
@@ -201,6 +203,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             ("SEARCHPREV", "Find Previous"),
             ("ZOOMIN", "Zoom In"),
             ("ZOOMOUT", "Zoom Out"),
+            ("PREVSIBLING", "Previous Sibling Subgrid"),
+            ("NEXTSIBLING", "Next Sibling Subgrid"),
             ("INCFONTSIZE", "Increase Base Font Size"),
             ("DECFONTSIZE", "Decrease Base Font Size"),
             ("RESETFONTSIZE", "Reset Base Font Size"),
@@ -621,6 +625,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return doc.doc.selection.map { !$0.isThin && $0.h > 1 } ?? false
         case "ZOOMOUT":
             return !doc.doc.view.isEmpty
+        case "PREVSIBLING", "NEXTSIBLING":
+            return !doc.doc.view.isEmpty && workbench.siblingSubgridIndices(in: doc).count >= 2
         case "SEARCHNEXT", "SEARCHPREV", "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL", "FILTERS":
             return !workbench.settings.viewOptions.search.isEmpty
         case "FILTERBYCELLBG", "FILTERBYSTYLE", "FILTERBYTEXT":
@@ -1195,6 +1201,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
         menu.addItem(item("Zoom In", command: "ZOOMIN"))
         menu.addItem(item("Zoom Out", command: "ZOOMOUT"))
+        menu.addItem(item("Previous Sibling Subgrid", command: "PREVSIBLING"))
+        menu.addItem(item("Next Sibling Subgrid", command: "NEXTSIBLING"))
         menu.addItem(submenuItem("Hierarchy Transition", items: [], dynamicIdentifier: "DYNAMIC_TRANSITIONS"))
         menu.addItem(.separator())
 
@@ -1347,15 +1355,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Fast Line Rendering", command: "FASTRENDER"))
         menu.addItem(item("Colored Inner Borders", command: "INNERBORDERCOLOR"))
         menu.addItem(item("Invert Dark Appearance", command: "INVERTRENDER"))
-        let roundItems: [NSMenuItem] = [
-            item("Radius 0", command: "ROUND0", verbatimTitle: true),
-            item("Radius 1", command: "ROUND1", verbatimTitle: true),
-            item("Radius 2", command: "ROUND2", verbatimTitle: true),
-            item("Radius 3", command: "ROUND3", verbatimTitle: true),
-            item("Radius 4", command: "ROUND4", verbatimTitle: true),
-            item("Radius 5", command: "ROUND5", verbatimTitle: true),
-            item("Radius 6", command: "ROUND6", verbatimTitle: true)
-        ]
+        let roundItems: [NSMenuItem] = (0...6).map { r in
+            item("Radius \(r)", command: "ROUND\(r)")
+        }
         menu.addItem(submenuItem("Corner Roundness", items: roundItems))
 
         root.submenu = menu
