@@ -365,6 +365,13 @@ public final class TreeSheetsMetalRenderer {
         }
     }
 
+    private struct CustomTransitionPipelineKey: Hashable {
+        let pluginID: String
+        let functionName: String
+        let sourceHash: UInt64
+        let sourceLength: Int
+    }
+
     private let frameSemaphore = DispatchSemaphore(value: ringBufferCount)
     private var ringSlots: [FrameBufferSlot] = []
     private let outgoingTransitionSlot: FrameBufferSlot
@@ -373,9 +380,12 @@ public final class TreeSheetsMetalRenderer {
     private var transitionOutgoingTexture: MTLTexture? = nil
     private var transitionIncomingTexture: MTLTexture? = nil
     private var cachedOutgoingTransitionToken: UUID? = nil
+    private var customTransitionPipelines: [CustomTransitionPipelineKey: Result<MTLRenderPipelineState, Error>] = [:]
     private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     public private(set) var lastRenderStats: RenderFrameStats = RenderFrameStats()
+    /// Records the most recent custom `.metal` transition shader compile/link error (if any) while falling back safely.
+    public private(set) var lastCustomShaderError: String? = nil
 
     public init(device: MTLDevice? = MTLCreateSystemDefaultDevice(), pixelFormat: MTLPixelFormat = .bgra8Unorm) throws {
         guard let dev = device else {
@@ -484,6 +494,110 @@ public final class TreeSheetsMetalRenderer {
         cachedOutgoingTransitionToken = nil
     }
 
+    private static func fnv1a64(_ string: String) -> UInt64 {
+        var hash: UInt64 = 14695981039346656037
+        for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return hash
+    }
+
+    /// Compiles and caches a runtime `.metal` transition fragment shader for `plugin`, keyed by
+    /// `(pluginID, functionName, shaderSourceHash)`. If compilation fails, records `lastCustomShaderError`
+    /// and returns `.failure` so rendering falls back gracefully to `pipelines.transitionPipeline`.
+    public func compileCustomTransitionPipeline(
+        for plugin: any HierarchyTransitionPlugin
+    ) -> Result<MTLRenderPipelineState, Error> {
+        guard let rawSource = plugin.customFragmentShaderSource else {
+            return .success(pipelines.transitionPipeline)
+        }
+        let fnName = plugin.customFragmentFunctionName
+        let key = CustomTransitionPipelineKey(
+            pluginID: plugin.id,
+            functionName: fnName,
+            sourceHash: Self.fnv1a64(rawSource),
+            sourceLength: rawSource.utf8.count
+        )
+        if let cached = customTransitionPipelines[key] {
+            if case .failure(let err) = cached {
+                lastCustomShaderError = err.localizedDescription
+            }
+            return cached
+        }
+
+        let trimmed = rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            let err = TreeSheetsMetalError.shaderCompilationFailed(
+                "Custom transition shader source for plugin '\(plugin.id)' is empty."
+            )
+            lastCustomShaderError = err.localizedDescription
+            customTransitionPipelines[key] = .failure(err)
+            return .failure(err)
+        }
+
+        let fullSource: String
+        if trimmed.contains("#include <metal_stdlib>") {
+            fullSource = rawSource
+        } else {
+            fullSource = TreeSheetsMetalShaders.customTransitionPrelude + "\n" + rawSource
+        }
+
+        do {
+            let options = MTLCompileOptions()
+            let library = try device.makeLibrary(source: fullSource, options: options)
+            guard let fragFn = library.makeFunction(name: fnName) else {
+                let err = TreeSheetsMetalError.shaderCompilationFailed(
+                    "Missing custom transition fragment function '\(fnName)' in plugin '\(plugin.id)'."
+                )
+                lastCustomShaderError = err.localizedDescription
+                customTransitionPipelines[key] = .failure(err)
+                return .failure(err)
+            }
+            let desc = MTLRenderPipelineDescriptor()
+            desc.label = "TreeSheets.CustomTransition.\(plugin.id)"
+            desc.vertexFunction = pipelines.transitionVertexFunction
+            desc.fragmentFunction = fragFn
+            guard let attachment = desc.colorAttachments[0] else {
+                let err = TreeSheetsMetalError.shaderCompilationFailed("Missing color attachment 0.")
+                lastCustomShaderError = err.localizedDescription
+                customTransitionPipelines[key] = .failure(err)
+                return .failure(err)
+            }
+            attachment.pixelFormat = pipelines.pixelFormat
+            attachment.isBlendingEnabled = true
+            attachment.rgbBlendOperation = .add
+            attachment.alphaBlendOperation = .add
+            attachment.sourceRGBBlendFactor = .one
+            attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            attachment.sourceAlphaBlendFactor = .one
+            attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+
+            let pso = try device.makeRenderPipelineState(descriptor: desc)
+            customTransitionPipelines[key] = .success(pso)
+            return .success(pso)
+        } catch {
+            let err = TreeSheetsMetalError.shaderCompilationFailed(error.localizedDescription)
+            lastCustomShaderError = err.localizedDescription
+            customTransitionPipelines[key] = .failure(err)
+            return .failure(err)
+        }
+    }
+
+    private func resolvedTransitionPipeline(
+        for plugin: (any HierarchyTransitionPlugin)?
+    ) -> MTLRenderPipelineState {
+        guard let plugin, plugin.customFragmentShaderSource != nil else {
+            return pipelines.transitionPipeline
+        }
+        switch compileCustomTransitionPipeline(for: plugin) {
+        case .success(let customPipeline):
+            return customPipeline
+        case .failure:
+            return pipelines.transitionPipeline
+        }
+    }
+
     private func transitionBackdropRGBA(for scene: CanvasRenderScene) -> SIMD4<Float> {
         let base = rgba(scene.canvasBackground, alpha: 1.0)
         if scene.inverted {
@@ -505,6 +619,7 @@ public final class TreeSheetsMetalRenderer {
         incomingScene: CanvasRenderScene,
         frame: HierarchyTransitionFrame,
         direction: HierarchyTransitionDirection,
+        plugin: (any HierarchyTransitionPlugin)?,
         slot: FrameBufferSlot,
         targetTexture: MTLTexture,
         commandBuffer: MTLCommandBuffer
@@ -537,12 +652,12 @@ public final class TreeSheetsMetalRenderer {
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return }
         encoder.label = "TreeSheets.HierarchyTransitionComposite"
-        encoder.setRenderPipelineState(pipelines.transitionPipeline)
+        encoder.setRenderPipelineState(resolvedTransitionPipeline(for: plugin))
         encoder.setVertexBuffer(slot.transitionUniformBuffer, offset: 0, index: 0)
         encoder.setFragmentBuffer(slot.transitionUniformBuffer, offset: 0, index: 0)
         encoder.setFragmentTexture(outgoingTexture, index: 0)
         encoder.setFragmentTexture(incomingTexture, index: 1)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         encoder.endEncoding()
     }
 
@@ -555,6 +670,7 @@ public final class TreeSheetsMetalRenderer {
         incomingScene: CanvasRenderScene,
         frame: HierarchyTransitionFrame,
         direction: HierarchyTransitionDirection,
+        plugin: (any HierarchyTransitionPlugin)? = nil,
         to drawable: CAMetalDrawable
     ) {
         let pixelW = max(1, drawable.texture.width)
@@ -628,6 +744,7 @@ public final class TreeSheetsMetalRenderer {
             incomingScene: incomingScene,
             frame: frame,
             direction: direction,
+            plugin: plugin,
             slot: slot,
             targetTexture: drawable.texture,
             commandBuffer: cmdBuf
@@ -642,7 +759,8 @@ public final class TreeSheetsMetalRenderer {
         outgoingScene: CanvasRenderScene,
         incomingScene: CanvasRenderScene,
         frame: HierarchyTransitionFrame,
-        direction: HierarchyTransitionDirection
+        direction: HierarchyTransitionDirection,
+        plugin: (any HierarchyTransitionPlugin)? = nil
     ) throws -> CGImage {
         let pixelW = max(1, Int(ceil(incomingScene.viewportSize.width * incomingScene.contentsScale)))
         let pixelH = max(1, Int(ceil(incomingScene.viewportSize.height * incomingScene.contentsScale)))
@@ -694,6 +812,7 @@ public final class TreeSheetsMetalRenderer {
             incomingScene: incomingScene,
             frame: frame,
             direction: direction,
+            plugin: plugin,
             slot: slot,
             targetTexture: finalTex,
             commandBuffer: cmdBuf

@@ -71,7 +71,7 @@ enum WindowSnapshotRenderer {
                 selectCell(in: doc, at: [0])
                 wb.inspectorOpen = true
                 wb.findMode = .replace
-                wb.settings.viewOptions.search = "TreeSheets"
+                wb.updateSearch("TreeSheets")
                 wb.replaceText = ""
                 wb.bumpRevision()
             },

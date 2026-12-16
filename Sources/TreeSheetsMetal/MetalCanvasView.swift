@@ -294,7 +294,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         controller.syncDocumentAndConfiguration(document: nextDocument, configuration: nextConfiguration)
         lastAppliedRevisionToken = nextConfiguration.revisionToken
         lastAppliedDocumentRevision = nextDocument.revision
-        if switchedDocument {
+        if switchedDocument || (prevConfig.viewOptions.hoverShadow && !nextConfiguration.viewOptions.hoverShadow) {
             lastNotifiedHoverSelection = nil
         }
 
@@ -499,12 +499,14 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             return
         }
         if let trans = controller.activeHierarchyTransition {
+            let plugin = HierarchyTransitionRegistry.shared.plugin(for: trans.pluginID)
             renderer.renderTransition(
                 transitionToken: trans.token,
                 outgoingScene: trans.outgoingScene,
                 incomingScene: scene,
                 frame: trans.currentFrame,
                 direction: trans.direction,
+                plugin: plugin,
                 to: drawable
             )
             // Ensure DisplayLink is active immediately if a transition was initiated inside buildRenderScene.
@@ -528,11 +530,13 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         let effectiveCaretVisible = shouldBlinkCaret ? caretVisible : true
         let scene = controller.buildRenderScene(caretVisible: effectiveCaretVisible)
         if let trans = controller.activeHierarchyTransition {
+            let plugin = HierarchyTransitionRegistry.shared.plugin(for: trans.pluginID)
             return try renderer.renderTransitionOffscreen(
                 outgoingScene: trans.outgoingScene,
                 incomingScene: scene,
                 frame: trans.currentFrame,
-                direction: trans.direction
+                direction: trans.direction,
+                plugin: plugin
             )
         }
         return try renderer.renderOffscreen(scene: scene)

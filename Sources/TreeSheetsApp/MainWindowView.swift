@@ -650,7 +650,7 @@ extension MainWindowView {
         }
 
         workbench.findMode = .replace
-        workbench.settings.viewOptions.search = "Alpha"
+        workbench.updateSearch("Alpha")
         workbench.replaceText = "Omega"
 
         let hosting = NSHostingView(rootView: MainWindowView(workbench: workbench))

@@ -719,6 +719,17 @@ enum WorkbenchFocusHelper {
         }
     }
 
+    static func allMetalCanvases(in explicitWindow: NSWindow? = nil) -> [MetalCanvasView] {
+        guard let window = explicitWindow ?? NSApp.keyWindow ?? NSApp.mainWindow,
+              let root = window.contentView else {
+            return []
+        }
+        var metalCanvases: [MetalCanvasView] = []
+        var fallbackTextClients: [NSView] = []
+        collectCanvases(from: root, metalCanvases: &metalCanvases, fallbackTextClients: &fallbackTextClients)
+        return metalCanvases
+    }
+
     static func activeMetalCanvas(in explicitWindow: NSWindow? = nil, activeDocumentID: String? = nil) -> MetalCanvasView? {
         guard let window = explicitWindow ?? NSApp.keyWindow ?? NSApp.mainWindow,
               let root = window.contentView else {

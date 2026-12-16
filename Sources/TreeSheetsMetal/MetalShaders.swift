@@ -118,6 +118,8 @@ public struct TransitionCompositeUniforms: Sendable {
     public var focusRingColor: SIMD4<Float>
     /// Straight RGBA backdrop color behind transformed layers.
     public var backdropColor: SIMD4<Float>
+    /// `(linearProgress, easedProgress, 0, 0)` available to built-in and custom `.metal` transition plugins.
+    public var timing: SIMD4<Float>
 
     public init(
         viewportSize: CGSize,
@@ -159,6 +161,7 @@ public struct TransitionCompositeUniforms: Sendable {
         )
         self.focusRingColor = focusRingColor
         self.backdropColor = backdropColor
+        self.timing = SIMD4<Float>(Float(frame.progress), Float(frame.easedProgress), 0.0, 0.0)
     }
 }
 
@@ -188,6 +191,8 @@ public enum TreeSheetsMetalError: LocalizedError {
 }
 
 public struct TreeSheetsMetalPipelines {
+    public let pixelFormat: MTLPixelFormat
+    public let transitionVertexFunction: MTLFunction
     public let sdfPipeline: MTLRenderPipelineState
     public let monoGlyphPipeline: MTLRenderPipelineState
     public let colorGlyphPipeline: MTLRenderPipelineState
@@ -195,6 +200,7 @@ public struct TreeSheetsMetalPipelines {
     public let transitionPipeline: MTLRenderPipelineState
 
     public init(device: MTLDevice, pixelFormat: MTLPixelFormat = .bgra8Unorm) throws {
+        self.pixelFormat = pixelFormat
         let options = MTLCompileOptions()
         let library: MTLLibrary
         do {
@@ -202,6 +208,10 @@ public struct TreeSheetsMetalPipelines {
         } catch {
             throw TreeSheetsMetalError.shaderCompilationFailed(error.localizedDescription)
         }
+        guard let transitionVertexFn = library.makeFunction(name: "ts_transition_vertex") else {
+            throw TreeSheetsMetalError.shaderCompilationFailed("Missing shader entry point ts_transition_vertex.")
+        }
+        self.transitionVertexFunction = transitionVertexFn
 
         func makePipeline(vertexName: String, fragmentName: String, label: String) throws -> MTLRenderPipelineState {
             guard let vfn = library.makeFunction(name: vertexName),
@@ -614,6 +624,7 @@ public enum TreeSheetsMetalShaders {
         float4 focusRingStyle;     // (cornerRadius, strokeWidth, opacity, contentsScale)
         float4 focusRingColor;     // straight RGBA
         float4 backdropColor;      // straight RGBA
+        float4 timing;             // (linearProgress, easedProgress, 0, 0)
     };
 
     struct TransitionVaryings {
@@ -723,6 +734,63 @@ public enum TreeSheetsMetalShaders {
         }
 
         return float4(acc.rgb, 1.0);
+    }
+    """#
+
+    /// Shared MSL prelude automatically prepended to custom `.metal` transition fragment plugins
+    /// when their source omits `#include <metal_stdlib>`.
+    public static let customTransitionPrelude: String = #"""
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct TransitionCompositeUniforms {
+        float4 viewportAndFlags;   // (vw, vh, outgoingDim, incomingOnTopFlag)
+        float4 outgoingTransform;  // (scale, offsetX, offsetY, opacity)
+        float4 incomingTransform;  // (scale, offsetX, offsetY, opacity)
+        float4 focusRingRect;      // (x, y, w, h) in viewport points
+        float4 focusRingStyle;     // (cornerRadius, strokeWidth, opacity, contentsScale)
+        float4 focusRingColor;     // straight RGBA
+        float4 backdropColor;      // straight RGBA
+        float4 timing;             // (linearProgress, easedProgress, 0, 0)
+    };
+
+    struct TransitionVaryings {
+        float4 position [[position]];
+        float2 viewPos;
+    };
+
+    static inline float sdRoundedBox(float2 p, float2 b, float r) {
+        float rr = min(r, min(b.x, b.y));
+        float2 q = abs(p) - b + rr;
+        return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;
+    }
+
+    static inline float4 sampleTransformedLayer(
+        texture2d<float> tex,
+        sampler s,
+        float2 viewPos,
+        float2 viewportSize,
+        float4 transform,
+        float dimAmount
+    ) {
+        float scale = max(1e-4, transform.x);
+        float2 offset = transform.yz;
+        float opacity = clamp(transform.w, 0.0, 1.0);
+        if (opacity <= 0.001) {
+            return float4(0.0);
+        }
+        float2 srcPos = (viewPos - offset) / scale;
+        float2 uv = srcPos / max(float2(1.0), viewportSize);
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+            return float4(0.0);
+        }
+        float2 edgeDist = min(srcPos, viewportSize - srcPos);
+        float edgeMask = smoothstep(0.0, 1.5, min(edgeDist.x, edgeDist.y));
+        float4 sampled = tex.sample(s, uv);
+        if (dimAmount > 0.001) {
+            sampled.rgb *= (1.0 - clamp(dimAmount, 0.0, 0.85));
+        }
+        return sampled * (opacity * edgeMask);
     }
     """#
 }

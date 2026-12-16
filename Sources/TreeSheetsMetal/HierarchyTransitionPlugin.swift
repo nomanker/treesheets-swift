@@ -96,6 +96,11 @@ public protocol HierarchyTransitionPlugin: Sendable {
     var descriptionText: String { get }
     var defaultDuration: TimeInterval { get }
     var respectsReduceMotionByFallingBackToCrossfade: Bool { get }
+    /// Optional user/plugin-supplied Metal Shading Language (MSL) source defining a custom fragment shader
+    /// for the 120Hz hierarchy transition compositor pass. When `nil`, the built-in compositor shader is used.
+    var customFragmentShaderSource: String? { get }
+    /// Fragment function entry point inside `customFragmentShaderSource` (default: `"ts_custom_transition_fragment"`).
+    var customFragmentFunctionName: String { get }
 
     func evaluate(
         progress: Double,
@@ -108,6 +113,8 @@ public protocol HierarchyTransitionPlugin: Sendable {
 
 public extension HierarchyTransitionPlugin {
     var respectsReduceMotionByFallingBackToCrossfade: Bool { true }
+    var customFragmentShaderSource: String? { nil }
+    var customFragmentFunctionName: String { "ts_custom_transition_fragment" }
 }
 
 // MARK: - Math Helpers for Spatially-Anchored Morphing
@@ -494,6 +501,54 @@ public struct InstantTransitionPlugin: HierarchyTransitionPlugin {
         viewportSize: CGSize
     ) -> HierarchyTransitionFrame {
         HierarchyTransitionFrame.identity(viewportSize: viewportSize)
+    }
+}
+
+/// 5. Ready-to-use runtime-compiled custom `.metal` fragment shader plugin for third-party / user transitions.
+public struct CustomMetalTransitionPlugin: HierarchyTransitionPlugin {
+    public let id: String
+    public let displayName: String
+    public let descriptionText: String
+    public let defaultDuration: TimeInterval
+    public let respectsReduceMotionByFallingBackToCrossfade: Bool
+    public let customFragmentShaderSource: String?
+    public let customFragmentFunctionName: String
+    public let basePlugin: any HierarchyTransitionPlugin
+
+    public init(
+        id: String,
+        displayName: String,
+        descriptionText: String = "Custom runtime-compiled Metal shader hierarchy transition.",
+        defaultDuration: TimeInterval = 0.28,
+        respectsReduceMotionByFallingBackToCrossfade: Bool = true,
+        fragmentShaderSource: String,
+        fragmentFunctionName: String = "ts_custom_transition_fragment",
+        basePlugin: any HierarchyTransitionPlugin = HeroZoomMorphTransitionPlugin()
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.descriptionText = descriptionText
+        self.defaultDuration = defaultDuration
+        self.respectsReduceMotionByFallingBackToCrossfade = respectsReduceMotionByFallingBackToCrossfade
+        self.customFragmentShaderSource = fragmentShaderSource
+        self.customFragmentFunctionName = fragmentFunctionName
+        self.basePlugin = basePlugin
+    }
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect: CGRect,
+        targetRect: CGRect,
+        viewportSize: CGSize
+    ) -> HierarchyTransitionFrame {
+        basePlugin.evaluate(
+            progress: progress,
+            direction: direction,
+            sourceRect: sourceRect,
+            targetRect: targetRect,
+            viewportSize: viewportSize
+        )
     }
 }
 

@@ -216,6 +216,7 @@ public final class CanvasInteractionController {
     private var lastObservedViewPath: CellPath
     private var lastObservedCentered: Bool
     private var lastObservedScaled: Bool
+    private var lastObservedHoverShadow: Bool
 
     public struct ActiveHierarchyTransition {
         public let token: UUID
@@ -244,6 +245,9 @@ public final class CanvasInteractionController {
     public private(set) var activeHierarchyTransition: ActiveHierarchyTransition? = nil
     public private(set) var landingPulse: LandingCellPulse? = nil
     private var lastStableSceneSnapshot: (docID: String, viewPath: CellPath, scene: CanvasRenderScene)? = nil
+    /// Tracks the latest incoming view scene on every frame (including mid-transition) so rapid
+    /// multi-step dives (`L0 -> L1 -> L2`) and back-outs (`L2 -> L1 -> L0`) chain cleanly without double-triggering.
+    private var lastPresentedSceneForChaining: (docID: String, viewPath: CellPath, scene: CanvasRenderScene)? = nil
 
     private var pinchTicks: Double = 0.0
     private var wheelTicks: Double = 0.0
@@ -277,6 +281,7 @@ public final class CanvasInteractionController {
         self.lastObservedViewPath = document.doc.view
         self.lastObservedCentered = configuration.viewOptions.centered
         self.lastObservedScaled = configuration.viewOptions.scaled
+        self.lastObservedHoverShadow = configuration.viewOptions.hoverShadow
         recomputeTargetCamera()
     }
 
@@ -333,16 +338,33 @@ public final class CanvasInteractionController {
             persistCurrentViewportState()
             cancelActiveDrag(restoreSelection: false)
             imeState = nil
-            hoveredPath = nil
+            _ = clearHover()
             activeHierarchyTransition = nil
             landingPulse = nil
             lastStableSceneSnapshot = nil
+            lastPresentedSceneForChaining = nil
         }
 
         let previousViewPath = lastObservedViewPath
-        let previousSnapshot = (!docChanged && lastStableSceneSnapshot?.docID == nextDocument.id && lastStableSceneSnapshot?.viewPath == previousViewPath)
-            ? lastStableSceneSnapshot
-            : nil
+        let previousSnapshot: (docID: String, viewPath: CellPath, scene: CanvasRenderScene)?
+        if !docChanged,
+           let stable = lastStableSceneSnapshot,
+           stable.docID == nextDocument.id,
+           stable.viewPath == previousViewPath {
+            previousSnapshot = stable
+        } else if !docChanged,
+                  let chained = lastPresentedSceneForChaining,
+                  chained.docID == nextDocument.id,
+                  chained.viewPath == previousViewPath {
+            previousSnapshot = chained
+        } else {
+            previousSnapshot = nil
+        }
+
+        let hoverShadowDisabled = lastObservedHoverShadow && !nextConfiguration.viewOptions.hoverShadow
+        if hoverShadowDisabled {
+            _ = clearHover()
+        }
 
         self.document = nextDocument
         self.configuration = nextConfiguration
@@ -357,8 +379,19 @@ public final class CanvasInteractionController {
 
         let nextKey = ViewportStateKey(documentID: nextDocument.id, viewPath: nextDocument.doc.view)
         let viewChanged = (nextKey != currentViewportKey)
-        let optionsChanged = (nextConfiguration.viewOptions.centered != lastObservedCentered)
+        let centeredChanged = (nextConfiguration.viewOptions.centered != lastObservedCentered)
+        let optionsChanged = centeredChanged
             || (nextConfiguration.viewOptions.scaled != lastObservedScaled)
+
+        if centeredChanged {
+            // `upstream/src/tsframe.h:1848-1856` (`A_CENTERED` -> `doc->ResetAnchor()`): clear stale overscroll anchors.
+            overscrollX = 0.0
+            overscrollY = 0.0
+            for key in Array(savedViewports.keys) {
+                savedViewports[key]?.overscrollX = 0.0
+                savedViewports[key]?.overscrollY = 0.0
+            }
+        }
 
         if viewChanged {
             if !docChanged {
@@ -380,6 +413,7 @@ public final class CanvasInteractionController {
         lastObservedViewPath = nextDocument.doc.view
         lastObservedCentered = nextConfiguration.viewOptions.centered
         lastObservedScaled = nextConfiguration.viewOptions.scaled
+        lastObservedHoverShadow = nextConfiguration.viewOptions.hoverShadow
         lastObservedSelection = nextDocument.doc.selection
         lastReconciledSelection = nextDocument.doc.selection
 
@@ -560,16 +594,27 @@ public final class CanvasInteractionController {
     }
 
     public func buildRenderScene(caretVisible: Bool) -> CanvasRenderScene {
-        // Detect direct `document.doc.view` changes (e.g. standalone canvas key commands) before building scene.
-        if let snap = lastStableSceneSnapshot,
+        // Detect direct `document.doc.view` changes (e.g. standalone canvas key commands) before building scene,
+        // supporting both settled views and rapid mid-transition chaining without double-triggering.
+        if activeHierarchyTransition == nil,
+           let snap = lastStableSceneSnapshot,
            snap.docID == document.id,
-           snap.viewPath != document.doc.view,
-           activeHierarchyTransition == nil {
+           snap.viewPath != document.doc.view {
             let oldView = snap.viewPath
             currentViewportKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
             lastObservedViewPath = document.doc.view
             recomputeTargetCamera(clampScroll: true)
             startHierarchyTransition(fromView: oldView, outgoingScene: snap.scene, toView: document.doc.view)
+        } else if let active = activeHierarchyTransition,
+                  active.toView != document.doc.view,
+                  let chained = lastPresentedSceneForChaining,
+                  chained.docID == document.id,
+                  chained.viewPath == active.toView {
+            let oldView = active.toView
+            currentViewportKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
+            lastObservedViewPath = document.doc.view
+            recomputeTargetCamera(clampScroll: true)
+            startHierarchyTransition(fromView: oldView, outgoingScene: chained.scene, toView: document.doc.view)
         }
 
         let layoutRoot = currentLayout()
@@ -614,6 +659,7 @@ public final class CanvasInteractionController {
             landingPulseOpacity: pulseOpacity
         )
 
+        lastPresentedSceneForChaining = (document.id, document.doc.view, scene)
         if activeHierarchyTransition == nil {
             lastStableSceneSnapshot = (document.id, document.doc.view, scene)
         }
@@ -672,6 +718,9 @@ public final class CanvasInteractionController {
             canvasBackground: document.doc.root.background,
             inverted: configuration.inverted
         )
+        // Prime chaining snapshot immediately so back-to-back rapid steps before the next DisplayLink
+        // frame still have a valid outgoing scene for `toView`.
+        lastPresentedSceneForChaining = (document.id, toView, incomingScenePreview)
 
         let sourceRect: CGRect
         let targetRect: CGRect
@@ -841,9 +890,14 @@ public final class CanvasInteractionController {
     public func refreshViewportForScriptQuery(viewOptions: ViewOptions) {
         let nextKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
         if configuration.viewOptions != viewOptions {
+            let hoverShadowDisabled = lastObservedHoverShadow && !viewOptions.hoverShadow
+            if hoverShadowDisabled {
+                _ = clearHover()
+            }
             configuration.viewOptions = viewOptions
             lastObservedCentered = viewOptions.centered
             lastObservedScaled = viewOptions.scaled
+            lastObservedHoverShadow = viewOptions.hoverShadow
         }
         if nextKey != currentViewportKey {
             persistViewportState(for: currentViewportKey)

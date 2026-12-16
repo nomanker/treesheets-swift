@@ -51,7 +51,7 @@ struct FindBarView: View {
                                 text: Binding(
                                     get: { workbench.settings.viewOptions.search },
                                     set: { next in
-                                        workbench.settings.viewOptions.search = next
+                                        workbench.updateSearch(next)
                                         workbench.bumpRevision()
                                     }
                                 ),

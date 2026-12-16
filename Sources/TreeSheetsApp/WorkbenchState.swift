@@ -372,6 +372,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
             result.hierarchyTransitionPluginID = s
         }
         result.viewOptions.search = ""
+        result.viewOptions.darken = false
         return result
     }
 }
@@ -1213,8 +1214,19 @@ final class WorkbenchState: ObservableObject {
         WorkbenchFocusHelper.restoreCanvasFocus(in: mainWindow, activeDocumentID: activeDocument?.id)
     }
 
+    /// Synchronizes live search text and `sys->darkennonmatchingcells` (`upstream/src/tsframe.h:2006-2011`).
+    func updateSearch(_ query: String) {
+        settings.viewOptions.search = query
+        settings.viewOptions.darken = !query.isEmpty
+    }
+
+    func clearSearch() {
+        updateSearch("")
+    }
+
     func closeFindBar() {
         findMode = nil
+        settings.viewOptions.darken = false
         bumpRevision()
         focusActiveCanvas()
     }
@@ -1568,6 +1580,7 @@ final class WorkbenchState: ObservableObject {
     func savePreferences() {
         var copy = settings
         copy.viewOptions.search = ""
+        copy.viewOptions.darken = false
         guard let data = try? JSONEncoder().encode(copy) else { return }
         do {
             try Self.writeDataAtomically(data, to: preferencesURL)
@@ -3892,13 +3905,14 @@ final class WorkbenchState: ObservableObject {
         }
         let evaluated = doc.evaluatedFormulas(variables: variables(for: doc))
         var cleanOpts = settings.viewOptions
+        cleanOpts.search = ""
+        cleanOpts.darken = false
         let layoutRoot = TreeSheetsLayout.layout(
             sheet: doc.doc,
             options: cleanOpts,
             filter: doc.filtered,
             formulaResults: evaluated
         )
-        cleanOpts.search = ""
 
         let viewportSize: CGSize
         let camera: CanvasCamera
@@ -3965,13 +3979,14 @@ final class WorkbenchState: ObservableObject {
         }
         let evaluated = doc.evaluatedFormulas(variables: variables(for: doc))
         var cleanOpts = settings.viewOptions
+        cleanOpts.search = ""
+        cleanOpts.darken = false
         let layoutRoot = TreeSheetsLayout.layout(
             sheet: doc.doc,
             options: cleanOpts,
             filter: doc.filtered,
             formulaResults: evaluated
         )
-        cleanOpts.search = ""
 
         let viewportSize: CGSize
         let camera: CanvasCamera
@@ -5566,10 +5581,12 @@ final class WorkbenchState: ObservableObject {
         // Find & Replace & Formula Bar & Inspector Swatch Pickers (`R024`)
         case "FIND":
             findMode = .find
+            settings.viewOptions.darken = !settings.viewOptions.search.isEmpty
             findFocusToken &+= 1
             return
         case "REPLACE":
             findMode = .replace
+            settings.viewOptions.darken = !settings.viewOptions.search.isEmpty
             findFocusToken &+= 1
             return
         case "FORMULABAR":
@@ -5621,8 +5638,8 @@ final class WorkbenchState: ObservableObject {
             statusMessage = ""
             return
         case "CLEARSEARCH":
-            // `upstream/src/document.h:2895-2899`: clear search query and focus active canvas.
-            settings.viewOptions.search = ""
+            // `upstream/src/document.h:2895-2899`, `tsframe.h:2006-2011`: clear search query & darken flag and focus active canvas.
+            clearSearch()
             statusMessage = ""
             focusActiveCanvas()
             return
@@ -5641,7 +5658,7 @@ final class WorkbenchState: ObservableObject {
                     if text.isEmpty {
                         statusMessage = localization.tr("No text to search for.")
                     } else {
-                        settings.viewOptions.search = text
+                        updateSearch(text)
                         if findMode == nil { findMode = .find }
                     }
                 } else {
@@ -6042,9 +6059,23 @@ final class WorkbenchState: ObservableObject {
             guard !isFullScreen else { return true }
             settings.showStatusBar.toggle()
         case "BOTTOMTABS": settings.bottomTabs.toggle()
-        case "CENTERED": settings.viewOptions.centered.toggle()
+        case "CENTERED":
+            // `upstream/src/tsframe.h:1848-1856` (`A_CENTERED`): reset scroll/overscroll anchor across open canvases and refresh.
+            settings.viewOptions.centered.toggle()
+            for canvas in WorkbenchFocusHelper.allMetalCanvases(in: mainWindow) {
+                var nextCfg = canvas.configuration
+                nextCfg.viewOptions.centered = settings.viewOptions.centered
+                canvas.applyHostUpdate(document: canvas.document, configuration: nextCfg, delegate: canvas.delegate)
+            }
         case "THINSELC": settings.viewOptions.thin.toggle()
-        case "SHRINKTEXT": settings.viewOptions.shrink.toggle()
+        case "SHRINKTEXT":
+            // `upstream/src/tsframe.h:1857-1866` (`A_SHRINKTEXT`): invalidate layout caches immediately across open canvases.
+            settings.viewOptions.shrink.toggle()
+            for canvas in WorkbenchFocusHelper.allMetalCanvases(in: mainWindow) {
+                var nextCfg = canvas.configuration
+                nextCfg.viewOptions.shrink = settings.viewOptions.shrink
+                canvas.applyHostUpdate(document: canvas.document, configuration: nextCfg, delegate: canvas.delegate)
+            }
         case "FASTRENDER": settings.viewOptions.fast.toggle()
         case "INNERBORDERCOLOR": settings.viewOptions.innerBorder.toggle()
         case "INVERTRENDER": settings.inverted.toggle()
@@ -6109,7 +6140,17 @@ final class WorkbenchState: ObservableObject {
         case "ROUND5": settings.viewOptions.roundness = 5.0
         case "ROUND6": settings.viewOptions.roundness = 6.0
         case "HOVERZOOM": settings.hoverZoom.toggle()
-        case "HOVERSHADOW": settings.viewOptions.hoverShadow.toggle()
+        case "HOVERSHADOW":
+            // `upstream/src/tsframe.h:1837-1845` (`A_HOVERSHADOW`): when turned OFF, clear stale hover shade across all open canvases immediately.
+            settings.viewOptions.hoverShadow.toggle()
+            if !settings.viewOptions.hoverShadow {
+                for canvas in WorkbenchFocusHelper.allMetalCanvases(in: mainWindow) {
+                    var nextCfg = canvas.configuration
+                    nextCfg.viewOptions.hoverShadow = false
+                    _ = canvas.controller.clearHover()
+                    canvas.applyHostUpdate(document: canvas.document, configuration: nextCfg, delegate: canvas.delegate)
+                }
+            }
         case "ZOOMSCR": settings.zoomWheel.toggle()
         case "FLATCOPY": settings.flatCopy.toggle()
         case "FILTERSHOWROWS":

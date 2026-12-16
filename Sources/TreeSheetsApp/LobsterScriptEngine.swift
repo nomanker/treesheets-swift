@@ -1982,7 +1982,7 @@ final class AgentSocketServer {
                 throw TreeSheetsError.scriptError("No document open.")
             }
             let term = (args["term"] as? String) ?? workbench.settings.viewOptions.search
-            workbench.settings.viewOptions.search = term
+            workbench.updateSearch(term)
             let caseSensitive = (args["caseSensitive"] as? Bool) ?? workbench.settings.viewOptions.caseSensitive
             let restrictToView = (args["restrictToView"] as? Bool) ?? workbench.settings.restrictSearchToView
             let reverse = (args["reverse"] as? Bool) ?? false
@@ -1995,7 +1995,7 @@ final class AgentSocketServer {
                 variables: workbench.variables(for: doc)
             )
             if (args["clearHighlight"] as? Bool) == true {
-                workbench.settings.viewOptions.search = ""
+                workbench.clearSearch()
             }
             inspectedPath = matched ?? doc.onePath
             workbench.bumpRevision()
@@ -3146,7 +3146,7 @@ final class AgentSocketServer {
             workbench.statusMessage = (args["text"] as? String) ?? ""
 
         case "setSearch":
-            workbench.settings.viewOptions.search = (args["text"] as? String) ?? ""
+            workbench.updateSearch((args["text"] as? String) ?? "")
 
         case "setReplace":
             workbench.replaceText = (args["text"] as? String) ?? ""
@@ -4054,6 +4054,7 @@ final class AgentSocketServer {
             "statusBarFields": workbench.statusBarFields(for: doc),
             "revisionToken": workbench.revisionToken,
             "searchQuery": workbench.settings.viewOptions.search,
+            "darkenNonMatchingCells": workbench.settings.viewOptions.darken,
             "caseSensitiveSearch": workbench.settings.viewOptions.caseSensitive,
             "replaceText": workbench.replaceText,
             "scaled": workbench.settings.viewOptions.scaled,
