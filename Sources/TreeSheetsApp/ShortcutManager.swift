@@ -2,6 +2,33 @@ import AppKit
 import Carbon.HIToolbox
 import Foundation
 
+// MARK: - Keymap Presets (`Classic TreeSheets` vs `MacBook Modern`)
+
+enum KeymapPreset: String, Codable, CaseIterable, Sendable {
+    /// Original C++ TreeSheets `v2.24.14` default keybindings (full-size keyboard: `PgUp/PgDn/Home/End/F1-F12/Del`).
+    case classic = "classic"
+    /// MacBook-ergonomic zero-`Fn` keymap preset: replaces all 43 `PgUp/PgDn/Home/End/F1-F12/Del` bindings
+    /// with native macOS combos (`⌘=`/`⌘-` zoom, `⌘D` subgrid, `⌘/` fold, `⌘G` find next, `⌘⇧P` command palette,
+    /// `⌥⇧→/←` column width, `⌘⌫`/`⇧⌫` delete).
+    case macbookModern = "macbookModern"
+
+    var localizationKey: String {
+        switch self {
+        case .classic: return "Classic TreeSheets"
+        case .macbookModern: return "MacBook Modern (Zero-Fn)"
+        }
+    }
+
+    var descriptionKey: String {
+        switch self {
+        case .classic:
+            return "Original C++ TreeSheets shortcuts (PgUp/PgDn, F1–F12, Insert/Del)."
+        case .macbookModern:
+            return "Zero-Fn MacBook shortcuts: ⌘=/⌘- zoom, ⌘D subgrid, ⌘/ fold, ⌘G find next, ⌘⇧P palette."
+        }
+    }
+}
+
 // MARK: - Custom Shortcut Engine (`menus.ts` parity: `R057`, `R058`, `R100`)
 
 enum ShortcutManager {
@@ -101,13 +128,23 @@ enum ShortcutManager {
                 "Period": ".",
                 "Comma": ",",
                 "Minus": "-",
+                "Equal": "=",
+                "Slash": "/",
                 "BracketLeft": "[",
                 "BracketRight": "]"
             ]
             if let punct = punctuationByCode[code] {
-                let isKnownASCIIPunct = (key == "." || key == "," || key == "-" || key == "[" || key == "]" || key == "+")
+                let isKnownASCIIPunct = (
+                    key == "." || key == "," || key == "-" || key == "=" || key == "/"
+                    || key == "[" || key == "]" || key == "+"
+                )
                 if option || (commandOrControl && !isKnownASCIIPunct) {
-                    key = punct
+                    // Preserve literal `+` for `Shift+Equal` (`R058` & MacBook Modern `⌘⇧+` / `⌥⇧+`).
+                    if !(code == "Equal" && shift && (key == "+" || key == "±")) {
+                        key = punct
+                    } else {
+                        key = "+"
+                    }
                 }
             }
         }
@@ -162,6 +199,8 @@ enum ShortcutManager {
         case kVK_ANSI_Period: return ("Period", nil)
         case kVK_ANSI_Comma: return ("Comma", nil)
         case kVK_ANSI_Minus: return ("Minus", nil)
+        case kVK_ANSI_Equal: return ("Equal", nil)
+        case kVK_ANSI_Slash: return ("Slash", nil)
         case kVK_ANSI_LeftBracket: return ("BracketLeft", nil)
         case kVK_ANSI_RightBracket: return ("BracketRight", nil)
         case kVK_ANSI_KeypadPlus: return (nil, "+")
@@ -316,14 +355,38 @@ enum ShortcutManager {
         return parts.contains("CTRL")
     }
 
-    /// Formats a normalized shortcut combo for human-readable macOS display (`⌘⇧F4`).
+    /// Formats a normalized shortcut combo for human-readable macOS display (`⌘⇧F4`, `⌘⌫`, `⌥⇧→`).
     static func displayString(for normalizedCombo: String) -> String {
         let norm = combo(normalizedCombo)
         guard !norm.isEmpty else { return "" }
-        return norm
-            .replacingOccurrences(of: "CTRL+", with: "⌘")
-            .replacingOccurrences(of: "ALT+", with: "⌥")
-            .replacingOccurrences(of: "SHIFT+", with: "⇧")
+        let literalPlus = norm.hasSuffix("++") || norm == "+"
+        let prefix = literalPlus ? String(norm.dropLast()) : norm
+        var parts = prefix.split(separator: "+", omittingEmptySubsequences: true).map(String.init)
+        let keyToken: String
+        if literalPlus {
+            keyToken = "+"
+        } else {
+            keyToken = parts.popLast() ?? ""
+        }
+        let modString = parts.map { token -> String in
+            switch token {
+            case "CTRL": return "⌘"
+            case "ALT": return "⌥"
+            case "SHIFT": return "⇧"
+            default: return token
+            }
+        }.joined()
+        let keyDisplay: String
+        switch keyToken {
+        case "BACK": keyDisplay = "⌫"
+        case "ENTER": keyDisplay = "↵"
+        case "LEFT": keyDisplay = "←"
+        case "RIGHT": keyDisplay = "→"
+        case "UP": keyDisplay = "↑"
+        case "DOWN": keyDisplay = "↓"
+        default: keyDisplay = keyToken
+        }
+        return modString + keyDisplay
     }
 }
 

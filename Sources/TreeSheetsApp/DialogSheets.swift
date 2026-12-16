@@ -828,6 +828,45 @@ struct WorkbenchDialogSheetView: View {
             Text(localization.tr("Customize Shortcuts…"))
                 .font(.headline)
 
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(localization.tr("Keymap Preset"))
+                        .font(.subheadline.weight(.medium))
+                    Picker("", selection: Binding<KeymapPreset>(
+                        get: { workbench.settings.keymapPreset },
+                        set: { nextPreset in
+                            workbench.setKeymapPreset(nextPreset)
+                            shortcutKeyInput = workbench.effectiveShortcut(for: shortcutCommandID)
+                        }
+                    )) {
+                        Text(localization.tr(KeymapPreset.macbookModern.localizationKey))
+                            .tag(KeymapPreset.macbookModern)
+                        Text(localization.tr(KeymapPreset.classic.localizationKey))
+                            .tag(KeymapPreset.classic)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                Text(localization.tr(workbench.settings.keymapPreset.descriptionKey))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button(localization.tr("MacBook Modern Tutorial")) {
+                        closeSheet()
+                        _ = workbench.openMacBookModernTutorial()
+                    }
+                    .controlSize(.small)
+                    Button(localization.tr("Shortcut Cheat Sheet")) {
+                        closeSheet()
+                        _ = workbench.openShortcutCheatSheet()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(8)
+            .background(Color.secondary.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
             Picker(localization.tr("Command"), selection: $shortcutCommandID) {
                 ForEach(commands, id: \.id) { entry in
                     let current = workbench.effectiveShortcut(for: entry.id)

@@ -315,8 +315,21 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
                 && hasOpt
                 && hasShift
                 && !ShortcutManager.shouldBindOnMainMenuItem(for: comboKey)
+            let isEditingInlineCell = (wb.activeDocument?.editing != nil)
+            let isMacBookModernPresetBinding: Bool = {
+                guard wb.settings.keymapPreset == .macbookModern,
+                      !inNativeTextField else {
+                    return false
+                }
+                // Preserve natural inline text editing for Shift+Backspace (typing uppercase)
+                // and Option+Shift+Left/Right (selecting words inside a cell).
+                if isEditingInlineCell && (comboKey == "SHIFT+BACK" || comboKey == "ALT+SHIFT+LEFT" || comboKey == "ALT+SHIFT+RIGHT") {
+                    return false
+                }
+                return AppMenuController.macbookModernOverrides.values.contains { ShortcutManager.combo($0) == comboKey }
+            }()
 
-            if isCustomBinding || isNonASCIIPhysicalCmd || isUnboundAltShiftDefault {
+            if isCustomBinding || isNonASCIIPhysicalCmd || isUnboundAltShiftDefault || isMacBookModernPresetBinding {
                 if let commandID = wb.resolveCommand(forNormalizedShortcut: comboKey) {
                     wb.runCommand(commandID)
                     return (nil, .handledByCustomOrFallbackCommand(commandID))

@@ -176,6 +176,85 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "HELP_OP_REF": "CTRL+ALT+F1"
     ]
 
+    /// MacBook-ergonomic zero-`Fn` shortcut overrides (`KeymapPreset.macbookModern`):
+    /// Eliminates all 43 `PgUp/PgDn/Home/End/F1-F12/Del` bindings with zero collisions across all 160 commands.
+    static let macbookModernOverrides: [String: String] = [
+        // 1. Hierarchy Zoom & Global View (replaces ⌘+PgUp/PgDn, ⌘+F10/F11/F12)
+        "ZOOMIN": "CTRL+=",
+        "ZOOMOUT": "CTRL+-",
+        "INCFONTSIZE": "CTRL+ALT+=",
+        "DECFONTSIZE": "CTRL+ALT+-",
+        "RESETFONTSIZE": "CTRL+ALT+0",
+        "FOLD": "CTRL+/",
+        "FOLDALL": "CTRL+SHIFT+/",
+        "UNFOLDALL": "CTRL+ALT+/",
+        "FULLSCREEN": "CTRL+ALT+M",
+        "SCALED": "CTRL+ALT+9",
+
+        // 2. Subgrid Structure & Links (replaces Insert/⌘G, F4–F9)
+        "ENTERGRID": "CTRL+D",
+        "WRAP": "CTRL+SHIFT+W",
+        "HSWAP": "CTRL+ALT+X",
+        "BROWSE": "CTRL+ALT+B",
+        "BROWSEF": "CTRL+ALT+E",
+        "LINK": "CTRL+ALT+K",
+        "LINKREV": "CTRL+SHIFT+ALT+K",
+        "LINKIMG": "CTRL+ALT+J",
+        "LINKIMGREV": "CTRL+SHIFT+ALT+J",
+
+        // 3. Cell Text Size & Column Width (replaces ⇧/⌥ + PgUp/PgDn)
+        "INCSIZE": "CTRL+SHIFT++",
+        "DECSIZE": "CTRL+SHIFT+-",
+        "INCSIZENH": "ALT+SHIFT++",
+        "DECSIZENH": "ALT+SHIFT+-",
+        "INCWIDTH": "ALT+SHIFT+RIGHT",
+        "DECWIDTH": "ALT+SHIFT+LEFT",
+        "INCWIDTHNH": "CTRL+ALT+RIGHT",
+        "DECWIDTHNH": "CTRL+ALT+LEFT",
+
+        // 4. Quick Color / Icon Pickers (replaces ⇧⌥ + F9–F12)
+        "OPENCELLCOLOR": "CTRL+ALT+1",
+        "OPENTEXTCOLOR": "CTRL+ALT+2",
+        "OPENBORDCOLOR": "CTRL+ALT+3",
+        "OPENIMGDROPDOWN": "CTRL+ALT+4",
+
+        // 5. Search, Filter & Command Palette (standard macOS muscle memory)
+        "SEARCHNEXT": "CTRL+G",
+        "SEARCHPREV": "CTRL+SHIFT+G",
+        "FILTERMATCHNEXT": "CTRL+ALT+G",
+        "COMMANDPALETTE": "CTRL+SHIFT+P",
+        "PAGESETUP": "CTRL+ALT+SHIFT+P",
+
+        // 6. Editing, Delete, Start/End Navigation, Execute & Help (replaces F1/F2/Del/Home/End/⌘⌥F5)
+        "ENTERCELL_JUMPTOEND": "SHIFT+ENTER",
+        "DELETE": "CTRL+BACK",
+        "BACKSPACE_WORD": "ALT+BACK",
+        "DELETE_WORD": "CTRL+ALT+BACK",
+        "DELGRID": "SHIFT+BACK",
+        "HOME": "CTRL+SHIFT+,",
+        "END": "CTRL+SHIFT+.",
+        "CHOME": "CTRL+ALT+UP",
+        "CEND": "CTRL+ALT+DOWN",
+        "SHOME": "ALT+SHIFT+UP",
+        "SEND": "ALT+SHIFT+DOWN",
+        "EXECUTE": "CTRL+ALT+ENTER",
+        "HELP": "CTRL+ALT+H",
+        "HELP_OP_REF": "CTRL+SHIFT+ALT+H"
+    ]
+
+    static func defaultShortcuts(for preset: KeymapPreset) -> [String: String] {
+        switch preset {
+        case .classic:
+            return defaultShortcuts
+        case .macbookModern:
+            var merged = defaultShortcuts
+            for (cmd, binding) in macbookModernOverrides {
+                merged[cmd] = binding
+            }
+            return merged
+        }
+    }
+
     /// Canonical catalog of customizable & Command Palette base TreeSheets commands `(id, englishTitle)`.
     static let customizableBaseCommandPairs: [(id: String, englishTitle: String)] = [
         ("NEW", "New"),
@@ -266,6 +345,10 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         ("PREVFILE", "Previous Tab"),
         ("MANAGEPLUGINS", "Manage Plugins…"),
         ("RELOADPLUGINS", "Reload Plugins"),
+        ("KEYMAP_MACBOOK", "Keymap Preset: MacBook Modern (Zero-Fn)"),
+        ("KEYMAP_CLASSIC", "Keymap Preset: Classic TreeSheets"),
+        ("HELP_MACBOOK_TUTORIAL", "MacBook Modern Tutorial"),
+        ("HELP_SHORTCUT_CHEATSHEET", "Shortcut Cheat Sheet"),
         ("CUSTKEY", "Customize Shortcuts…"),
         ("ABOUT", "About TreeSheets")
     ]
@@ -489,6 +572,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "HOVERZOOM", "HOVERSHADOW", "ZOOMSCR", "FLATCOPY",
         "FILTERSHOWROWS", "FILTERSHOWSUBGRIDS", "FILTERUNION",
         "DEFAULTIMAGE_PNG", "DEFAULTIMAGE_JPEG", "DEFAULTJPEG", "AGENTSERVER",
+        "KEYMAP_CLASSIC", "KEYMAP_MACBOOK",
         "ROUND0", "ROUND1", "ROUND2", "ROUND3", "ROUND4", "ROUND5", "ROUND6"
     ]
 
@@ -576,6 +660,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         guard let doc = workbench.activeDocument else {
             return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "ABOUT", "CHECKUPDATES",
                     "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES",
+                    "HELP_MACBOOK_TUTORIAL", "HELP_SHORTCUT_CHEATSHEET",
                     "TUTORIALWEBPAGE", "SCRIPTREFERENCE", "CUSTKEY", "SETLANG", "SELECT_FONT",
                     "SET_FIXED_FONT", "COLORS", "DEFAULTMAXCOLWIDTH", "RESETPERSPECTIVE",
                     "ADDSCRIPT", "MANAGEPLUGINS", "INSTALLPLUGIN", "RELOADPLUGINS", "OPENPLUGINSFOLDER",
@@ -773,6 +858,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "HOVERZOOM", "HOVERSHADOW", "ZOOMSCR", "FLATCOPY",
         "FILTERSHOWROWS", "FILTERSHOWSUBGRIDS", "FILTERUNION",
         "DEFAULTIMAGE_PNG", "DEFAULTIMAGE_JPEG", "DEFAULTJPEG", "AGENTSERVER",
+        "KEYMAP_CLASSIC", "KEYMAP_MACBOOK",
         "FORMAT", "FIND", "SEARCH", "REPLACE", "TOTRAY", "SINGLETRAY",
         "ROUND0", "ROUND1", "ROUND2", "ROUND3", "ROUND4", "ROUND5", "ROUND6"
     ]
@@ -803,7 +889,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                 resolvedKey = ""
                 resolvedMods = []
             }
-        } else if Self.defaultShortcuts[command] != nil {
+        } else if Self.defaultShortcuts(for: workbench.settings.keymapPreset)[command] != nil {
             // Shortcut was explicitly cleared or reassigned to a different command (`R100`)
             resolvedKey = ""
             resolvedMods = []
@@ -842,6 +928,10 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("About TreeSheets", command: "ABOUT"))
         menu.addItem(.separator())
         menu.addItem(item("Customize Shortcuts…", command: "CUSTKEY"))
+        menu.addItem(submenuItem("Keymap Preset", items: [
+            item("MacBook Modern (Zero-Fn)", command: "KEYMAP_MACBOOK"),
+            item("Classic TreeSheets", command: "KEYMAP_CLASSIC")
+        ]))
         menu.addItem(.separator())
 
         let servicesItem = NSMenuItem(title: t("Services"), action: nil, keyEquivalent: "")
@@ -1356,6 +1446,10 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Font…", command: "SELECT_FONT"))
         menu.addItem(item("Typewriter Font…", command: "SET_FIXED_FONT"))
         menu.addItem(item("Customize Shortcuts…", command: "CUSTKEY"))
+        menu.addItem(submenuItem("Keymap Preset", items: [
+            item("MacBook Modern (Zero-Fn)", command: "KEYMAP_MACBOOK"),
+            item("Classic TreeSheets", command: "KEYMAP_CLASSIC")
+        ]))
 
         var langItems: [NSMenuItem] = [
             item("Change language...", command: "SETLANG"),
@@ -1545,6 +1639,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Check for Updates…", command: "CHECKUPDATES"))
         menu.addItem(.separator())
         menu.addItem(item("Interactive Tutorial", command: "HELP"))
+        menu.addItem(item("MacBook Modern Tutorial", command: "HELP_MACBOOK_TUTORIAL"))
+        menu.addItem(item("Shortcut Cheat Sheet", command: "HELP_SHORTCUT_CHEATSHEET"))
         menu.addItem(item("Formula & Program Reference", command: "HELP_OP_REF"))
         menu.addItem(item("Open example...", command: "HELP_EXAMPLES"))
         menu.addItem(.separator())

@@ -2510,7 +2510,8 @@ final class AgentSocketServer {
 
         case "testShortcutEngine":
             var state = buildStateInspection(inspectedPath: inspectedPath)
-            state["defaultShortcuts"] = AppMenuController.defaultShortcuts
+            state["defaultShortcuts"] = workbench.activePresetShortcuts
+            state["keymapPreset"] = workbench.settings.keymapPreset.rawValue
             state["customizableCommands"] = AppMenuController.customizableCommands(
                 localization: workbench.localization,
                 scriptPlugins: workbench.enabledScriptPlugins,
@@ -5210,6 +5211,7 @@ final class AgentSocketServer {
                 } else {
                     resolvedCommandID = "NEW"
                 }
+                info["keymapPreset"] = workbench.settings.keymapPreset.rawValue
                 info["initialCommandID"] = initialCommandID ?? NSNull()
                 info["selectedCommandID"] = resolvedCommandID
                 info["selectedShortcut"] = workbench.effectiveShortcut(for: resolvedCommandID)
@@ -5350,6 +5352,7 @@ final class AgentSocketServer {
                 "templates": workbench.settings.templates,
                 "userScripts": workbench.settings.userScripts,
                 "templatePickerInitialDirectory": workbench.templatePickerInitialDirectoryURL()?.path ?? NSNull(),
+                "keymapPreset": workbench.settings.keymapPreset.rawValue,
                 "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
                 "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
                 "showSpatialDepthHUD": workbench.settings.showSpatialDepthHUD,
@@ -5623,6 +5626,7 @@ final class AgentSocketServer {
             "defaultColumnWidth": workbench.settings.defaultColumnWidth,
             "printScaleWidthPixels": doc.printing.scaleWidthPixels,
             "roundness": workbench.settings.viewOptions.roundness,
+            "keymapPreset": workbench.settings.keymapPreset.rawValue,
             "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
             "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
             "showSpatialDepthHUD": workbench.settings.showSpatialDepthHUD,

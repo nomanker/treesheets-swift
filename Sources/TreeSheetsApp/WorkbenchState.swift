@@ -221,6 +221,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var lastOpenDirectory: String = ""
     /// Custom user keybindings (`commandID -> normalizedCombo`, `R058`, `R100`).
     var shortcuts: [String: String] = [:]
+    /// Active base keymap preset (`"classic"` or `"macbookModern"`).
+    var keymapPreset: KeymapPreset = .classic
     /// Most recently executed Command Palette (`>`) command IDs, most-recent-first (bounded to 12).
     var recentCommandIDs: [String] = []
 
@@ -436,6 +438,9 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
                 }
             }
             result.recentCommandIDs = cleaned
+        }
+        if let rawPreset = strVal("keymapPreset"), let parsedPreset = KeymapPreset(rawValue: rawPreset) {
+            result.keymapPreset = parsedPreset
         }
         result.viewOptions.search = ""
         result.viewOptions.darken = false
@@ -1749,14 +1754,27 @@ final class WorkbenchState: ObservableObject {
         return result
     }
 
-    // MARK: - Custom Shortcuts (`R057`, `R058`, `R100`)
+    // MARK: - Custom Shortcuts & Keymap Presets (`R057`, `R058`, `R100`)
+
+    var activePresetShortcuts: [String: String] {
+        AppMenuController.defaultShortcuts(for: settings.keymapPreset)
+    }
+
+    func setKeymapPreset(_ preset: KeymapPreset) {
+        settings.keymapPreset = preset
+        savePreferences()
+        rebuildMenus?()
+        let label = localization.tr(preset.localizationKey)
+        statusMessage = localization.tr("Keymap Preset: %s").replacingOccurrences(of: "%s", with: label)
+        bumpRevision()
+    }
 
     /// Returns the active normalized shortcut combo for `commandID` (or `""` if unbound or reassigned to another command).
     func effectiveShortcut(for commandID: String) -> String {
         if let custom = settings.shortcuts[commandID] {
             return custom.isEmpty ? "" : ShortcutManager.combo(custom)
         }
-        guard let def = AppMenuController.defaultShortcuts[commandID] else {
+        guard let def = activePresetShortcuts[commandID] else {
             return ""
         }
         let normDef = ShortcutManager.combo(def)
@@ -1769,9 +1787,10 @@ final class WorkbenchState: ObservableObject {
 
     /// Assigns (or clears when `rawShortcut` is empty) a custom shortcut for `commandID`, removing any previous owner (`R100`).
     func setCustomShortcut(commandID: String, shortcut rawShortcut: String) {
+        let presetDefaults = activePresetShortcuts
         let trimmed = rawShortcut.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            if AppMenuController.defaultShortcuts[commandID] != nil {
+            if presetDefaults[commandID] != nil {
                 settings.shortcuts[commandID] = ""
             } else {
                 settings.shortcuts.removeValue(forKey: commandID)
@@ -1782,7 +1801,7 @@ final class WorkbenchState: ObservableObject {
             // R100: Ensure `commandID` becomes the SOLE owner of `binding`!
             for (existingID, existingCombo) in Array(settings.shortcuts) {
                 if !existingCombo.isEmpty && ShortcutManager.combo(existingCombo) == binding {
-                    if AppMenuController.defaultShortcuts[existingID] != nil {
+                    if presetDefaults[existingID] != nil {
                         settings.shortcuts[existingID] = ""
                     } else {
                         settings.shortcuts.removeValue(forKey: existingID)
@@ -1801,6 +1820,42 @@ final class WorkbenchState: ObservableObject {
         savePreferences()
         rebuildMenus?()
         bumpRevision()
+    }
+
+    /// Opens the interactive 5-minute MacBook Modern (Zero-Fn) tutorial `.cts` tab.
+    @discardableResult
+    func openMacBookModernTutorial() -> SheetDocument {
+        let docName = KeymapTutorialBuilder.tutorialDocumentName(for: localization)
+        if let existing = documents.first(where: { $0.fileURL == nil && $0.name == docName }) {
+            activateDocument(existing)
+            return existing
+        }
+        let sheet = KeymapTutorialBuilder.buildMacBookTutorialSheet(localization: localization)
+        let doc = SheetDocument(doc: sheet, name: docName, fileURL: nil)
+        addDocument(doc, insertFirst: false, activate: true)
+        statusMessage = localization.tr("Opened MacBook Modern interactive tutorial.")
+        bumpRevision()
+        return doc
+    }
+
+    /// Opens (or refreshes) the live Shortcut Cheat Sheet `.cts` tab reflecting the active keymap preset + custom overrides.
+    @discardableResult
+    func openShortcutCheatSheet() -> SheetDocument {
+        let docName = KeymapTutorialBuilder.cheatSheetDocumentName(for: localization)
+        let sheet = KeymapTutorialBuilder.buildShortcutCheatSheet(workbench: self)
+        if let existing = documents.first(where: { $0.fileURL == nil && $0.name == docName && !$0.dirty }) {
+            let refreshed = SheetDocument(doc: sheet, name: docName, fileURL: nil)
+            existing.syncDocumentState(from: refreshed)
+            activateDocument(existing)
+            statusMessage = localization.tr("Updated Shortcut Cheat Sheet.")
+            bumpRevision()
+            return existing
+        }
+        let doc = SheetDocument(doc: sheet, name: docName, fileURL: nil)
+        addDocument(doc, insertFirst: false, activate: true)
+        statusMessage = localization.tr("Opened Shortcut Cheat Sheet.")
+        bumpRevision()
+        return doc
     }
 
     /// Opens the shortcut customization dialog (`CUSTKEY`), optionally pre-selected to a specific
@@ -1848,22 +1903,25 @@ final class WorkbenchState: ObservableObject {
         })?.key {
             return customHit
         }
-        let extraDefaults: [String: String] = [
+        var extraDefaults: [String: String] = [
             "INSERT": "ENTERGRID",
-            "CTRL+G": "ENTERGRID",
             "CTRL+SHIFT+ENTER": "ENTERGRIDN",
             "CTRL+SHIFT+Z": "REDO",
-            "CTRL+Y": "REDO",
-            "F10": "FOLD",
-            "CTRL+F10": "FOLD"
+            "CTRL+Y": "REDO"
         ]
-        if let extraID = extraDefaults[keyCombo], settings.shortcuts[extraID] == nil {
-            return extraID
+        if settings.keymapPreset == .classic {
+            extraDefaults["CTRL+G"] = "ENTERGRID"
+            extraDefaults["F10"] = "FOLD"
+            extraDefaults["CTRL+F10"] = "FOLD"
         }
-        for (id, def) in AppMenuController.defaultShortcuts {
+        let presetDefaults = activePresetShortcuts
+        for (id, def) in presetDefaults {
             if settings.shortcuts[id] == nil && ShortcutManager.combo(def) == keyCombo {
                 return id
             }
+        }
+        if let extraID = extraDefaults[keyCombo], settings.shortcuts[extraID] == nil {
+            return extraID
         }
         return nil
     }
@@ -7159,6 +7217,8 @@ final class WorkbenchState: ObservableObject {
         case "FILTERUNION": return p.filterUnion
         case "DEFAULTIMAGE_PNG": return !p.defaultJPEG
         case "DEFAULTIMAGE_JPEG", "DEFAULTJPEG": return p.defaultJPEG
+        case "KEYMAP_CLASSIC": return p.keymapPreset == .classic
+        case "KEYMAP_MACBOOK": return p.keymapPreset == .macbookModern
         case "AGENTSERVER": return agentServerRunning
         case "FORMAT": return inspectorOpen
         case "FIND", "SEARCH": return findMode == .find
@@ -8048,6 +8108,18 @@ final class WorkbenchState: ObservableObject {
         case "HELP", "HELP_OP_REF":
             let name = localization.tutorialExampleName(reference: id == "HELP_OP_REF")
             _ = try openExample(named: name)
+            return
+        case "HELP_MACBOOK_TUTORIAL":
+            _ = openMacBookModernTutorial()
+            return
+        case "HELP_SHORTCUT_CHEATSHEET":
+            _ = openShortcutCheatSheet()
+            return
+        case "KEYMAP_CLASSIC":
+            setKeymapPreset(.classic)
+            return
+        case "KEYMAP_MACBOOK":
+            setKeymapPreset(.macbookModern)
             return
         case "HELP_EXAMPLES":
             activeDialog = .openExamplePicker
