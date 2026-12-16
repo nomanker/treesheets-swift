@@ -618,6 +618,27 @@ public final class CanvasInteractionController {
         lastTransitionCamera = nil
     }
 
+    /// Synchronizes layout & camera metrics (`zoom`, centering, scroll clamping) for synchronous
+    /// queries such as Lobster `ScreenRect()` (`upstream/src/treesheets_impl.h:666-678`) without
+    /// discarding active scroll/pan offsets or triggering animated camera transitions.
+    public func refreshViewportForScriptQuery(viewOptions: ViewOptions) {
+        let nextKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
+        if configuration.viewOptions != viewOptions {
+            configuration.viewOptions = viewOptions
+            lastObservedCentered = viewOptions.centered
+            lastObservedScaled = viewOptions.scaled
+        }
+        if nextKey != currentViewportKey {
+            persistViewportState(for: currentViewportKey)
+            currentViewportKey = nextKey
+            stopCameraAnimationImmediately()
+            restoreViewportState(for: nextKey)
+        } else {
+            stopCameraAnimationImmediately()
+            recomputeTargetCamera(clampScroll: true)
+        }
+    }
+
     private func persistCurrentViewportState() {
         let key = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
         currentViewportKey = key

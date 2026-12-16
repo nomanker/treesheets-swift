@@ -18,6 +18,8 @@ struct LaunchConfiguration: Sendable {
     /// `-m` / `--minimized` applies ONLY to the current launch without overwriting `settings.startMinimized` (`desktop/main.ts` line 250).
     var minimized: Bool = false
     var headless: Bool = false
+    /// Opt-in flag enabling `SingleInstanceIPCController` in `--headless` automated IPC tests without affecting other headless tests.
+    var enableSingleInstanceIPC: Bool = false
     var startAgentServer: Bool = false
     var agentEndpointFile: URL? = nil
     var initialFiles: [URL] = []
@@ -79,6 +81,8 @@ struct LaunchConfiguration: Sendable {
                 config.minimized = true
             } else if arg == "--headless" {
                 config.headless = true
+            } else if arg == "--single-instance-ipc" {
+                config.enableSingleInstanceIPC = true
             } else if arg == "-a" || arg == "--agent" {
                 config.startAgentServer = true
             } else if arg.hasPrefix("--user-data-dir=") {
@@ -1826,6 +1830,12 @@ final class WorkbenchState: ObservableObject {
             }
         }
         bumpRevision()
+    }
+
+    /// Matches C++ `TSFrame::ToggleShown()` (`upstream/src/tsframe.h:2251-2263`, `tsapp.h:8`):
+    /// minimizes/hides when active & visible, otherwise deminiaturizes and brings to front.
+    func toggleWindowVisibility() {
+        toggleWindowViaGlobalHotKey()
     }
 
     func toggleWindowViaGlobalHotKey() {

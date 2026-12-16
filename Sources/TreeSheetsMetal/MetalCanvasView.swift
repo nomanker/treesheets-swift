@@ -543,6 +543,34 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         )
     }
 
+    /// Converts a document-space rectangle through `controller.presentedCamera` into top-left
+    /// macOS screen coordinates (`primaryScreen.frame.maxY - cocoaMaxY`), matching C++ wxWidgets
+    /// `ClientToScreen` (`upstream/src/treesheets_impl.h:666-678`).
+    public func topLeftScreenRect(forDocumentRect documentRect: CGRect) -> CGRect {
+        let topLeftViewRect = controller.presentedCamera.documentToScreen(documentRect)
+        guard let window else {
+            return topLeftViewRect
+        }
+        let localAppKitRect = appKitViewRect(fromTopLeftViewRect: topLeftViewRect)
+        let winRect = convert(localAppKitRect, to: nil)
+        let cocoaScreenRect = window.convertToScreen(winRect)
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? window.screen?.frame.maxY
+        guard let primaryMaxY else {
+            return CGRect(
+                x: cocoaScreenRect.minX,
+                y: topLeftViewRect.origin.y,
+                width: topLeftViewRect.width,
+                height: topLeftViewRect.height
+            )
+        }
+        return CGRect(
+            x: cocoaScreenRect.minX,
+            y: primaryMaxY - cocoaScreenRect.maxY,
+            width: topLeftViewRect.width,
+            height: topLeftViewRect.height
+        )
+    }
+
     // MARK: - First Responder & Tracking Area
 
     override public var acceptsFirstResponder: Bool {

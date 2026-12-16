@@ -10,6 +10,7 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
     private var menuController: AppMenuController?
     private var window: NSWindow?
     private var localKeyMonitor: Any? = nil
+    private var singleInstanceIPC: SingleInstanceIPCController? = nil
     /// Buffers macOS `application(_:open:)` URLs delivered before `workbench` finishes launching (`MacOpenFiles`, `upstream/src/tsapp.h:143-152`).
     private(set) var pendingOpenURLs: [URL] = []
 
@@ -52,6 +53,18 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
                 Darwin.exit(1)
             }
         }
+        let shouldUseSingleInstanceIPC = !config.dumpBuiltins
+            && !config.isolated
+            && (!config.headless || config.enableSingleInstanceIPC)
+        if shouldUseSingleInstanceIPC {
+            let forwardFiles = config.initialFiles + config.preLaunchOpenURLs
+            if SingleInstanceIPCController.forwardToRunningInstanceIfNeeded(
+                files: forwardFiles,
+                userDataDirectory: config.userDataDirectory
+            ) {
+                Darwin.exit(0)
+            }
+        }
         let hadSavedPreferences = FileManager.default.isReadableFile(
             atPath: config.userDataDirectory.appendingPathComponent("preferences.json").path
         )
@@ -65,6 +78,9 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         if config.headless {
             // Headless background mode for automated E2E tests: zero Dock bounce, zero window flash, zero focus steal!
             NSApp.setActivationPolicy(.accessory)
+            if shouldUseSingleInstanceIPC {
+                startSingleInstanceIPC(userDataDirectory: config.userDataDirectory, workbench: wb)
+            }
             let preLaunchURLs = drainPendingOpenURLs()
             wb.bootstrapOnLaunch(externalOpenURLs: preLaunchURLs)
             let lateURLs = drainPendingOpenURLs()
@@ -107,6 +123,9 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         }
         wb.updateWindowTitle()
         installCustomShortcutMonitor()
+        if shouldUseSingleInstanceIPC {
+            startSingleInstanceIPC(userDataDirectory: config.userDataDirectory, workbench: wb)
+        }
 
         if wb.effectiveStartMinimized {
             wb.restoreZoomedOnDeminiaturize = placement.zoomed
@@ -123,7 +142,14 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         }
     }
 
-    // MARK: - Custom Shortcut & Non-Latin Physical KeyCode Monitor (`R057`, `R058`, `R100`)
+    // MARK: - Custom Shortcut, Non-Latin KeyCode & macOS Function-Key Menu Bypass (`R057`, `R058`, `R100`, `macos.mm:43-54`)
+
+    enum MonitoredKeyDownDisposition: Equatable {
+        case passToAppKit
+        case handledByCustomOrFallbackCommand(String)
+        case bypassedMacMenuToCanvas
+        case consumedByModalOrInspector
+    }
 
     private func installCustomShortcutMonitor() {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -134,14 +160,53 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         }
     }
 
+    /// Matches C++ `BypassMacMenuForFunctionKeys` (`upstream/src/macos.mm:43-54`, `tsframe.h:1004-1005`,
+    /// `tscanvas.h:48-55`): on macOS, AppKit offers `.function` keys (`F1`–`F12`, `Home`, `End`,
+    /// `PageUp`, `PageDown`, `ForwardDelete`, `Insert`, arrows) to `NSMenu.performKeyEquivalent`
+    /// before the key window even when `⌘` is not pressed, causing distracting menu-bar flashes.
+    /// Returns `true` when `event` should be routed directly to `MetalCanvasView.keyDown(with:)`.
+    static func shouldBypassMacMenuForFunctionKey(
+        _ event: NSEvent,
+        workbench wb: WorkbenchState
+    ) -> Bool {
+        guard event.type == .keyDown,
+              wb.activeDialog == nil,
+              !wb.showPrintPreview else {
+            return false
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.function), !flags.contains(.command) else {
+            return false
+        }
+        guard let canvas = event.window?.firstResponder as? MetalCanvasView,
+              !canvas.hasMarkedText() else {
+            return false
+        }
+        let comboKey = ShortcutManager.shortcut(from: event)
+        if !comboKey.isEmpty,
+           wb.settings.shortcuts.values.contains(where: { !$0.isEmpty && ShortcutManager.combo($0) == comboKey }) {
+            return false
+        }
+        return true
+    }
+
     static func handleMonitoredKeyDown(
         _ event: NSEvent,
         workbench wb: WorkbenchState,
         mainWindow: NSWindow?
     ) -> NSEvent? {
+        processMonitoredKeyDown(event, workbench: wb, mainWindow: mainWindow).event
+    }
+
+    @discardableResult
+    static func processMonitoredKeyDown(
+        _ event: NSEvent,
+        workbench wb: WorkbenchState,
+        mainWindow: NSWindow?
+    ) -> (event: NSEvent?, disposition: MonitoredKeyDownDisposition) {
         // Do not intercept while a modal dialog sheet is active
         if wb.activeDialog != nil {
-            return event
+            return (event, .passToAppKit)
         }
 
         // Modal in-window Print Preview (`PrintPreview.tsx` `<dialog>` parity):
@@ -154,22 +219,22 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
             let previewShift = previewFlags.contains(.shift)
             if event.keyCode == 53 && !previewCmd && !previewOpt {
                 wb.closePrintPreview()
-                return nil
+                return (nil, .consumedByModalOrInspector)
             }
             if previewCmd && !previewOpt && !previewShift {
                 let rawKey = (event.charactersIgnoringModifiers ?? "").lowercased()
                 if rawKey == "p" {
                     wb.printActiveDocument()
-                    return nil
+                    return (nil, .consumedByModalOrInspector)
                 }
                 if ["q", "h", "m", "w"].contains(rawKey) {
-                    return event
+                    return (event, .passToAppKit)
                 }
             }
             if event.window?.firstResponder is MetalCanvasView {
-                return nil
+                return (nil, .consumedByModalOrInspector)
             }
-            return event
+            return (event, .passToAppKit)
         }
 
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -180,7 +245,7 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
 
         // Never steal keystrokes from active CJK/dead-key IME composition (`main.tsx:57`)
         if let canvas = firstResponder as? MetalCanvasView, canvas.hasMarkedText() {
-            return event
+            return (event, .passToAppKit)
         }
 
         let inNativeTextField = (firstResponder is NSTextView) && !(firstResponder is MetalCanvasView)
@@ -195,7 +260,7 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
            wb.activeInspectorPicker != nil {
             wb.activeInspectorPicker = nil
             wb.bumpRevision()
-            return nil
+            return (nil, .consumedByModalOrInspector)
         }
 
         // Match `main.tsx:55-110`: whenever the main window is active and focus is NOT inside a Find/Formula `NSTextView`,
@@ -208,43 +273,52 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         }
 
         let comboKey = ShortcutManager.shortcut(from: event)
-        guard !comboKey.isEmpty else { return event }
 
         // Let focused FindBar / FormulaBar `NSTextView` field editors handle standard text editing keys natively (`main.tsx:74-77`)
         if inNativeTextField {
             if !hasCmdOrCtrl {
-                return event
+                return (event, .passToAppKit)
             }
             if ["CTRL+A", "CTRL+C", "CTRL+X", "CTRL+V", "CTRL+Z", "CTRL+SHIFT+Z", "CTRL+Y"].contains(comboKey) {
-                return event
+                return (event, .passToAppKit)
             }
         }
 
-        // Intercept custom user bindings (`R058`, `R100`), non-Latin layout Command/Option shortcuts (`R057`),
-        // AND default `ALT+SHIFT` shortcuts not bound on `NSMenuItem` (`LASTCELLCOLOR`, `LASTTEXTCOLOR`, `LASTBORDCOLOR`, `LASTIMAGE`, `SPLITCELL`)
-        // so `⌥⇧C/T/B/I` execute their TreeSheets commands instead of typing `"Ç"`, `"ˇ"`, `"ı"`, `"ˆ"`.
-        let isCustomBinding = wb.settings.shortcuts.values.contains { !$0.isEmpty && ShortcutManager.combo($0) == comboKey }
-        let isNonASCIIPhysicalCmd: Bool = {
-            guard hasCmdOrCtrl || hasOpt else { return false }
-            guard let raw = event.charactersIgnoringModifiers, let scalar = raw.unicodeScalars.first else { return false }
-            // Exclude macOS Private Use Area function/arrow key scalars (`0xF700...0xF8FF`, e.g. Up/Down/Left/Right/PgUp/PgDn/F1-F12)
-            // so `⌥+←/→` in inline editing jumps by word and arrow/function keys route cleanly to `MetalCanvasView.handleExplicitShortcut`.
-            return scalar.value > 127 && !(0xF700...0xF8FF).contains(scalar.value)
-        }()
-        let isUnboundAltShiftDefault = !inNativeTextField
-            && !hasCmdOrCtrl
-            && hasOpt
-            && hasShift
-            && !ShortcutManager.shouldBindOnMainMenuItem(for: comboKey)
+        if !comboKey.isEmpty {
+            // Intercept custom user bindings (`R058`, `R100`), non-Latin layout Command/Option shortcuts (`R057`),
+            // AND default `ALT+SHIFT` shortcuts not bound on `NSMenuItem` (`LASTCELLCOLOR`, `LASTTEXTCOLOR`, `LASTBORDCOLOR`, `LASTIMAGE`, `SPLITCELL`)
+            // so `⌥⇧C/T/B/I` execute their TreeSheets commands instead of typing `"Ç"`, `"ˇ"`, `"ı"`, `"ˆ"`.
+            let isCustomBinding = wb.settings.shortcuts.values.contains { !$0.isEmpty && ShortcutManager.combo($0) == comboKey }
+            let isNonASCIIPhysicalCmd: Bool = {
+                guard hasCmdOrCtrl || hasOpt else { return false }
+                guard let raw = event.charactersIgnoringModifiers, let scalar = raw.unicodeScalars.first else { return false }
+                // Exclude macOS Private Use Area function/arrow key scalars (`0xF700...0xF8FF`, e.g. Up/Down/Left/Right/PgUp/PgDn/F1-F12)
+                // so `⌥+←/→` in inline editing jumps by word and arrow/function keys route cleanly to `MetalCanvasView.handleExplicitShortcut`.
+                return scalar.value > 127 && !(0xF700...0xF8FF).contains(scalar.value)
+            }()
+            let isUnboundAltShiftDefault = !inNativeTextField
+                && !hasCmdOrCtrl
+                && hasOpt
+                && hasShift
+                && !ShortcutManager.shouldBindOnMainMenuItem(for: comboKey)
 
-        if isCustomBinding || isNonASCIIPhysicalCmd || isUnboundAltShiftDefault {
-            if let commandID = wb.resolveCommand(forNormalizedShortcut: comboKey) {
-                wb.runCommand(commandID)
-                return nil
+            if isCustomBinding || isNonASCIIPhysicalCmd || isUnboundAltShiftDefault {
+                if let commandID = wb.resolveCommand(forNormalizedShortcut: comboKey) {
+                    wb.runCommand(commandID)
+                    return (nil, .handledByCustomOrFallbackCommand(commandID))
+                }
             }
         }
 
-        return event
+        // Bypass AppKit's `NSMenu.performKeyEquivalent` flash for unmodified/non-Command function keys
+        // (`upstream/src/macos.mm:43-54`, `tscanvas.h:48-55`) when `MetalCanvasView` is the active responder.
+        if shouldBypassMacMenuForFunctionKey(event, workbench: wb),
+           let activeCanvas = event.window?.firstResponder as? MetalCanvasView {
+            activeCanvas.keyDown(with: event)
+            return (nil, .bypassedMacMenuToCanvas)
+        }
+
+        return (event, .passToAppKit)
     }
 
     // MARK: - Finder File Opening & Dock Reopen (`application(_:open:)`, `upstream/src/tsapp.h:143-152`)
@@ -317,7 +391,23 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         return .terminateCancel
     }
 
+    private func startSingleInstanceIPC(userDataDirectory: URL, workbench wb: WorkbenchState) {
+        let ipc = SingleInstanceIPCController(userDataDirectory: userDataDirectory)
+        if ipc.startListening(
+            onToggleShown: { [weak wb] in
+                wb?.toggleWindowVisibility()
+            },
+            onOpenFiles: { [weak wb] urls in
+                _ = wb?.handleExternalOpenURLs(urls)
+            }
+        ) {
+            self.singleInstanceIPC = ipc
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        singleInstanceIPC?.stop()
+        singleInstanceIPC = nil
         if let mon = localKeyMonitor {
             NSEvent.removeMonitor(mon)
             localKeyMonitor = nil

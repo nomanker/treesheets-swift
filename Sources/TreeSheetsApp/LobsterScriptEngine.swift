@@ -395,8 +395,11 @@ final class LobsterScriptEngine {
         }
     }
 
-    /// Converts a UTF-8 byte offset inside `text` to a Unicode scalar offset (`pointAtByte` in `script-api.ts`).
-    private static func scalarIndexAtUTF8Byte(_ text: String, byteOffset: Int) -> Int {
+    /// Converts a UTF-8 byte offset inside `text` to a Unicode scalar offset, matching C++
+    /// `TreeSheetsScriptImpl::TextPos(int utf8pos)` (`upstream/src/treesheets_impl.h:399-402`).
+    /// Safely clamps negative offsets to `0`, out-of-bounds offsets to `text.unicodeScalars.count`,
+    /// and mid-character UTF-8 offsets to the start scalar of that character without crashing.
+    static func scalarIndexAtUTF8Byte(_ text: String, byteOffset: Int) -> Int {
         guard byteOffset > 0 else { return 0 }
         var scalarIndex = 0
         var utf8Seen = 0
@@ -412,6 +415,48 @@ final class LobsterScriptEngine {
         return scalarIndex
     }
 
+    /// Converts a UTF-8 byte span `[start, start + size)` into a validated, clamped Unicode scalar
+    /// range `[startScalar, endScalar)` safely handling negative inputs and integer overflow
+    /// (`upstream/src/treesheets_impl.h:399-439`, `textruns.h:148-152, 285-288`).
+    static func scalarRangeAtUTF8Span(_ text: String, start: Int, size: Int) -> Range<Int>? {
+        guard size > 0 else { return nil }
+        let utf8Len = text.utf8.count
+        guard utf8Len > 0 else { return nil }
+        let (rawEnd, overflow) = start.addingReportingOverflow(size)
+        let clampedStartByte = max(0, min(utf8Len, start))
+        let clampedEndByte = overflow ? utf8Len : max(0, min(utf8Len, rawEnd))
+        guard clampedStartByte < clampedEndByte else { return nil }
+        let startScalar = scalarIndexAtUTF8Byte(text, byteOffset: clampedStartByte)
+        let endScalar = scalarIndexAtUTF8Byte(text, byteOffset: clampedEndByte)
+        guard startScalar < endScalar else { return nil }
+        return startScalar..<endScalar
+    }
+
+    /// Matches `Drawn(Cell *c)` + `Document::InView(const Cell *c)` (`upstream/src/treesheets_impl.h:657`,
+    /// `upstream/src/document.h:1312-1318`): true iff `path == sheet.view` or `path` is a descendant of
+    /// `sheet.view` with no folded strict ancestor between `sheet.view` and `path`.
+    static func isCellDrawn(path: CellPath, in sheet: Sheet) -> Bool {
+        let viewPath = sheet.view
+        if path == viewPath {
+            return true
+        }
+        guard path.count > viewPath.count else {
+            return false
+        }
+        for i in 0..<viewPath.count where path[i] != viewPath[i] {
+            return false
+        }
+        if viewPath.count + 1 < path.count {
+            for depth in (viewPath.count + 1)..<path.count {
+                let ancestorPath = Array(path.prefix(depth))
+                if sheet.cell(at: ancestorPath)?.grid?.folded == true {
+                    return false
+                }
+            }
+        }
+        return sheet.cell(at: path) != nil
+    }
+
     // MARK: - Complete JSON-RPC `ScriptInterface` Dispatcher
 
     private func intArg(_ args: [Any], _ index: Int, default fallback: Int = 0) -> Int {
@@ -423,7 +468,12 @@ final class LobsterScriptEngine {
 
     private func uint32Arg(_ args: [Any], _ index: Int) -> UInt32 {
         guard index < args.count else { return 0 }
-        if let n = args[index] as? NSNumber { return n.uint32Value & 0xffffff }
+        if let n = args[index] as? NSNumber {
+            return UInt32(truncatingIfNeeded: n.int64Value) & 0xffffff
+        }
+        if let s = args[index] as? String, let v = Int64(s) {
+            return UInt32(truncatingIfNeeded: v) & 0xffffff
+        }
         return 0
     }
 
@@ -816,8 +866,9 @@ final class LobsterScriptEngine {
         case "SetStyle":
             mutateDocument(d) { doc in
                 doc.doc.root.modifyCell(at: currentPath) { c in
-                    c.style = UInt32(max(0, x))
+                    c.style = UInt32(truncatingIfNeeded: x) & 0x1F
                     c.runs = []
+                    c.edited = Int64(Date().timeIntervalSince1970 * 1000)
                 }
             }
             return nil
@@ -920,9 +971,12 @@ final class LobsterScriptEngine {
             return nil
 
         case "SetSpanStyle", "SetSpanTextColor", "SetLink":
-            let startScalar = Self.scalarIndexAtUTF8Byte(currentCell.text, byteOffset: x)
-            let endScalar = Self.scalarIndexAtUTF8Byte(currentCell.text, byteOffset: x + y)
-            if startScalar < endScalar {
+            // `upstream/src/treesheets_impl.h:399-439`, `text.h:464-471`:
+            // validate/clamp UTF-8 byte offsets safely, mask style bits (`& 0x1F`) and 24-bit BGR
+            // colors (`& 0xffffff`), coalesce/normalize runs & links, and bump `c.edited`.
+            if let scalarRange = Self.scalarRangeAtUTF8Span(currentCell.text, start: x, size: y) {
+                let startScalar = scalarRange.lowerBound
+                let endScalar = scalarRange.upperBound
                 mutateDocument(d) { doc in
                     doc.doc.root.modifyCell(at: currentPath) { c in
                         if method == "SetLink" {
@@ -934,8 +988,8 @@ final class LobsterScriptEngine {
                                 internalLink: boolArg(args, 3)
                             )
                         } else {
-                            let spanStyleVal = UInt32(max(0, w))
-                            let spanColorVal = uint32Arg(args, 2)
+                            let spanStyleVal = UInt32(truncatingIfNeeded: w) & 0x1F
+                            let spanColorVal = uint32Arg(args, 2) & 0xffffff
                             TreeSheetsRichText.formatRange(&c, start: startScalar, end: endScalar) { run in
                                 if method == "SetSpanStyle" {
                                     run.style = spanStyleVal
@@ -943,13 +997,27 @@ final class LobsterScriptEngine {
                                     run.color = spanColorVal
                                 }
                             }
+                            TreeSheetsRichText.normalizeRuns(&c)
                         }
+                        c.edited = Int64(Date().timeIntervalSince1970 * 1000)
                     }
                 }
             }
             return nil
 
         case "GetSpanStyle", "GetSpanTextColor", "GetLink":
+            // `upstream/src/treesheets_impl.h:412-439`: out-of-bounds or uncovered positions fall
+            // back cleanly to `currentCell.style`, `currentCell.color`, or `["", false]`.
+            let utf8Len = currentCell.text.utf8.count
+            guard x >= 0 && x < utf8Len else {
+                if method == "GetLink" {
+                    return ["", false]
+                } else if method == "GetSpanStyle" {
+                    return Int(currentCell.style)
+                } else {
+                    return currentCell.color
+                }
+            }
             let pos = Self.scalarIndexAtUTF8Byte(currentCell.text, byteOffset: x)
             if method == "GetLink" {
                 let link = currentCell.links.first { $0.start <= pos && pos < $0.start + $0.length }
@@ -1195,6 +1263,12 @@ final class LobsterScriptEngine {
 
         case "ScreenRect", "ExportImage":
             drawnState = nil
+            guard Self.isCellDrawn(path: currentPath, in: d.doc) else {
+                return (method == "ScreenRect") ? [[0, 0], [0, 0]] : false
+            }
+            if method == "ScreenRect" {
+                return computeScreenRect(for: currentPath, in: d)
+            }
             let evalResults = d.evaluatedFormulas(variables: workbench.variables(for: d))
             let layoutRoot = TreeSheetsLayout.layout(
                 sheet: d.doc,
@@ -1204,14 +1278,7 @@ final class LobsterScriptEngine {
             )
             let box = TreeSheetsLayout.box(for: currentPath, in: layoutRoot)
             guard let box else {
-                return (method == "ScreenRect") ? [[0, 0], [0, 0]] : false
-            }
-            if method == "ScreenRect" {
-                let winOrigin = workbench.mainWindow?.frame.origin ?? .zero
-                return [
-                    [Int(winOrigin.x) + Int(box.x.rounded()), Int(winOrigin.y) + Int(box.y.rounded())],
-                    [Int(box.w.rounded()), Int(box.h.rounded())]
-                ]
+                return false
             }
             let outURL = resolveFilePath(str, defaultExtension: "png")
             do {
@@ -1231,6 +1298,87 @@ final class LobsterScriptEngine {
         default:
             throw TreeSheetsError.scriptError("Unknown script method \(method)")
         }
+    }
+
+    /// Computes exact screen-space `[[x, y], [w, h]]` for `path` in top-left macOS screen coordinates
+    /// (`upstream/src/treesheets_impl.h:666-678`):
+    /// - Uses the live `MetalCanvasView` + `controller.presentedCamera` (`zoom`, scroll, centering, overscroll)
+    ///   and converts via `topLeftScreenRect(forDocumentRect:)` when a live canvas is attached.
+    /// - Falls back deterministically in headless mode using `layoutRoot` + `viewOptions.centered` +
+    ///   `viewOptions.scaled` + `(0, 0)` scroll.
+    private func computeScreenRect(for path: CellPath, in d: SheetDocument) -> [[Int]] {
+        guard Self.isCellDrawn(path: path, in: d.doc) else {
+            return [[0, 0], [0, 0]]
+        }
+
+        if let canvas = WorkbenchFocusHelper.activeMetalCanvas(in: workbench.mainWindow, activeDocumentID: d.id),
+           canvas.document.id == d.id {
+            canvas.controller.refreshViewportForScriptQuery(viewOptions: workbench.settings.viewOptions)
+            let liveLayout = canvas.controller.currentLayout()
+            guard let liveBox = TreeSheetsLayout.box(for: path, in: liveLayout) else {
+                return [[0, 0], [0, 0]]
+            }
+            let screenRect = canvas.topLeftScreenRect(forDocumentRect: liveBox.frame)
+            return [
+                [Int(screenRect.origin.x.rounded()), Int(screenRect.origin.y.rounded())],
+                [Int(screenRect.width.rounded()), Int(screenRect.height.rounded())]
+            ]
+        }
+
+        let evalResults = d.evaluatedFormulas(variables: workbench.variables(for: d))
+        let layoutRoot = TreeSheetsLayout.layout(
+            sheet: d.doc,
+            options: workbench.settings.viewOptions,
+            filter: d.filtered,
+            formulaResults: evalResults
+        )
+        guard let box = TreeSheetsLayout.box(for: path, in: layoutRoot) else {
+            return [[0, 0], [0, 0]]
+        }
+
+        let docSize = TreeSheetsLayout.documentSize(for: layoutRoot)
+        let docW = max(1.0, Double(docSize.width))
+        let docH = max(1.0, Double(docSize.height))
+        let fallbackViewportSize: CGSize = {
+            if let win = workbench.mainWindow, win.contentLayoutRect.width > 0, win.contentLayoutRect.height > 0 {
+                return win.contentLayoutRect.size
+            }
+            return CGSize(width: 1280, height: 820)
+        }()
+        let vpW = max(1.0, Double(fallbackViewportSize.width))
+        let vpH = max(1.0, Double(fallbackViewportSize.height))
+        let opts = workbench.settings.viewOptions
+        let zoom = opts.scaled ? max(0.05, min(64.0, min(vpW / docW, vpH / docH))) : 1.0
+        let baseOriginX = opts.centered ? max(0.0, floor((vpW - docW * zoom) * 0.5)) : 0.0
+        let baseOriginY = opts.centered ? max(0.0, floor((vpH - docH * zoom) * 0.5)) : 0.0
+        let cam = CanvasCamera(panX: baseOriginX, panY: baseOriginY, zoom: zoom)
+        let topLeftViewRect = cam.documentToScreen(box.frame)
+
+        let originX: Double
+        let originY: Double
+        if let win = workbench.mainWindow {
+            let contentRect = win.contentLayoutRect
+            let localAppKitRect = NSRect(
+                x: topLeftViewRect.origin.x,
+                y: contentRect.height - topLeftViewRect.origin.y - topLeftViewRect.height,
+                width: topLeftViewRect.width,
+                height: topLeftViewRect.height
+            )
+            let cocoaScreenRect = win.convertToScreen(localAppKitRect)
+            originX = Double(cocoaScreenRect.minX)
+            if let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? win.screen?.frame.maxY {
+                originY = Double(primaryMaxY - cocoaScreenRect.maxY)
+            } else {
+                originY = Double(topLeftViewRect.origin.y)
+            }
+        } else {
+            originX = Double(topLeftViewRect.origin.x)
+            originY = Double(topLeftViewRect.origin.y)
+        }
+        return [
+            [Int(originX.rounded()), Int(originY.rounded())],
+            [Int(topLeftViewRect.width.rounded()), Int(topLeftViewRect.height.rounded())]
+        ]
     }
 }
 
@@ -3165,6 +3313,306 @@ final class AgentSocketServer {
                 "closeInvocations": closeInvocations,
                 "consumedDown": consumedDown,
                 "consumedUp": consumedUp
+            ] as [String: Any]
+            return state
+
+        case "testScreenRectLiveCanvas":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let winX = (args["windowX"] as? NSNumber)?.doubleValue ?? 160.0
+            let winY = (args["windowY"] as? NSNumber)?.doubleValue ?? 180.0
+            let winW = (args["windowWidth"] as? NSNumber)?.doubleValue ?? 900.0
+            let winH = (args["windowHeight"] as? NSNumber)?.doubleValue ?? 600.0
+            let scrollDX = (args["scrollX"] as? NSNumber)?.doubleValue ?? 0.0
+            let scrollDY = (args["scrollY"] as? NSNumber)?.doubleValue ?? 0.0
+            if let scaled = args["scaled"] as? Bool {
+                workbench.settings.viewOptions.scaled = scaled
+            }
+            if let centered = args["centered"] as? Bool {
+                workbench.settings.viewOptions.centered = centered
+            }
+            let offWindow = NSWindow(
+                contentRect: NSRect(x: winX, y: winY, width: winW, height: winH),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            offWindow.isReleasedWhenClosed = false
+            let prevMainWindow = workbench.mainWindow
+            let canvasView = MetalCanvasView(
+                frame: NSRect(x: 0, y: 0, width: winW, height: winH),
+                document: doc,
+                configuration: workbench.canvasConfiguration(for: doc),
+                delegate: nil
+            )
+            offWindow.contentView = canvasView
+            offWindow.layoutIfNeeded()
+            canvasView.controller.stopCameraAnimationImmediately()
+            if scrollDX != 0.0 || scrollDY != 0.0 {
+                canvasView.controller.scrollBy(dx: scrollDX, dy: scrollDY, animated: false)
+            }
+            workbench.mainWindow = offWindow
+            defer {
+                workbench.mainWindow = prevMainWindow
+                offWindow.close()
+            }
+
+            let cam = canvasView.controller.presentedCamera
+            let layoutRoot = canvasView.controller.currentLayout()
+            var scriptOutput = ""
+            if let code = args["code"] as? String, !code.isEmpty {
+                scriptOutput = try await workbench.lobsterEngine.runScript(file: "agent", code: code)
+                _ = workbench.lobsterEngine.takeLastAgentResult()
+            }
+
+            var rects: [String: Any] = [:]
+            var boxes: [String: Any] = [:]
+            let rawPaths = (args["paths"] as? [[Any]]) ?? []
+            for rawP in rawPaths {
+                let path = rawP.compactMap { ($0 as? NSNumber)?.intValue }
+                let key = path.isEmpty ? "root" : path.map(String.init).joined(separator: ".")
+                _ = try workbench.lobsterEngine.handleRPC(method: "GoToPath", args: [path])
+                if let rectVal = try workbench.lobsterEngine.handleRPC(method: "ScreenRect", args: []) {
+                    rects[key] = rectVal
+                }
+                if let b = TreeSheetsLayout.box(for: path, in: layoutRoot) {
+                    boxes[key] = ["x": b.x, "y": b.y, "w": b.w, "h": b.h]
+                }
+            }
+
+            let afterCam = canvasView.controller.presentedCamera
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["screenRectLiveAudit"] = [
+                "scriptOutput": scriptOutput,
+                "rects": rects,
+                "boxes": boxes,
+                "camera": ["zoom": afterCam.zoom, "panX": afterCam.panX, "panY": afterCam.panY],
+                "initialCamera": ["zoom": cam.zoom, "panX": cam.panX, "panY": cam.panY],
+                "windowCocoaFrame": [
+                    "x": Double(offWindow.frame.origin.x),
+                    "y": Double(offWindow.frame.origin.y),
+                    "w": Double(offWindow.frame.size.width),
+                    "h": Double(offWindow.frame.size.height)
+                ],
+                "primaryScreenMaxY": NSScreen.screens.first.map { Double($0.frame.maxY) } ?? NSNull()
+            ] as [String: Any]
+            return state
+
+        case "testLobsterSpanRPC":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            if let targetPath = Self.parseCellPath(args["path"]) {
+                _ = try workbench.lobsterEngine.handleRPC(method: "GoToPath", args: [targetPath])
+                inspectedPath = targetPath
+            }
+            let rpcMethod = (args["method"] as? String) ?? ""
+            let rpcArgs = (args["rpcArgs"] as? [Any]) ?? []
+            let rpcResult = try workbench.lobsterEngine.handleRPC(method: rpcMethod, args: rpcArgs)
+            let checkPath = inspectedPath ?? []
+            let cell = doc.doc.cell(at: checkPath)
+            var state = buildStateInspection(inspectedPath: checkPath)
+            state["rpcResult"] = rpcResult ?? NSNull()
+            state["edited"] = cell?.edited ?? 0
+            state["validRuns"] = cell.map { TreeSheetsRichText.validRuns($0) } ?? false
+            state["validLinks"] = cell.map { TreeSheetsRichText.validLinks($0) } ?? false
+            return state
+
+        case "testBypassMacMenuForFunctionKeys":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let offWindow = NSWindow(
+                contentRect: NSRect(x: 80, y: 80, width: 800, height: 600),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            offWindow.isReleasedWhenClosed = false
+            defer { offWindow.close() }
+
+            var delegatedCommands: [String] = []
+            let proxy = ClosureMetalCanvasDelegate(
+                onActivate: { [weak workbench] activated in
+                    if workbench?.activeDocument?.id != activated.id {
+                        workbench?.activateDocument(activated, focusCanvas: false)
+                    }
+                },
+                onMutate: { [weak workbench] mutated in
+                    workbench?.syncLinkedViews(from: mutated)
+                    workbench?.bumpRevision()
+                },
+                onCommand: { [weak workbench] targetDoc, cmdID, recursive in
+                    delegatedCommands.append(cmdID)
+                    if workbench?.activeDocument?.id != targetDoc.id {
+                        workbench?.activateDocument(targetDoc, focusCanvas: false)
+                    }
+                    // Avoid spawning external macOS Finder/browser apps for BROWSE/BROWSEF during headless test
+                    if cmdID != "BROWSE" && cmdID != "BROWSEF" {
+                        workbench?.runCommand(cmdID, recursive: recursive)
+                    }
+                }
+            )
+            let canvasView = MetalCanvasView(
+                frame: NSRect(x: 0, y: 0, width: 800, height: 600),
+                document: doc,
+                configuration: workbench.canvasConfiguration(for: doc),
+                delegate: proxy
+            )
+            let textField = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+            container.addSubview(canvasView)
+            container.addSubview(textField)
+            offWindow.contentView = container
+            offWindow.makeFirstResponder(canvasView)
+
+            func makeKeyEvent(
+                keyCode: UInt16,
+                chars: String,
+                modifiers: NSEvent.ModifierFlags
+            ) -> NSEvent {
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: NSPoint(x: 20, y: 20),
+                    modifierFlags: modifiers,
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: offWindow.windowNumber,
+                    context: nil,
+                    characters: chars,
+                    charactersIgnoringModifiers: chars,
+                    isARepeat: false,
+                    keyCode: keyCode
+                )!
+            }
+
+            func describe(_ d: TreeSheetsApplicationDelegate.MonitoredKeyDownDisposition) -> String {
+                switch d {
+                case .passToAppKit: return "passToAppKit"
+                case .handledByCustomOrFallbackCommand(let c): return "custom:\(c)"
+                case .bypassedMacMenuToCanvas: return "bypassedMacMenuToCanvas"
+                case .consumedByModalOrInspector: return "consumedByModalOrInspector"
+                }
+            }
+
+            // 1. ArrowRight (`.function`, no `.command`) -> bypasses NSMenu & steps across thin border to `[1]`
+            doc.reveal([0])
+            let arrowRightEv = makeKeyEvent(
+                keyCode: 124,
+                chars: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+                modifiers: [.function, .numericPad]
+            )
+            let arrowRightShouldBypass = TreeSheetsApplicationDelegate.shouldBypassMacMenuForFunctionKey(arrowRightEv, workbench: workbench)
+            let arrowRightRes = TreeSheetsApplicationDelegate.processMonitoredKeyDown(arrowRightEv, workbench: workbench, mainWindow: offWindow)
+            let afterFirstArrowThinW = doc.doc.selection?.w ?? -1
+            let arrowRightRes2 = TreeSheetsApplicationDelegate.processMonitoredKeyDown(arrowRightEv, workbench: workbench, mainWindow: offWindow)
+            let afterArrowRightPath = doc.onePath ?? []
+
+            // 2. Home / End / PageUp / PageDown -> all bypass NSMenu
+            let homeEv = makeKeyEvent(keyCode: 115, chars: String(UnicodeScalar(NSHomeFunctionKey)!), modifiers: [.function])
+            let homeRes = TreeSheetsApplicationDelegate.processMonitoredKeyDown(homeEv, workbench: workbench, mainWindow: offWindow)
+            let endEv = makeKeyEvent(keyCode: 119, chars: String(UnicodeScalar(NSEndFunctionKey)!), modifiers: [.function])
+            let endRes = TreeSheetsApplicationDelegate.processMonitoredKeyDown(endEv, workbench: workbench, mainWindow: offWindow)
+            let pgUpEv = makeKeyEvent(keyCode: 116, chars: String(UnicodeScalar(NSPageUpFunctionKey)!), modifiers: [.function])
+            let pgUpRes = TreeSheetsApplicationDelegate.processMonitoredKeyDown(pgUpEv, workbench: workbench, mainWindow: offWindow)
+            let pgDnEv = makeKeyEvent(keyCode: 121, chars: String(UnicodeScalar(NSPageDownFunctionKey)!), modifiers: [.function])
+            let pgDnRes = TreeSheetsApplicationDelegate.processMonitoredKeyDown(pgDnEv, workbench: workbench, mainWindow: offWindow)
+
+            // 3. F2 (`.function`, no `.command`) -> bypasses NSMenu & enters inline editing
+            doc.reveal([0])
+            let f2Ev = makeKeyEvent(keyCode: 120, chars: String(UnicodeScalar(NSF2FunctionKey)!), modifiers: [.function])
+            let f2Res = TreeSheetsApplicationDelegate.processMonitoredKeyDown(f2Ev, workbench: workbench, mainWindow: offWindow)
+            let f2EnteredEdit = (doc.editing != nil)
+            doc.finish(cancel: true)
+
+            // 4. F4 & F5 (`.function`, no `.command`) -> bypass NSMenu & route BROWSEF/BROWSE through MetalCanvasView
+            let f4Ev = makeKeyEvent(keyCode: 118, chars: String(UnicodeScalar(NSF4FunctionKey)!), modifiers: [.function])
+            let f4Res = TreeSheetsApplicationDelegate.processMonitoredKeyDown(f4Ev, workbench: workbench, mainWindow: offWindow)
+            let f5Ev = makeKeyEvent(keyCode: 96, chars: String(UnicodeScalar(NSF5FunctionKey)!), modifiers: [.function])
+            let f5Res = TreeSheetsApplicationDelegate.processMonitoredKeyDown(f5Ev, workbench: workbench, mainWindow: offWindow)
+
+            // 5. F9 (`.function`, no `.command`) -> bypasses NSMenu & wraps cell `[0]` in a new subgrid!
+            doc.reveal([0])
+            let f9Ev = makeKeyEvent(keyCode: 101, chars: String(UnicodeScalar(NSF9FunctionKey)!), modifiers: [.function])
+            let f9Res = TreeSheetsApplicationDelegate.processMonitoredKeyDown(f9Ev, workbench: workbench, mainWindow: offWindow)
+            let f9WrappedHasGrid = (doc.doc.cell(at: [0])?.grid != nil)
+
+            // 6. F10 (`.function`, no `.command`) -> bypasses NSMenu & folds cell `[0]`'s subgrid!
+            doc.reveal([0])
+            let f10Ev = makeKeyEvent(keyCode: 109, chars: String(UnicodeScalar(NSF10FunctionKey)!), modifiers: [.function])
+            let f10Res = TreeSheetsApplicationDelegate.processMonitoredKeyDown(f10Ev, workbench: workbench, mainWindow: offWindow)
+            let f10Folded = (doc.doc.cell(at: [0])?.grid?.folded == true)
+
+            // 7. Command shortcuts (`⌘B` and `⌘F12`) -> do NOT bypass NSMenu!
+            let cmdBEv = makeKeyEvent(keyCode: 11, chars: "b", modifiers: [.command])
+            let cmdBShouldBypass = TreeSheetsApplicationDelegate.shouldBypassMacMenuForFunctionKey(cmdBEv, workbench: workbench)
+            let cmdBRes = TreeSheetsApplicationDelegate.processMonitoredKeyDown(cmdBEv, workbench: workbench, mainWindow: offWindow)
+
+            let cmdF12Ev = makeKeyEvent(keyCode: 111, chars: String(UnicodeScalar(NSF12FunctionKey)!), modifiers: [.function, .command])
+            let cmdF12ShouldBypass = TreeSheetsApplicationDelegate.shouldBypassMacMenuForFunctionKey(cmdF12Ev, workbench: workbench)
+            let cmdF12Res = TreeSheetsApplicationDelegate.processMonitoredKeyDown(cmdF12Ev, workbench: workbench, mainWindow: offWindow)
+
+            // 8. Custom user shortcut override (`settings.shortcuts["BOLD"] = "F9"`):
+            //    F9 must NOT bypass to default WRAP — it must dispatch the user's custom `BOLD` binding!
+            doc.reveal([1])
+            let savedShortcuts = workbench.settings.shortcuts
+            workbench.settings.shortcuts["BOLD"] = "F9"
+            let customF9ShouldBypass = TreeSheetsApplicationDelegate.shouldBypassMacMenuForFunctionKey(f9Ev, workbench: workbench)
+            let customF9Res = TreeSheetsApplicationDelegate.processMonitoredKeyDown(f9Ev, workbench: workbench, mainWindow: offWindow)
+            let customF9Style = Int(doc.doc.cell(at: [1])?.style ?? 0)
+            let customF9Wrapped = (doc.doc.cell(at: [1])?.grid != nil)
+            workbench.settings.shortcuts = savedShortcuts
+
+            // 9. Guards: modal dialog, Print Preview, and native `NSTextView` firstResponder all disable bypass!
+            workbench.activeDialog = .editNote(initialNote: "guard")
+            let modalShouldBypass = TreeSheetsApplicationDelegate.shouldBypassMacMenuForFunctionKey(f2Ev, workbench: workbench)
+            let modalRes = TreeSheetsApplicationDelegate.processMonitoredKeyDown(f2Ev, workbench: workbench, mainWindow: offWindow)
+            workbench.activeDialog = nil
+
+            workbench.showPrintPreview = true
+            let previewShouldBypass = TreeSheetsApplicationDelegate.shouldBypassMacMenuForFunctionKey(f2Ev, workbench: workbench)
+            workbench.showPrintPreview = false
+
+            offWindow.makeFirstResponder(textField)
+            let textFieldShouldBypass = TreeSheetsApplicationDelegate.shouldBypassMacMenuForFunctionKey(f2Ev, workbench: workbench)
+            let textFieldRes = TreeSheetsApplicationDelegate.processMonitoredKeyDown(f2Ev, workbench: workbench, mainWindow: offWindow)
+
+            var state = buildStateInspection(inspectedPath: nil)
+            state["bypassAudit"] = [
+                "arrowRightShouldBypass": arrowRightShouldBypass,
+                "arrowRightDisposition": describe(arrowRightRes.disposition),
+                "arrowRightReturnedNil": arrowRightRes.event == nil,
+                "afterFirstArrowThinW": afterFirstArrowThinW,
+                "arrowRight2Disposition": describe(arrowRightRes2.disposition),
+                "afterArrowRightPath": afterArrowRightPath,
+                "homeDisposition": describe(homeRes.disposition),
+                "endDisposition": describe(endRes.disposition),
+                "pgUpDisposition": describe(pgUpRes.disposition),
+                "pgDnDisposition": describe(pgDnRes.disposition),
+                "f2Disposition": describe(f2Res.disposition),
+                "f2EnteredEdit": f2EnteredEdit,
+                "f4Disposition": describe(f4Res.disposition),
+                "f5Disposition": describe(f5Res.disposition),
+                "delegatedCommands": delegatedCommands,
+                "f9Disposition": describe(f9Res.disposition),
+                "f9WrappedHasGrid": f9WrappedHasGrid,
+                "f10Disposition": describe(f10Res.disposition),
+                "f10Folded": f10Folded,
+                "cmdBShouldBypass": cmdBShouldBypass,
+                "cmdBDisposition": describe(cmdBRes.disposition),
+                "cmdBReturnedNonNil": cmdBRes.event != nil,
+                "cmdF12ShouldBypass": cmdF12ShouldBypass,
+                "cmdF12Disposition": describe(cmdF12Res.disposition),
+                "cmdF12ReturnedNonNil": cmdF12Res.event != nil,
+                "customF9ShouldBypass": customF9ShouldBypass,
+                "customF9Disposition": describe(customF9Res.disposition),
+                "customF9Style": customF9Style,
+                "customF9Wrapped": customF9Wrapped,
+                "modalShouldBypass": modalShouldBypass,
+                "modalDisposition": describe(modalRes.disposition),
+                "previewShouldBypass": previewShouldBypass,
+                "textFieldShouldBypass": textFieldShouldBypass,
+                "textFieldDisposition": describe(textFieldRes.disposition)
             ] as [String: Any]
             return state
 
