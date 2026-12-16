@@ -194,7 +194,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
         // 2. Subgrid Structure & Links (all-2-key core!)
         "ENTERGRID": "CTRL+D",
-        "WRAP": "CTRL+\\",
+        "WRAP": "CTRL+J",
+        "REPLACEONCEJ": "CTRL+\\",
         "HSWAP": "CTRL+ALT+X",
         "BROWSE": "CTRL+ALT+B",
         "BROWSEF": "CTRL+ALT+E",

@@ -260,7 +260,7 @@ final class Wave64MacBookKeymapPresetAndTutorialTests: XCTestCase {
                 ("BACK", nil, true, false, false, "DELETE"),
                 ("BACK", nil, false, false, true, "DELGRID"),
                 ("ENTER", nil, false, false, true, "ENTERCELL_JUMPTOEND"),
-                ("\\", "Backslash", true, false, false, "WRAP")
+                ("j", "KeyJ", true, false, false, "WRAP")
             ]
             for item in checks {
                 var args: [String: Any] = [
@@ -304,7 +304,7 @@ final class Wave64MacBookKeymapPresetAndTutorialTests: XCTestCase {
             XCTAssertTrue(cheatBody.contains("MacBook 现代版（零 Fn 键）"), "Cheat Sheet must show active MacBook preset title")
             XCTAssertTrue(cheatBody.contains("⌘="), "Cheat Sheet must show ⌘= for Zoom In")
             XCTAssertTrue(cheatBody.contains("⌘D"), "Cheat Sheet must show ⌘D for Add Subgrid")
-            XCTAssertTrue(cheatBody.contains("⌘\\"), "Cheat Sheet must show ⌘\\ for Wrap in Parent")
+            XCTAssertTrue(cheatBody.contains("⌘J"), "Cheat Sheet must show ⌘J for Wrap in Parent")
             XCTAssertTrue(cheatBody.contains("⌘/"), "Cheat Sheet must show ⌘/ for Fold")
             XCTAssertTrue(cheatBody.contains("⌘K"), "Cheat Sheet must show ⌘K for Command Palette")
             XCTAssertTrue(cheatBody.contains("⌘P"), "Cheat Sheet must show ⌘P for Quick Jump")

@@ -24,7 +24,7 @@ enum KeymapPreset: String, Codable, CaseIterable, Sendable {
         case .classic:
             return "Original C++ TreeSheets shortcuts (PgUp/PgDn, F1–F12, Insert/Del)."
         case .macbookModern:
-            return "All-2-key MacBook shortcuts: ⌘=/⌘- zoom, ⌘D subgrid, ⌘\\ wrap, ⌘/ fold, ⌥=/⌥- size, ⌥→/← width, ⌘K palette, ⌘P jump."
+            return "All-2-key MacBook shortcuts: ⌘=/⌘- zoom, ⌘D subgrid, ⌘J wrap, ⌘/ fold, ⌥=/⌥- size, ⌥→/← width, ⌘K palette, ⌘P jump."
         }
     }
 }

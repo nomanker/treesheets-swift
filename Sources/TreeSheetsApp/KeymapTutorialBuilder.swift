@@ -186,7 +186,7 @@ enum KeymapTutorialBuilder {
                 [makeCell(t("搜索 & 下一个 / 上一个", "搜尋 & 下一個 / 上一個")), makeCell("⌘F  →  ⌘G / ⌘⇧G", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
                 [makeCell(t("万能命令面板 / 速跳子表", "萬能命令面板 / 速跳子表")), makeCell("⌘K  /  ⌘P", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
                 [makeCell(t("删格子 / 删整张子表", "刪格子 / 刪整張子表")), makeCell("⌘⌫  /  ⇧⌫", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
-                [makeCell(t("跳格尾编辑 / 包裹进父格", "跳格尾編輯 / 包裹進父格")), makeCell("⇧↵  /  ⌘\\", fgRGB: 0x1D4ED8, style: [.bold, .fixed])]
+                [makeCell(t("跳格尾编辑 / 包裹进父格", "跳格尾編輯 / 包裹進父格")), makeCell("⇧↵  /  ⌘J", fgRGB: 0x1D4ED8, style: [.bold, .fixed])]
             ],
             colWidths: [28, 24],
             borderRGB: 0x93C5FD
@@ -255,8 +255,8 @@ enum KeymapTutorialBuilder {
                          bgRGB: 0xECFDF5, fgRGB: 0x065F46),
 
                 makeCell(
-                    t("(7) 挪格子 & 一键包父格（全 2 键！）：按 ⌘ + ↑↓←→ 直接搬运格子；选中一或多个格子按 ⌘\\（回车上方）就能瞬间套上一层新父格。",
-                      "(7) 挪格子 & 一鍵包父格（全 2 鍵！）：按 ⌘ + ↑↓←→ 直接搬運格子；選中一或多個格子按 ⌘\\（回車上方）就能瞬間套上一層新父格。"),
+                    t("(7) 挪格子 & 一键包父格（全 2 键！）：按 ⌘ + ↑↓←→ 直接搬运格子；选中一或多个格子按 ⌘J 就能瞬间套上一层新父格。",
+                      "(7) 挪格子 & 一鍵包父格（全 2 鍵！）：按 ⌘ + ↑↓←→ 直接搬運格子；選中一或多個格子按 ⌘J 就能瞬間套上一層新父格。"),
                     bgRGB: 0xFFFFFF
                 ),
                 makeCell(t("🧩 移动练习板", "🧩 移動練習板"), bgRGB: 0xF8FAFC, style: [.bold], grid: practiceMoveGrid),
@@ -360,7 +360,7 @@ enum KeymapTutorialBuilder {
                 makeCell("Part 2: Sizing, Search & Instant Jump", bgRGB: 0xECFDF5, fgRGB: 0x065F46, size: -1, style: [.bold]),
                 makeCell("(6) Cell text size: ⌥= / ⌥- · Column width: ⌥→ / ⌥← · Reset width: ⌘R.", bgRGB: 0xFFFFFF),
                 makeCell("👉 Select me & press ⌥= or ⌥→!", bgRGB: 0xECFDF5, fgRGB: 0x065F46),
-                makeCell("(7) Move cells with ⌘+Arrows · Wrap selection in parent with ⌘\\.", bgRGB: 0xFFFFFF),
+                makeCell("(7) Move cells with ⌘+Arrows · Wrap selection in parent with ⌘J.", bgRGB: 0xFFFFFF),
                 makeCell("(8) Standard macOS Find: ⌘F, then ⌘G (Next) and ⌘⇧G (Previous).", bgRGB: 0xFFFFFF),
                 makeCell("(9) Command Palette: ⌘K · Quick Jump to subgrid/#tag: ⌘P.", bgRGB: 0xFFFFFF),
                 makeCell("(10) Switch presets anytime in Options > Keymap Preset, or open Help > Shortcut Cheat Sheet.", bgRGB: 0xFFFFFF)
