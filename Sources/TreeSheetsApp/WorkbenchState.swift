@@ -246,7 +246,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let v = boolVal("showStatusBar", "statusbar") { result.showStatusBar = v }
         if let v = boolVal("bottomTabs") { result.bottomTabs = v }
         if let v = strVal("languagePreference", "lang") { result.languagePreference = v }
-        if let v = intVal("defaultColumnWidth", "defaultWidth") { result.defaultColumnWidth = max(5, min(1000, v)) }
+        if let v = intVal("defaultColumnWidth", "defaultWidth") { result.defaultColumnWidth = max(1, min(1000, v)) }
         if let v = boolVal("restrictSearchToView", "restrict") { result.restrictSearchToView = v }
         if let v = boolVal("backupOnSave", "backup") { result.backupOnSave = v }
         if let v = boolVal("autoSaveRecovery", "autosave") { result.autoSaveRecovery = v }
@@ -1379,6 +1379,21 @@ final class WorkbenchState: ObservableObject {
         bumpRevision()
     }
 
+    /// Cancels the shortcut customization dialog (`upstream/src/document.h:3005`):
+    /// closes the modal and emits localized `"Keybinding cancelled."`.
+    func cancelCustomizeShortcuts() {
+        activeDialog = nil
+        statusMessage = localization.tr("Keybinding cancelled.")
+        bumpRevision()
+    }
+
+    /// Sets the default column width in full C++ range `1...1000` (`upstream/src/tsframe.h:1806-1812`).
+    func setDefaultColumnWidth(_ width: Int) {
+        settings.defaultColumnWidth = max(1, min(1000, width))
+        savePreferences()
+        bumpRevision()
+    }
+
     /// Resolves a normalized keystroke combo (`ShortcutManager.shortcut(from: event)`) to a workbench command ID (`main.tsx` lines 90–95).
     func resolveCommand(forNormalizedShortcut keyCombo: String) -> String? {
         guard !keyCombo.isEmpty else { return nil }
@@ -1848,22 +1863,80 @@ final class WorkbenchState: ObservableObject {
 
     // MARK: - Templates Management (`ADDCURTEMPLATE`, `ADDTEMPLATE`, `OPENTEMPLATE`, `DETTEMPLATE`)
 
-    func addTemplateFile(at url: URL) {
-        let path = url.standardizedFileURL.path
-        guard FileManager.default.isReadableFile(atPath: path) else { return }
-        if !settings.templates.contains(path) {
-            settings.templates.append(path)
+    /// Initial folder for template file pickers (`upstream/src/tsframe.h:2488-2491` `TemplateDir`):
+    /// returns the parent directory of the most recently added readable template if present,
+    /// falling back to `openPanelInitialDirectoryURL()`.
+    func templatePickerInitialDirectoryURL() -> URL? {
+        let fm = FileManager.default
+        for rawPath in settings.templates.reversed() {
+            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let parent = URL(fileURLWithPath: trimmed).deletingLastPathComponent()
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: parent.path, isDirectory: &isDir),
+               isDir.boolValue,
+               fm.isReadableFile(atPath: parent.path) {
+                return parent
+            }
+        }
+        return openPanelInitialDirectoryURL()
+    }
+
+    /// Adds template files to `settings.templates` with canonical symlink deduplication (`upstream/src/tsframe.h:1782, 2475-2477`).
+    @discardableResult
+    func addTemplateFiles(at urls: [URL]) -> Int {
+        var existingCanonical = Set(settings.templates.map { Self.canonicalFileURL(URL(fileURLWithPath: $0)).path })
+        var added = 0
+        for url in urls {
+            let canonical = Self.canonicalFileURL(url).path
+            guard !canonical.isEmpty, FileManager.default.isReadableFile(atPath: canonical) else { continue }
+            if existingCanonical.insert(canonical).inserted {
+                settings.templates.append(canonical)
+                added += 1
+            }
+        }
+        if added > 0 {
             savePreferences()
             rebuildMenus?()
             bumpRevision()
         }
+        return added
     }
 
-    func removeTemplate(path: String) {
-        settings.templates.removeAll { $0 == path }
-        savePreferences()
-        rebuildMenus?()
-        bumpRevision()
+    @discardableResult
+    func addTemplateFile(at url: URL) -> Bool {
+        addTemplateFiles(at: [url]) > 0
+    }
+
+    /// Removes a template from `settings.templates` matching exact or canonical path (`upstream/src/tsframe.h:1797-1804, 2480-2485`).
+    @discardableResult
+    func removeTemplate(path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let targetCanonical = Self.canonicalFileURL(URL(fileURLWithPath: trimmed)).path
+        let before = settings.templates.count
+        settings.templates.removeAll { existing in
+            existing == trimmed || Self.canonicalFileURL(URL(fileURLWithPath: existing)).path == targetCanonical
+        }
+        if settings.templates.count != before {
+            savePreferences()
+            rebuildMenus?()
+            bumpRevision()
+            return true
+        }
+        return false
+    }
+
+    /// Opens one or more `.cts` files as untitled template copies (`upstream/src/tsframe.h:1766-1774`).
+    @discardableResult
+    func openTemplates(at urls: [URL]) throws -> [SheetDocument] {
+        var opened: [SheetDocument] = []
+        for url in urls {
+            if let doc = try openDocument(at: url, asTemplate: true) {
+                opened.append(doc)
+            }
+        }
+        return opened
     }
 
     @discardableResult
@@ -1875,16 +1948,18 @@ final class WorkbenchState: ObservableObject {
             if doc.dirty {
                 _ = saveDocument(doc)
             }
-            addTemplateFile(at: existingURL)
-            statusMessage = "\(localization.tr("Saved")) \(existingURL.lastPathComponent)"
-            return existingURL
+            let canonicalURL = Self.canonicalFileURL(existingURL)
+            addTemplateFile(at: canonicalURL)
+            statusMessage = "\(localization.tr("Saved")) \(canonicalURL.lastPathComponent)"
+            return canonicalURL
         }
 
         let base = (rawName ?? doc.name).trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanStem = ((base.isEmpty ? "template" : base) as NSString).deletingPathExtension
-        let dest = templatesDirectoryURL.appendingPathComponent("\(cleanStem).cts").standardizedFileURL
+        let rawDest = templatesDirectoryURL.appendingPathComponent("\(cleanStem).cts").standardizedFileURL
         let bytes = try serializeCTSBytes(for: doc)
-        try Self.writeDataAtomically(bytes, to: dest)
+        try Self.writeDataAtomically(bytes, to: rawDest)
+        let dest = Self.canonicalFileURL(rawDest)
         addTemplateFile(at: dest)
         statusMessage = "\(localization.tr("Saved")) \(dest.lastPathComponent)"
         bumpRevision()
@@ -3032,6 +3107,9 @@ final class WorkbenchState: ObservableObject {
                 if (try? openExample(named: tutorialName)) == nil {
                     createNewDocument(cols: 10, rows: 10)
                 }
+            } else {
+                activeDocumentID = ""
+                bumpRevision(persistSession: true)
             }
             return true
         }
@@ -4834,26 +4912,43 @@ final class WorkbenchState: ObservableObject {
         case "OPEN", "OPENTEMPLATE", "ADDTEMPLATE":
             guard !launchConfig.headless else { return }
             let panel = NSOpenPanel()
-            panel.allowsMultipleSelection = (id != "OPENTEMPLATE")
+            // `upstream/src/tsframe.h:1768-1782`: multi-select enabled for OPEN, OPENTEMPLATE, and ADDTEMPLATE.
+            panel.allowsMultipleSelection = true
             panel.canChooseDirectories = false
             let exts = (id == "OPEN") ? ["cts", "xml", "opml", "csv", "tsv", "txt"] : ["cts"]
             panel.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0) }
-            if id == "OPEN", let initialDir = openPanelInitialDirectoryURL() {
+            if id == "OPEN" {
+                if let initialDir = openPanelInitialDirectoryURL() {
+                    panel.directoryURL = initialDir
+                }
+            } else if let initialDir = templatePickerInitialDirectoryURL() {
                 panel.directoryURL = initialDir
             }
             if panel.runModal() == .OK, !panel.urls.isEmpty {
-                for url in panel.urls {
-                    if id == "ADDTEMPLATE" {
-                        addTemplateFile(at: url)
-                    } else {
-                        _ = try? openDocument(at: url, asTemplate: id == "OPENTEMPLATE")
+                if id == "ADDTEMPLATE" {
+                    _ = addTemplateFiles(at: panel.urls)
+                } else if id == "OPENTEMPLATE" {
+                    _ = try? openTemplates(at: panel.urls)
+                } else {
+                    for url in panel.urls {
+                        _ = try? openDocument(at: url, asTemplate: false)
                     }
                 }
             } else if id == "OPEN" || id == "OPENTEMPLATE" {
                 cancelPendingOpen()
             }
             return
-        case "ADDCURTEMPLATE", "SAVETEMPLATE":
+        case "ADDCURTEMPLATE":
+            // `upstream/src/tsframe.h:1787-1795`: A template is a file, so the document needs one.
+            guard let doc = activeDocument else { return }
+            guard let existingURL = doc.fileURL else {
+                statusMessage = localization.tr("Please save the document first.")
+                bumpRevision()
+                return
+            }
+            _ = addTemplateFile(at: existingURL)
+            return
+        case "SAVETEMPLATE":
             if let doc = activeDocument {
                 if doc.fileURL != nil {
                     _ = try saveCurrentDocumentAsTemplate()
@@ -4902,15 +4997,19 @@ final class WorkbenchState: ObservableObject {
             bumpRevision()
             return
         case "AGENTSERVER":
+            // `upstream/src/tsframe.h:1758-1763`: toggle agent socket server with localized status strings.
             if agentServerRunning {
                 agentServer.stop()
                 agentServerRunning = false
-                statusMessage = "Agent socket server stopped."
+                statusMessage = localization.tr("Agent socket closed")
             } else {
                 try agentServer.start()
                 agentServerRunning = true
-                statusMessage = "Agent socket listening at \(agentServer.socketPath ?? "")"
+                let endpoint = agentServer.socketPath ?? ""
+                statusMessage = localization.tr("Agent socket: %s")
+                    .replacingOccurrences(of: "%s", with: endpoint)
             }
+            bumpRevision()
             return
         case "RUNSCRIPTCODE":
             openLobsterScriptEditor()

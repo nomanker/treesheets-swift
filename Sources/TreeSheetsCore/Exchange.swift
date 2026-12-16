@@ -309,8 +309,18 @@ public enum TreeSheetsExchange {
         String(format: "0x%06X", n & 0xffffff)
     }
 
+    /// Exact XML declaration and internal DTD header emitted by `A_EXPXML` in original C++ TreeSheets `v2.24.14`
+    /// (`upstream/src/document.h:2197-2206`).
+    public static let xmlDocumentHeader: String =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        + "<!DOCTYPE cell [\n"
+        + "<!ELEMENT cell (grid)>\n"
+        + "<!ELEMENT grid (row*)>\n"
+        + "<!ELEMENT row (cell*)>\n"
+        + "]>\n"
+
     public static func xml(_ c: Cell, depth: Int = 0, includeHeader: Bool = false) -> String {
-        let header = includeHeader ? "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" : ""
+        let header = includeHeader ? Self.xmlDocumentHeader : ""
         let pad = String(repeating: "  ", count: max(0, depth))
         var attrs: [String] = []
 

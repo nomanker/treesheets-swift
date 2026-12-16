@@ -1396,8 +1396,7 @@ final class DesktopExportReloadAndR100Tests: XCTestCase {
         let exportedXMLURL = tempDir.appendingPathComponent("valid.xml")
         _ = try session.command("exportFile", args: ["format": "EXPXML", "path": exportedXMLURL.path])
         let xmlString = try String(contentsOf: exportedXMLURL, encoding: .utf8)
-        XCTAssertTrue(xmlString.hasPrefix("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<cell"))
-        XCTAssertFalse(xmlString.contains("<!DOCTYPE"), "R053: Exported XML must omit undeclared <!DOCTYPE cell>")
+        XCTAssertTrue(xmlString.hasPrefix(TreeSheetsExchange.xmlDocumentHeader + "<cell"))
         let reparsedXML = try TreeSheetsExchange.fromXML(xmlString)
         XCTAssertEqual(reparsedXML.root.grid?.cells[0].text, "姓名")
 

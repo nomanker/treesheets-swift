@@ -709,7 +709,8 @@ final class CoreOperationsTests: XCTestCase {
         let wideXML = try TreeSheetsExchange.fromXML("<grid><row><cell>A</cell></row><row><cell>B</cell><cell>C</cell></row></grid>")
         XCTAssertEqual(wideXML.root.grid?.cells.map(\.text), ["A", "", "B", "C"])
 
-        // R013 & R053: significant spaces round-trip in plain & rich XML cells + valid XML header
+        // R013 & C++ v2.24.14 DTD parity (`upstream/src/document.h:2197-2206`):
+        // significant spaces round-trip in plain & rich XML cells + exact C++ XML declaration & internal DTD header
         let spaced = "  North   office  "
         var richSheet = Sheet.makeEmpty(cols: 2, rows: 1)
         richSheet.root.grid!.cells[0].text = spaced
@@ -718,7 +719,7 @@ final class CoreOperationsTests: XCTestCase {
         richSheet.root.grid!.cells[1].runs = [TextRun(start: 2, length: 5, style: 1, color: 0x00ff00)]
         let exportedXML = TreeSheetsExchange.xml(richSheet.root, includeHeader: true)
         XCTAssertTrue(exportedXML.contains("<run stylebits=\"1\" colorfg=\"0x00FF00\">North</run>"))
-        XCTAssertFalse(exportedXML.contains("<!DOCTYPE")) // R053
+        XCTAssertTrue(exportedXML.hasPrefix(TreeSheetsExchange.xmlDocumentHeader))
         let roundTrippedXML = try TreeSheetsExchange.fromXML(exportedXML)
         XCTAssertEqual(roundTrippedXML.root.grid?.cells.map(\.text), [spaced, spaced])
         XCTAssertEqual(roundTrippedXML.root.grid?.cells[0].color, 0x123456)

@@ -183,6 +183,12 @@ struct WorkbenchDialogSheetView: View {
             workbench.focusActiveCanvas()
             return
         }
+        if wasCancelled, case .customizeShortcuts = dialog {
+            // `upstream/src/document.h:3005`: emit localized `"Keybinding cancelled."`.
+            workbench.cancelCustomizeShortcuts()
+            workbench.focusActiveCanvas()
+            return
+        }
         workbench.encryptedDialogErrorMessage = ""
         workbench.activeDialog = nil
         workbench.focusActiveCanvas()
@@ -1022,12 +1028,11 @@ struct WorkbenchDialogSheetView: View {
     private func submitNumberPrompt(kind: NumberPromptKind) {
         if let val = Int(textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)) {
             if kind == .defaultColumnWidth {
-                workbench.settings.defaultColumnWidth = max(5, min(1000, val))
-                workbench.savePreferences()
+                workbench.setDefaultColumnWidth(val)
             } else {
                 workbench.activeDocument?.printing.scaleWidthPixels = Double(max(0, min(5000, val)))
+                workbench.bumpRevision()
             }
-            workbench.bumpRevision()
             closeSheet()
         } else {
             errorBanner = "Enter a valid whole number."

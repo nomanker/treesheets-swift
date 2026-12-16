@@ -2049,9 +2049,10 @@ final class AgentSocketServer {
             guard let w = (args["width"] as? NSNumber)?.intValue else {
                 throw TreeSheetsError.invalidDimensions("Missing numeric width.")
             }
-            workbench.settings.defaultColumnWidth = max(5, min(1000, w))
-            workbench.savePreferences()
-            workbench.bumpRevision()
+            workbench.setDefaultColumnWidth(w)
+
+        case "cancelCustomizeShortcuts":
+            workbench.cancelCustomizeShortcuts()
 
         case "addScript":
             var urls: [URL] = []
@@ -2432,7 +2433,7 @@ final class AgentSocketServer {
             inspectedPath = nil
             let templateURL: URL
             if let existingFile = args["path"] as? String, !existingFile.isEmpty {
-                let u = URL(fileURLWithPath: existingFile).standardizedFileURL
+                let u = WorkbenchState.canonicalFileURL(URL(fileURLWithPath: existingFile))
                 workbench.addTemplateFile(at: u)
                 templateURL = u
             } else {
@@ -2441,6 +2442,73 @@ final class AgentSocketServer {
             }
             var state = buildStateInspection(inspectedPath: nil)
             state["templatePath"] = templateURL.path
+            return state
+
+        case "addTemplates":
+            inspectedPath = nil
+            var urls: [URL] = []
+            if let path = args["path"] as? String, !path.isEmpty {
+                urls.append(URL(fileURLWithPath: path))
+            }
+            if let paths = args["paths"] as? [String] {
+                urls.append(contentsOf: paths.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) })
+            }
+            let added = workbench.addTemplateFiles(at: urls)
+            var state = buildStateInspection(inspectedPath: nil)
+            state["addedCount"] = added
+            return state
+
+        case "openTemplates":
+            inspectedPath = nil
+            guard let paths = args["paths"] as? [String], !paths.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing template paths.")
+            }
+            let urls = paths.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) }
+            let opened = try workbench.openTemplates(at: urls)
+            var state = buildStateInspection(inspectedPath: nil)
+            state["openedTemplateCount"] = opened.count
+            return state
+
+        case "testAgentServerToggleCycle":
+            inspectedPath = nil
+            func findMenuChecked(_ menus: [[String: Any]], id targetID: String) -> Bool? {
+                for entry in menus {
+                    if (entry["id"] as? String) == targetID {
+                        return entry["checked"] as? Bool
+                    }
+                    if let sub = entry["items"] as? [[String: Any]], let hit = findMenuChecked(sub, id: targetID) {
+                        return hit
+                    }
+                }
+                return nil
+            }
+            let beforeRunning = workbench.agentServerRunning
+            let beforeChecked = findMenuChecked(AppMenuController.inspectMenuHierarchy(for: workbench), id: "AGENTSERVER") ?? false
+            workbench.runCommand("AGENTSERVER")
+            let afterStopStatus = workbench.statusMessage
+            let afterStopRunning = workbench.agentServerRunning
+            let afterStopChecked = findMenuChecked(AppMenuController.inspectMenuHierarchy(for: workbench), id: "AGENTSERVER") ?? false
+            workbench.runCommand("AGENTSERVER")
+            let afterStartStatus = workbench.statusMessage
+            let afterStartRunning = workbench.agentServerRunning
+            let afterStartChecked = findMenuChecked(AppMenuController.inspectMenuHierarchy(for: workbench), id: "AGENTSERVER") ?? false
+            let newSocketPath = workbench.agentServer.socketPath ?? ""
+            let newTokenPath = workbench.agentServer.tokenPath ?? ""
+            let newToken = workbench.agentServer.authToken
+            var state = buildStateInspection(inspectedPath: nil)
+            state["agentToggleAudit"] = [
+                "beforeRunning": beforeRunning,
+                "beforeChecked": beforeChecked,
+                "afterStopStatus": afterStopStatus,
+                "afterStopRunning": afterStopRunning,
+                "afterStopChecked": afterStopChecked,
+                "afterStartStatus": afterStartStatus,
+                "afterStartRunning": afterStartRunning,
+                "afterStartChecked": afterStartChecked,
+                "socketPath": newSocketPath,
+                "tokenPath": newTokenPath,
+                "token": newToken
+            ] as [String: Any]
             return state
 
         case "instantiateTemplate":
@@ -2505,7 +2573,12 @@ final class AgentSocketServer {
                 workbench.closeTabFromTabBar(docToClose, scriptedQuitResponses: responses)
             } else {
                 let response = args["response"] as? String
-                _ = workbench.closeDocument(docToClose, scriptedResponse: response)
+                let allowFallback = (args["allowFallback"] as? Bool) ?? true
+                _ = workbench.closeDocument(
+                    docToClose,
+                    allowQuitOrTutorialFallback: allowFallback,
+                    scriptedResponse: response
+                )
             }
 
         case "beginEdit":
@@ -3197,6 +3270,11 @@ final class AgentSocketServer {
                 "statusMessage": workbench.statusMessage,
                 "customColor": Int(workbench.settings.customColor),
                 "viewColors": viewColorsDict,
+                "defaultColumnWidth": workbench.settings.defaultColumnWidth,
+                "agentServerRunning": workbench.agentServerRunning,
+                "templates": workbench.settings.templates,
+                "userScripts": workbench.settings.userScripts,
+                "templatePickerInitialDirectory": workbench.templatePickerInitialDirectoryURL()?.path ?? NSNull(),
                 "activeDialog": activeDialogDict,
                 "dialogError": workbench.encryptedDialogErrorMessage,
                 "queuedRecoveryChoices": workbench.queuedRecoveryChoices
@@ -3397,7 +3475,9 @@ final class AgentSocketServer {
             "recentFiles": workbench.settings.recentFiles,
             "lastOpenDirectory": workbench.settings.lastOpenDirectory,
             "openPanelInitialDirectory": workbench.openPanelInitialDirectoryURL()?.path ?? NSNull(),
+            "templatePickerInitialDirectory": workbench.templatePickerInitialDirectoryURL()?.path ?? NSNull(),
             "exportPanelInitialDirectory": workbench.exportPanelInitialDirectoryURL(for: doc)?.path ?? NSNull(),
+            "agentServerRunning": workbench.agentServerRunning,
             "globalHotKeyRegistered": workbench.globalHotKeyController.isRegistered,
             "findMode": workbench.findMode?.rawValue ?? NSNull(),
             "inspectorOpen": workbench.inspectorOpen,
@@ -3410,6 +3490,7 @@ final class AgentSocketServer {
             "filteredRawPaths": (doc.filteredRaw ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
             "baseSize": workbench.settings.viewOptions.baseSize,
             "defaultBaseSize": workbench.settings.defaultBaseSize,
+            "defaultColumnWidth": workbench.settings.defaultColumnWidth,
             "roundness": workbench.settings.viewOptions.roundness,
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,

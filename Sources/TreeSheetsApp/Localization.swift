@@ -1046,7 +1046,11 @@ final class AppLocalization: ObservableObject {
         "Choose image file to save:": "选择要保存的图像文件：",
         "Export cancelled.": "已取消导出。",
         "Open file cancelled.": "已取消打开文件。",
-        "New file cancelled.": "已取消新建文件。"
+        "New file cancelled.": "已取消新建文件。",
+        "Please save the document first.": "请先保存文档。",
+        "Agent socket: %s": "Agent 套接字：%s",
+        "Agent socket closed": "Agent 套接字已关闭",
+        "Keybinding cancelled.": "已取消快捷键设置。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1580,7 +1584,11 @@ final class AppLocalization: ObservableObject {
         "Choose image file to save:": "選擇要儲存的影像檔案：",
         "Export cancelled.": "已取消輸出。",
         "Open file cancelled.": "已取消打開檔案。",
-        "New file cancelled.": "已取消新建檔案。"
+        "New file cancelled.": "已取消新建檔案。",
+        "Please save the document first.": "請先儲存文件。",
+        "Agent socket: %s": "Agent 通訊端：%s",
+        "Agent socket closed": "Agent 通訊端已關閉",
+        "Keybinding cancelled.": "已取消快捷鍵設定。"
     ]
 }
 

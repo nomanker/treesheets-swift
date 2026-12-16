@@ -470,12 +470,19 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             menuItem.state = (workbench.activeDocument?.id == tabID) ? .on : .off
         }
 
+        if cmd == "DETTEMPLATE" {
+            return !workbench.settings.templates.isEmpty
+        }
+        if cmd == "DETSCRIPT" {
+            return !workbench.settings.userScripts.isEmpty
+        }
+
         guard let doc = workbench.activeDocument else {
-            return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "DETTEMPLATE", "ABOUT", "CHECKUPDATES",
+            return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "ABOUT", "CHECKUPDATES",
                     "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES",
                     "TUTORIALWEBPAGE", "SCRIPTREFERENCE", "CUSTKEY", "SETLANG", "SELECT_FONT",
                     "SET_FIXED_FONT", "COLORS", "DEFAULTMAXCOLWIDTH", "RESETPERSPECTIVE",
-                    "ADDSCRIPT", "DETSCRIPT"].contains(cmd)
+                    "ADDSCRIPT"].contains(cmd)
                 || Self.globalOptionToggleCommands.contains(cmd)
                 || cmd.hasPrefix("example:")
                 || cmd.hasPrefix("template:")
@@ -563,10 +570,6 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return doc.filtered != nil
         case "CLOSESPLIT":
             return (workbench.tabLayout?.groups.count ?? 1) > 1
-        case "DETTEMPLATE":
-            return !workbench.settings.templates.isEmpty
-        case "DETSCRIPT":
-            return !workbench.settings.userScripts.isEmpty
         case "SPLITCELL":
             return doc.one != nil && doc.editing != nil
         case "LINK", "LINKREV":
