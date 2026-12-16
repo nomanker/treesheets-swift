@@ -1325,7 +1325,23 @@ final class AppLocalization: ObservableObject {
         "Version": "版本",
         "Restore saved metadata for this script": "恢复该脚本已保存的元数据",
         "Save updated metadata to this script manifest": "将更新后的元数据保存到该脚本清单",
-        "Updated script metadata for %s.": "已更新脚本“%s”的元数据。"
+        "Updated script metadata for %s.": "已更新脚本“%s”的元数据。",
+        "Edit Metal Shader": "编辑 Metal 着色器",
+        "Metal Shader Source": "Metal 着色器源码",
+        "Edit the Metal Shading Language fragment shader for this transition": "编辑此过渡效果的 Metal 着色语言片段着色器",
+        "Shader OK": "着色器正常",
+        "Save & Compile": "保存并编译",
+        "Save Metal shader source and compile live on GPU": "保存 Metal 着色器源码并在 GPU 上实时编译",
+        "Saved and compiled shader for %s.": "已保存并编译“%s”的着色器。",
+        "Saved shader for %s (compile error detected).": "已保存“%s”的着色器（检测到编译错误）。",
+        "Edit Lobster Script": "编辑 Lobster 脚本",
+        "Lobster Script Source": "Lobster 脚本源码",
+        "Edit the Lobster source code for this script plugin": "编辑此脚本插件的 Lobster 源码",
+        "Save Script": "保存脚本",
+        "Save updated Lobster script source to disk": "将更新后的 Lobster 脚本源码保存到磁盘",
+        "Save & Run": "保存并运行",
+        "Save updated Lobster script source and run it on the active sheet": "保存更新后的 Lobster 脚本源码并立即在当前工作表上运行",
+        "Saved script source for %s.": "已保存脚本“%s”的源码。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -2129,7 +2145,23 @@ final class AppLocalization: ObservableObject {
         "Version": "版本",
         "Restore saved metadata for this script": "還原此腳本已儲存的中繼資料",
         "Save updated metadata to this script manifest": "將更新後的中繼資料儲存至此腳本清單",
-        "Updated script metadata for %s.": "已更新腳本「%s」的中繼資料。"
+        "Updated script metadata for %s.": "已更新腳本「%s」的中繼資料。",
+        "Edit Metal Shader": "編輯 Metal 著色器",
+        "Metal Shader Source": "Metal 著色器原始碼",
+        "Edit the Metal Shading Language fragment shader for this transition": "編輯此過渡效果的 Metal 著色語言片段著色器",
+        "Shader OK": "著色器正常",
+        "Save & Compile": "儲存並編譯",
+        "Save Metal shader source and compile live on GPU": "儲存 Metal 著色器原始碼並在 GPU 上即時編譯",
+        "Saved and compiled shader for %s.": "已儲存並編譯「%s」的著色器。",
+        "Saved shader for %s (compile error detected).": "已儲存「%s」的著色器（偵測到編譯錯誤）。",
+        "Edit Lobster Script": "編輯 Lobster 腳本",
+        "Lobster Script Source": "Lobster 腳本原始碼",
+        "Edit the Lobster source code for this script plugin": "編輯此腳本外掛的 Lobster 原始碼",
+        "Save Script": "儲存腳本",
+        "Save updated Lobster script source to disk": "將更新後的 Lobster 腳本原始碼儲存至磁碟",
+        "Save & Run": "儲存並執行",
+        "Save updated Lobster script source and run it on the active sheet": "儲存更新後的 Lobster 腳本原始碼並立即在目前工作表上執行",
+        "Saved script source for %s.": "已儲存腳本「%s」的原始碼。"
     ]
 }
 

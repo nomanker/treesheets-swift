@@ -1874,3 +1874,483 @@ public enum HierarchyTransitionPluginLoader {
         return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
     }
 }
+
+// MARK: - Atomic User Transition Parameter & Metal Shader Editor (`TransitionPluginEditor`)
+
+public enum TransitionPluginEditError: LocalizedError, Equatable {
+    case builtInTransitionProtected(String)
+    case transitionNotFound(String)
+    case shaderFileNotFound(String)
+    case invalidSettings(String)
+    case invalidSource(String)
+    case symlinkOrEscapeRejected(String)
+    case invalidManifest(String)
+    case writeFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .builtInTransitionProtected(let msg),
+             .transitionNotFound(let msg),
+             .shaderFileNotFound(let msg),
+             .invalidSettings(let msg),
+             .invalidSource(let msg),
+             .symlinkOrEscapeRejected(let msg),
+             .invalidManifest(let msg),
+             .writeFailed(let msg):
+            return msg
+        }
+    }
+}
+
+public struct UpdatedTransitionPluginSummary: Sendable, Equatable {
+    public let id: String
+    public let displayName: String
+    public let duration: TimeInterval
+    public let basePreset: String
+    public let respectsReduceMotion: Bool
+    public let manifestURL: URL
+
+    public init(
+        id: String,
+        displayName: String,
+        duration: TimeInterval,
+        basePreset: String,
+        respectsReduceMotion: Bool,
+        manifestURL: URL
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.duration = duration
+        self.basePreset = basePreset
+        self.respectsReduceMotion = respectsReduceMotion
+        self.manifestURL = manifestURL
+    }
+}
+
+/// Safely and atomically edits user `"kind": "transition"` plugin manifests and custom `.metal` shaders
+/// strictly inside `<userDataDirectory>/plugins/`, enforcing built-in protection, lexical + component-walk
+/// symlink + real-path containment, and size limits (<= 256 KiB).
+public enum TransitionPluginEditor {
+    public static let minDuration: TimeInterval = 0.15
+    public static let maxDuration: TimeInterval = 1.20
+    public static let maxShaderFileBytes: Int = 256 * 1024
+
+    public static let basePresetOptions: [(id: String, titleKey: String)] = [
+        (SpatialGatherTransitionPlugin.pluginID, "Spatial Gather & Disperse"),
+        (HeroZoomMorphTransitionPlugin.pluginID, "Hero Zoom Morph"),
+        (SpatialDepthTransitionPlugin.pluginID, "Spatial Depth"),
+        (CrossfadeTransitionPlugin.pluginID, "Gentle Crossfade"),
+        (RadialIrisTransitionPlugin.pluginID, "Radial Spotlight Iris")
+    ]
+
+    public static func normalizeBasePreset(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed {
+        case SpatialGatherTransitionPlugin.pluginID:
+            return SpatialGatherTransitionPlugin.pluginID
+        case HeroZoomMorphTransitionPlugin.pluginID:
+            return HeroZoomMorphTransitionPlugin.pluginID
+        case SpatialDepthTransitionPlugin.pluginID:
+            return SpatialDepthTransitionPlugin.pluginID
+        case CrossfadeTransitionPlugin.pluginID, "gentleCrossfade":
+            return CrossfadeTransitionPlugin.pluginID
+        case RadialIrisTransitionPlugin.pluginID:
+            return RadialIrisTransitionPlugin.pluginID
+        default:
+            return nil
+        }
+    }
+
+    @discardableResult
+    public static func updateUserTransitionSettings(
+        pluginID rawPluginID: String,
+        displayName rawDisplayName: String,
+        duration rawDuration: TimeInterval,
+        basePreset rawBasePreset: String,
+        respectsReduceMotion: Bool,
+        pluginsDirectory: URL,
+        registry: HierarchyTransitionRegistry = .shared
+    ) throws -> UpdatedTransitionPluginSummary {
+        let trimmedID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw TransitionPluginEditError.transitionNotFound("Transition plugin ID must not be empty.")
+        }
+
+        if HierarchyTransitionRegistry.builtInIDs.contains(trimmedID) {
+            throw TransitionPluginEditError.builtInTransitionProtected(
+                "Built-in transition '\(trimmedID)' cannot be modified directly. Duplicate it to customize."
+            )
+        }
+
+        let trimmedDisplayName = rawDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDisplayName.isEmpty else {
+            throw TransitionPluginEditError.invalidSettings("Transition displayName must not be empty.")
+        }
+
+        guard rawDuration.isFinite && rawDuration >= minDuration && rawDuration <= maxDuration else {
+            throw TransitionPluginEditError.invalidSettings(
+                "Transition duration must be between \(minDuration)s and \(maxDuration)s (got \(rawDuration))."
+            )
+        }
+        let roundedDuration = (rawDuration * 100.0).rounded() / 100.0
+
+        guard let canonicalPreset = normalizeBasePreset(rawBasePreset) else {
+            throw TransitionPluginEditError.invalidSettings(
+                "Invalid basePreset '\(rawBasePreset)'. Expected one of: spatialGather, heroZoom, spatialDepth, crossfade, radialIris."
+            )
+        }
+
+        let (manifestStd, existingDict) = try resolveAndLoadValidatedManifest(
+            pluginID: trimmedID,
+            pluginsDirectory: pluginsDirectory,
+            registry: registry
+        )
+
+        var manifestDict = existingDict
+        manifestDict["displayName"] = trimmedDisplayName
+        manifestDict["duration"] = roundedDuration
+        manifestDict["basePreset"] = canonicalPreset
+        manifestDict["respectsReduceMotion"] = respectsReduceMotion
+
+        var encodedData: Data
+        do {
+            encodedData = try JSONSerialization.data(
+                withJSONObject: manifestDict,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            encodedData.append(0x0A)
+        } catch {
+            throw TransitionPluginEditError.writeFailed(
+                "Could not encode updated transition manifest: \(error.localizedDescription)"
+            )
+        }
+
+        do {
+            try encodedData.write(to: manifestStd, options: .atomic)
+        } catch {
+            throw TransitionPluginEditError.writeFailed(
+                "Could not write updated transition manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        return UpdatedTransitionPluginSummary(
+            id: trimmedID,
+            displayName: trimmedDisplayName,
+            duration: roundedDuration,
+            basePreset: canonicalPreset,
+            respectsReduceMotion: respectsReduceMotion,
+            manifestURL: manifestStd
+        )
+    }
+
+    /// Reads the custom `.metal` fragment shader source of a user transition plugin strictly inside
+    /// `<userDataDirectory>/plugins/`, enforcing built-in protection, symlink/containment guards,
+    /// and a 256 KiB size cap.
+    public static func readUserShaderSource(
+        pluginID rawPluginID: String,
+        pluginsDirectory: URL,
+        registry: HierarchyTransitionRegistry = .shared
+    ) throws -> (url: URL, entryPoint: String, source: String) {
+        let resolved = try resolveValidatedShaderFile(
+            pluginID: rawPluginID,
+            pluginsDirectory: pluginsDirectory,
+            registry: registry
+        )
+
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: resolved.shaderURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            throw TransitionPluginEditError.shaderFileNotFound(
+                "Shader file does not exist: \(resolved.shaderURL.lastPathComponent)"
+            )
+        }
+
+        if let attrs = try? fm.attributesOfItem(atPath: resolved.shaderURL.path),
+           let fileSize = (attrs[.size] as? NSNumber)?.intValue,
+           fileSize > maxShaderFileBytes {
+            throw TransitionPluginEditError.invalidSource(
+                "Shader file '\(resolved.shaderURL.lastPathComponent)' exceeds the 256 KiB limit (\(fileSize) bytes)."
+            )
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: resolved.shaderURL)
+        } catch {
+            throw TransitionPluginEditError.invalidSource(
+                "Could not read shader file '\(resolved.shaderURL.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        guard data.count <= maxShaderFileBytes else {
+            throw TransitionPluginEditError.invalidSource(
+                "Shader file '\(resolved.shaderURL.lastPathComponent)' exceeds the 256 KiB limit (\(data.count) bytes)."
+            )
+        }
+
+        guard let source = String(data: data, encoding: .utf8) else {
+            throw TransitionPluginEditError.invalidSource(
+                "Shader file '\(resolved.shaderURL.lastPathComponent)' is not valid UTF-8 text."
+            )
+        }
+
+        return (url: resolved.shaderURL, entryPoint: resolved.entryPoint, source: source)
+    }
+
+    /// Atomically writes updated `.metal` fragment shader source for a user transition plugin inside
+    /// `<userDataDirectory>/plugins/` and immediately validates it on the Metal compiler, returning any
+    /// compiler diagnostic (`nil` if valid).
+    @discardableResult
+    public static func updateUserShaderSource(
+        pluginID rawPluginID: String,
+        source: String,
+        pluginsDirectory: URL,
+        registry: HierarchyTransitionRegistry = .shared
+    ) throws -> (url: URL, compileError: String?) {
+        let resolved = try resolveValidatedShaderFile(
+            pluginID: rawPluginID,
+            pluginsDirectory: pluginsDirectory,
+            registry: registry
+        )
+
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TransitionPluginEditError.invalidSource("Metal shader source must not be empty.")
+        }
+
+        let data = Data(source.utf8)
+        guard data.count <= maxShaderFileBytes else {
+            throw TransitionPluginEditError.invalidSource(
+                "Metal shader source exceeds the 256 KiB limit (\(data.count) bytes)."
+            )
+        }
+
+        do {
+            try data.write(to: resolved.shaderURL, options: .atomic)
+        } catch {
+            throw TransitionPluginEditError.writeFailed(
+                "Could not write shader file '\(resolved.shaderURL.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        let compileError = TreeSheetsMetalShaders.validateCustomTransitionShader(
+            source: source,
+            entryPoint: resolved.entryPoint
+        )
+        return (url: resolved.shaderURL, compileError: compileError)
+    }
+
+    private static func resolveAndLoadValidatedManifest(
+        pluginID trimmedID: String,
+        pluginsDirectory: URL,
+        registry: HierarchyTransitionRegistry
+    ) throws -> (manifestURL: URL, manifestDict: [String: Any]) {
+        guard !trimmedID.isEmpty else {
+            throw TransitionPluginEditError.transitionNotFound("Transition plugin ID must not be empty.")
+        }
+
+        if HierarchyTransitionRegistry.builtInIDs.contains(trimmedID) {
+            throw TransitionPluginEditError.builtInTransitionProtected(
+                "Built-in transition '\(trimmedID)' cannot be modified directly. Duplicate it to customize."
+            )
+        }
+
+        guard let rawManifestURL = registry.userPluginManifestURL(for: trimmedID) else {
+            throw TransitionPluginEditError.transitionNotFound("Transition plugin '\(trimmedID)' not found.")
+        }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var rootIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            throw TransitionPluginEditError.symlinkOrEscapeRejected(
+                "Plugins directory does not exist: \(pluginsRootStd.path)"
+            )
+        }
+
+        let manifestStd = rawManifestURL.standardizedFileURL
+        try validatePathContainedWithoutSymlinks(
+            candidateStd: manifestStd,
+            pluginsRootStd: pluginsRootStd,
+            kindLabel: "transition manifest",
+            fm: fm
+        )
+
+        var manifestIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir), !manifestIsDir.boolValue else {
+            throw TransitionPluginEditError.transitionNotFound(
+                "Transition manifest file does not exist: \(manifestStd.lastPathComponent)"
+            )
+        }
+
+        let existingData: Data
+        do {
+            existingData = try Data(contentsOf: manifestStd)
+        } catch {
+            throw TransitionPluginEditError.invalidManifest(
+                "Could not read transition manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        let parsedObject: Any
+        do {
+            parsedObject = try JSONSerialization.jsonObject(with: existingData, options: [])
+        } catch {
+            throw TransitionPluginEditError.invalidManifest(
+                "Malformed JSON in transition manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        guard let manifestDict = parsedObject as? [String: Any] else {
+            throw TransitionPluginEditError.invalidManifest(
+                "Malformed transition manifest '\(manifestStd.lastPathComponent)': expected a JSON object."
+            )
+        }
+
+        if let rawKind = manifestDict["kind"] as? String {
+            let normalizedKind = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalizedKind.isEmpty && normalizedKind != "transition" {
+                throw TransitionPluginEditError.invalidManifest(
+                    "Manifest '\(manifestStd.lastPathComponent)' is not a transition plugin."
+                )
+            }
+        } else if manifestDict["kind"] != nil && !(manifestDict["kind"] is NSNull) {
+            throw TransitionPluginEditError.invalidManifest(
+                "Manifest '\(manifestStd.lastPathComponent)' has invalid 'kind'."
+            )
+        }
+
+        return (manifestURL: manifestStd, manifestDict: manifestDict)
+    }
+
+    private static func resolveValidatedShaderFile(
+        pluginID rawPluginID: String,
+        pluginsDirectory: URL,
+        registry: HierarchyTransitionRegistry
+    ) throws -> (manifestURL: URL, shaderURL: URL, entryPoint: String) {
+        let trimmedID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (manifestStd, manifestDict) = try resolveAndLoadValidatedManifest(
+            pluginID: trimmedID,
+            pluginsDirectory: pluginsDirectory,
+            registry: registry
+        )
+
+        guard let rawShaderFile = manifestDict["shaderFile"] as? String else {
+            throw TransitionPluginEditError.shaderFileNotFound(
+                "Transition plugin '\(trimmedID)' does not declare a custom .metal shader file."
+            )
+        }
+        let shaderRel = rawShaderFile.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !shaderRel.isEmpty else {
+            throw TransitionPluginEditError.shaderFileNotFound(
+                "Transition plugin '\(trimmedID)' has an empty 'shaderFile'."
+            )
+        }
+        if (shaderRel as NSString).isAbsolutePath || shaderRel.hasPrefix("/") || shaderRel.hasPrefix("~") {
+            throw TransitionPluginEditError.symlinkOrEscapeRejected(
+                "Refusing shaderFile '\(shaderRel)': path must be relative to the plugin directory."
+            )
+        }
+        guard shaderRel.lowercased().hasSuffix(".metal") else {
+            throw TransitionPluginEditError.invalidManifest(
+                "Transition plugin '\(trimmedID)' shaderFile '\(shaderRel)' must be a .metal file."
+            )
+        }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        let pluginDirStd = manifestStd.deletingLastPathComponent().standardizedFileURL
+        let shaderStd = pluginDirStd.appendingPathComponent(shaderRel).standardizedFileURL
+
+        guard isStrictlyInside(candidate: shaderStd, directory: pluginDirStd) else {
+            throw TransitionPluginEditError.symlinkOrEscapeRejected(
+                "Refusing shaderFile '\(shaderRel)': path escapes plugin directory."
+            )
+        }
+
+        try validatePathContainedWithoutSymlinks(
+            candidateStd: shaderStd,
+            pluginsRootStd: pluginsRootStd,
+            kindLabel: "transition shader",
+            fm: fm
+        )
+
+        let pluginDirReal = pluginDirStd.resolvingSymlinksInPath().standardizedFileURL
+        let shaderReal = shaderStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: shaderReal, directory: pluginDirReal) else {
+            throw TransitionPluginEditError.symlinkOrEscapeRejected(
+                "Refusing shaderFile '\(shaderRel)': resolved path escapes plugin directory."
+            )
+        }
+
+        let entryPoint = (manifestDict["fragmentFunction"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
+            ?? "ts_custom_transition_fragment"
+
+        return (manifestURL: manifestStd, shaderURL: shaderStd, entryPoint: entryPoint)
+    }
+
+    private static func validatePathContainedWithoutSymlinks(
+        candidateStd: URL,
+        pluginsRootStd: URL,
+        kindLabel: String,
+        fm: FileManager
+    ) throws {
+        guard isStrictlyInside(candidate: candidateStd, directory: pluginsRootStd) else {
+            throw TransitionPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to access \(kindLabel) outside plugins directory."
+            )
+        }
+
+        let rootPrefix = pluginsRootStd.path.hasSuffix("/") ? pluginsRootStd.path : pluginsRootStd.path + "/"
+        let relativePath = String(candidateStd.path.dropFirst(rootPrefix.count))
+        let relativeComponents = relativePath.split(separator: "/").map(String.init)
+        guard !relativeComponents.isEmpty else {
+            throw TransitionPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to access invalid \(kindLabel) path."
+            )
+        }
+
+        var walkURL = pluginsRootStd
+        for component in relativeComponents {
+            walkURL = walkURL.appendingPathComponent(component)
+            if isSymbolicLink(atPath: walkURL.path, fm: fm) {
+                throw TransitionPluginEditError.symlinkOrEscapeRejected(
+                    "Refusing to access symlinked \(kindLabel) or directory '\(component)'."
+                )
+            }
+        }
+
+        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
+        let candidateReal = candidateStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: candidateReal, directory: pluginsRootReal) else {
+            throw TransitionPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to access \(kindLabel) whose resolved path escapes plugins directory."
+            )
+        }
+    }
+
+    private static func isSymbolicLink(atPath path: String, fm: FileManager) -> Bool {
+        if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil {
+            return true
+        }
+        if let attrs = try? fm.attributesOfItem(atPath: path),
+           let type = attrs[.type] as? FileAttributeType,
+           type == .typeSymbolicLink {
+            return true
+        }
+        return false
+    }
+
+    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
+        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        let candPath = candidate.path
+        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
+    }
+}

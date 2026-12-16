@@ -4007,6 +4007,97 @@ final class AgentSocketServer {
             ] as [String: Any]
             return state
 
+        case "readUserTransitionShaderSource":
+            let transitionID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transitionID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing transition plugin 'id'.")
+            }
+            let loaded = try workbench.readUserTransitionShaderSource(pluginID: transitionID)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["shaderSource"] = [
+                "id": transitionID,
+                "url": loaded.url.path,
+                "entryPoint": loaded.entryPoint,
+                "source": loaded.source,
+                "compileError": workbench.pluginShaderErrorsByID[transitionID] ?? NSNull()
+            ] as [String: Any]
+            return state
+
+        case "updateUserTransitionShaderSource":
+            let transitionID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transitionID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing transition plugin 'id'.")
+            }
+            guard let source = args["source"] as? String else {
+                throw TreeSheetsError.invalidDimensions("Missing string 'source' for transition shader.")
+            }
+            let compileError = try workbench.updateUserTransitionShaderSource(
+                pluginID: transitionID,
+                source: source
+            )
+            let resolvedURL = (try? workbench.readUserTransitionShaderSource(pluginID: transitionID).url.path)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["updatedShader"] = [
+                "id": transitionID,
+                "url": resolvedURL ?? NSNull(),
+                "compileError": compileError ?? NSNull(),
+                "ok": compileError == nil
+            ] as [String: Any]
+            return state
+
+        case "readUserScriptSource":
+            let scriptID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !scriptID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
+            }
+            let loaded = try workbench.readUserScriptSource(pluginID: scriptID)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["scriptSource"] = [
+                "id": scriptID,
+                "url": loaded.url.path,
+                "source": loaded.source
+            ] as [String: Any]
+            return state
+
+        case "updateUserScriptSource":
+            let scriptID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !scriptID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
+            }
+            guard let source = args["source"] as? String else {
+                throw TreeSheetsError.invalidDimensions("Missing string 'source' for script plugin.")
+            }
+            let runImmediately: Bool
+            if let explicitRun = args["runImmediately"] as? Bool {
+                runImmediately = explicitRun
+            } else if args["runImmediately"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid boolean 'runImmediately' value.")
+            } else {
+                runImmediately = false
+            }
+            let savedURL = try workbench.updateUserScriptSource(
+                pluginID: scriptID,
+                source: source,
+                runImmediately: false
+            )
+            var scriptOutput: String? = nil
+            if runImmediately {
+                scriptOutput = try await workbench.runScriptPlugin(id: scriptID)
+                workbench.bumpRevision()
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["updatedScriptSource"] = [
+                "id": scriptID,
+                "url": savedURL.path,
+                "ranImmediately": runImmediately,
+                "scriptResult": scriptOutput ?? NSNull()
+            ] as [String: Any]
+            return state
+
         case "openCustomizeShortcutsForPlugin":
             let resolvedCommandID: String?
             if let explicitCmd = (args["commandID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -4887,6 +4978,7 @@ final class AgentSocketServer {
                         "respectsReduceMotion": plugin.respectsReduceMotionByFallingBackToCrossfade,
                         "isBuiltIn": isBuiltIn,
                         "canCustomizeTransition": !isBuiltIn,
+                        "canEditMetalShader": !isBuiltIn && plugin.customFragmentShaderSource != nil,
                         "hasCustomMetal": plugin.customFragmentShaderSource != nil,
                         "shaderError": workbench.pluginShaderErrorsByID[plugin.id] ?? NSNull(),
                         "active": workbench.settings.hierarchyTransitionPluginID == plugin.id,
@@ -4909,6 +5001,7 @@ final class AgentSocketServer {
                         "enabled": workbench.isScriptPluginEnabled(plugin.id),
                         "canRun": workbench.activeDocument != nil && workbench.isScriptPluginEnabled(plugin.id),
                         "canCustomizeScript": true,
+                        "canEditScriptSource": true,
                         "shortcut": boundShortcut,
                         "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
                     ]
@@ -4945,6 +5038,12 @@ final class AgentSocketServer {
                 info["customizeColorsLabel"] = workbench.localization.tr("Customize Colors")
                 info["customizeTransitionLabel"] = workbench.localization.tr("Customize Transition")
                 info["customizeScriptLabel"] = workbench.localization.tr("Customize Script")
+                info["editMetalShaderLabel"] = workbench.localization.tr("Edit Metal Shader")
+                info["shaderOKBadge"] = workbench.localization.tr("Shader OK")
+                info["saveAndCompileLabel"] = workbench.localization.tr("Save & Compile")
+                info["editLobsterScriptLabel"] = workbench.localization.tr("Edit Lobster Script")
+                info["saveScriptLabel"] = workbench.localization.tr("Save Script")
+                info["saveAndRunLabel"] = workbench.localization.tr("Save & Run")
                 info["descriptionLabel"] = workbench.localization.tr("Description")
                 info["authorLabel"] = workbench.localization.tr("Author")
                 info["versionLabel"] = workbench.localization.tr("Version")

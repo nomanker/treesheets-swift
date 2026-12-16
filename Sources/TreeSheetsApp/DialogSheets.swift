@@ -117,12 +117,20 @@ struct WorkbenchDialogSheetView: View {
     @State private var transitionEditBasePreset: String = SpatialGatherTransitionPlugin.pluginID
     @State private var transitionEditRespectsReduceMotion: Bool = true
     @State private var transitionEditError: String = ""
+    @State private var showTransitionShaderEditor: Bool = false
+    @State private var transitionShaderSourceDraft: String = ""
+    @State private var transitionShaderEntryPoint: String = ""
+    @State private var transitionShaderCompileError: String? = nil
+    @State private var transitionShaderStatusError: String = ""
     @State private var editingScriptPluginID: String? = nil
     @State private var scriptEditDisplayName: String = ""
     @State private var scriptEditDescription: String = ""
     @State private var scriptEditAuthor: String = ""
     @State private var scriptEditVersion: String = ""
     @State private var scriptEditError: String = ""
+    @State private var showScriptSourceEditor: Bool = false
+    @State private var scriptSourceDraft: String = ""
+    @State private var scriptSourceStatusError: String = ""
     @State private var quickJumpQuery: String = ""
     @State private var quickJumpSelectedIndex: Int = 0
     @State private var errorBanner: String = ""
@@ -352,8 +360,10 @@ struct WorkbenchDialogSheetView: View {
             themeEditError = ""
             editingTransitionPluginID = nil
             transitionEditError = ""
+            resetInlineTransitionShaderEditorState()
             editingScriptPluginID = nil
             scriptEditError = ""
+            resetInlineScriptSourceEditorState()
             resetNewPluginCreator(collapse: true)
         case .quickJump(let initialQuery):
             quickJumpQuery = initialQuery
@@ -1486,9 +1496,11 @@ struct WorkbenchDialogSheetView: View {
                                                 if editingTransitionPluginID == plugin.id {
                                                     editingTransitionPluginID = nil
                                                     transitionEditError = ""
+                                                    resetInlineTransitionShaderEditorState()
                                                 } else {
                                                     loadInlineTransitionEditorValues(for: plugin)
                                                     transitionEditError = ""
+                                                    resetInlineTransitionShaderEditorState()
                                                     editingTransitionPluginID = plugin.id
                                                 }
                                             } label: {
@@ -1700,9 +1712,11 @@ struct WorkbenchDialogSheetView: View {
                                             if editingScriptPluginID == plugin.id {
                                                 editingScriptPluginID = nil
                                                 scriptEditError = ""
+                                                resetInlineScriptSourceEditorState()
                                             } else {
                                                 loadInlineScriptEditorValues(for: plugin)
                                                 scriptEditError = ""
+                                                resetInlineScriptSourceEditorState()
                                                 editingScriptPluginID = plugin.id
                                             }
                                         } label: {
@@ -2930,6 +2944,7 @@ struct WorkbenchDialogSheetView: View {
                 Button(localization.tr("Cancel")) {
                     editingTransitionPluginID = nil
                     transitionEditError = ""
+                    resetInlineTransitionShaderEditorState()
                 }
                 .controlSize(.small)
                 .accessibilityLabel(localization.tr("Cancel"))
@@ -2942,6 +2957,125 @@ struct WorkbenchDialogSheetView: View {
                 .accessibilityLabel(localization.tr("Save"))
                 .accessibilityHint(localization.tr("Save updated settings to this transition manifest"))
             }
+
+            if plugin.customFragmentShaderSource != nil {
+                let effectiveShaderError = transitionShaderCompileError ?? workbench.pluginShaderErrorsByID[plugin.id]
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        toggleInlineTransitionShaderEditor(for: plugin)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: showTransitionShaderEditor ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(WorkbenchPalette.secondary)
+                            Text(localization.tr("Edit Metal Shader"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(WorkbenchPalette.text)
+                            if let shaderErr = effectiveShaderError {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(localization.tr("Shader Error"))
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .foregroundStyle(Color.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                                .help(shaderErr)
+                            } else {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(localization.tr("Shader OK"))
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .foregroundStyle(Color.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                            }
+                            Spacer(minLength: 8)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(localization.tr("Edit Metal Shader"))
+                    .accessibilityHint(localization.tr("Edit the Metal Shading Language fragment shader for this transition"))
+
+                    if showTransitionShaderEditor {
+                        TextEditor(text: $transitionShaderSourceDraft)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(height: 140)
+                            .scrollContentBackground(.hidden)
+                            .padding(4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(WorkbenchPalette.chrome)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(
+                                        effectiveShaderError != nil
+                                            ? Color.orange.opacity(0.65)
+                                            : WorkbenchPalette.line.opacity(0.85),
+                                        lineWidth: 1
+                                    )
+                            )
+                            .accessibilityLabel(localization.tr("Metal Shader Source"))
+                            .accessibilityHint(localization.tr("Edit the Metal Shading Language fragment shader for this transition"))
+
+                        if let shaderErr = effectiveShaderError {
+                            Text(shaderErr)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(Color.orange)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .help(shaderErr)
+                        }
+
+                        if !transitionShaderStatusError.isEmpty {
+                            Text(transitionShaderStatusError)
+                                .font(.caption)
+                                .foregroundStyle(Color.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        HStack(spacing: 8) {
+                            if !transitionShaderEntryPoint.isEmpty {
+                                Text(transitionShaderEntryPoint)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(WorkbenchPalette.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 8)
+                            if plugin.defaultDuration > 0.001 {
+                                Button {
+                                    errorBanner = ""
+                                    _ = workbench.previewTransitionPlugin(id: plugin.id)
+                                } label: {
+                                    Label(localization.tr("Preview"), systemImage: "play.fill")
+                                }
+                                .controlSize(.small)
+                                .disabled(workbench.activeDocument == nil)
+                                .accessibilityLabel(
+                                    localization.tr("Preview %s").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                )
+                                .accessibilityHint(localization.tr("Preview"))
+                            }
+                            Button(localization.tr("Save & Compile")) {
+                                saveAndCompileInlineTransitionShader(for: plugin)
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityLabel(localization.tr("Save & Compile"))
+                            .accessibilityHint(localization.tr("Save Metal shader source and compile live on GPU"))
+                        }
+                    }
+                }
+            }
         }
         .padding(10)
         .background(
@@ -2952,6 +3086,47 @@ struct WorkbenchDialogSheetView: View {
             RoundedRectangle(cornerRadius: 7)
                 .stroke(WorkbenchPalette.line.opacity(0.85), lineWidth: 1)
         )
+    }
+
+    private func resetInlineTransitionShaderEditorState() {
+        showTransitionShaderEditor = false
+        transitionShaderSourceDraft = ""
+        transitionShaderEntryPoint = ""
+        transitionShaderCompileError = nil
+        transitionShaderStatusError = ""
+    }
+
+    private func toggleInlineTransitionShaderEditor(for plugin: any HierarchyTransitionPlugin) {
+        if showTransitionShaderEditor {
+            showTransitionShaderEditor = false
+            transitionShaderStatusError = ""
+            return
+        }
+        transitionShaderStatusError = ""
+        do {
+            let loaded = try workbench.readUserTransitionShaderSource(pluginID: plugin.id)
+            transitionShaderSourceDraft = loaded.source
+            transitionShaderEntryPoint = loaded.entryPoint
+            transitionShaderCompileError = workbench.pluginShaderErrorsByID[plugin.id]
+            showTransitionShaderEditor = true
+        } catch {
+            transitionShaderStatusError = error.localizedDescription
+            showTransitionShaderEditor = true
+        }
+    }
+
+    private func saveAndCompileInlineTransitionShader(for plugin: any HierarchyTransitionPlugin) {
+        transitionShaderStatusError = ""
+        errorBanner = ""
+        do {
+            let compileErr = try workbench.updateUserTransitionShaderSource(
+                pluginID: plugin.id,
+                source: transitionShaderSourceDraft
+            )
+            transitionShaderCompileError = compileErr
+        } catch {
+            transitionShaderStatusError = error.localizedDescription
+        }
     }
 
     private func loadInlineTransitionEditorValues(for plugin: any HierarchyTransitionPlugin) {
@@ -2978,6 +3153,7 @@ struct WorkbenchDialogSheetView: View {
                 respectsReduceMotion: transitionEditRespectsReduceMotion
             )
             editingTransitionPluginID = nil
+            resetInlineTransitionShaderEditorState()
         } catch {
             transitionEditError = error.localizedDescription
         }
@@ -3060,6 +3236,7 @@ struct WorkbenchDialogSheetView: View {
                 Button(localization.tr("Cancel")) {
                     editingScriptPluginID = nil
                     scriptEditError = ""
+                    resetInlineScriptSourceEditorState()
                 }
                 .controlSize(.small)
                 .accessibilityLabel(localization.tr("Cancel"))
@@ -3072,6 +3249,76 @@ struct WorkbenchDialogSheetView: View {
                 .accessibilityLabel(localization.tr("Save"))
                 .accessibilityHint(localization.tr("Save updated metadata to this script manifest"))
             }
+
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    toggleInlineScriptSourceEditor(for: plugin)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showScriptSourceEditor ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(WorkbenchPalette.secondary)
+                        Text(localization.tr("Edit Lobster Script"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(WorkbenchPalette.text)
+                        pluginBadge(plugin.scriptFile, tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(localization.tr("Edit Lobster Script"))
+                .accessibilityHint(localization.tr("Edit the Lobster source code for this script plugin"))
+
+                if showScriptSourceEditor {
+                    TextEditor(text: $scriptSourceDraft)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(height: 140)
+                        .scrollContentBackground(.hidden)
+                        .padding(4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(WorkbenchPalette.chrome)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(WorkbenchPalette.line.opacity(0.85), lineWidth: 1)
+                        )
+                        .accessibilityLabel(localization.tr("Lobster Script Source"))
+                        .accessibilityHint(localization.tr("Edit the Lobster source code for this script plugin"))
+
+                    if !scriptSourceStatusError.isEmpty {
+                        Text(scriptSourceStatusError)
+                            .font(.caption)
+                            .foregroundStyle(Color.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 8)
+                        Button(localization.tr("Save Script")) {
+                            saveInlineUserScriptSource(for: plugin, runImmediately: false)
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel(localization.tr("Save Script"))
+                        .accessibilityHint(localization.tr("Save updated Lobster script source to disk"))
+
+                        Button(localization.tr("Save & Run")) {
+                            saveInlineUserScriptSource(for: plugin, runImmediately: true)
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(
+                            workbench.activeDocument == nil
+                                || !workbench.isScriptPluginEnabled(plugin.id)
+                                || isRunningScript
+                        )
+                        .accessibilityLabel(localization.tr("Save & Run"))
+                        .accessibilityHint(localization.tr("Save updated Lobster script source and run it on the active sheet"))
+                    }
+                }
+            }
         }
         .padding(10)
         .background(
@@ -3082,6 +3329,46 @@ struct WorkbenchDialogSheetView: View {
             RoundedRectangle(cornerRadius: 7)
                 .stroke(WorkbenchPalette.line.opacity(0.85), lineWidth: 1)
         )
+    }
+
+    private func resetInlineScriptSourceEditorState() {
+        showScriptSourceEditor = false
+        scriptSourceDraft = ""
+        scriptSourceStatusError = ""
+    }
+
+    private func toggleInlineScriptSourceEditor(for plugin: ScriptPlugin) {
+        if showScriptSourceEditor {
+            showScriptSourceEditor = false
+            scriptSourceStatusError = ""
+            return
+        }
+        scriptSourceStatusError = ""
+        do {
+            let loaded = try workbench.readUserScriptSource(pluginID: plugin.id)
+            scriptSourceDraft = loaded.source
+            showScriptSourceEditor = true
+        } catch {
+            scriptSourceStatusError = error.localizedDescription
+            showScriptSourceEditor = true
+        }
+    }
+
+    private func saveInlineUserScriptSource(for plugin: ScriptPlugin, runImmediately: Bool) {
+        scriptSourceStatusError = ""
+        errorBanner = ""
+        do {
+            _ = try workbench.updateUserScriptSource(
+                pluginID: plugin.id,
+                source: scriptSourceDraft,
+                runImmediately: false
+            )
+            if runImmediately {
+                runScriptPluginFromManager(pluginID: plugin.id)
+            }
+        } catch {
+            scriptSourceStatusError = error.localizedDescription
+        }
     }
 
     private func loadInlineScriptEditorValues(for plugin: ScriptPlugin) {
@@ -3103,6 +3390,7 @@ struct WorkbenchDialogSheetView: View {
                 version: scriptEditVersion
             )
             editingScriptPluginID = nil
+            resetInlineScriptSourceEditorState()
         } catch {
             scriptEditError = error.localizedDescription
         }
@@ -3161,10 +3449,12 @@ struct WorkbenchDialogSheetView: View {
             if kind == "transition" && editingTransitionPluginID == id {
                 editingTransitionPluginID = nil
                 transitionEditError = ""
+                resetInlineTransitionShaderEditorState()
             }
             if kind == "script" && editingScriptPluginID == id {
                 editingScriptPluginID = nil
                 scriptEditError = ""
+                resetInlineScriptSourceEditorState()
             }
         } catch {
             errorBanner = error.localizedDescription

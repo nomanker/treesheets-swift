@@ -18,6 +18,11 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
 
     static func main() {
         let cliConfig = LaunchConfiguration.parse()
+        if cliConfig.showHelp {
+            let output = "\(TreeSheetsAboutInfo.cliHelpText)\n"
+            FileHandle.standardOutput.write(Data(output.utf8))
+            Darwin.exit(0)
+        }
         if cliConfig.showVersion {
             let output = "\(TreeSheetsAboutInfo.cliVersionLine)\n"
             FileHandle.standardOutput.write(Data(output.utf8))

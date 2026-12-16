@@ -13,6 +13,7 @@ struct LaunchConfiguration: Sendable {
     var userDataDirectory: URL
     var portable: Bool = false
     var showVersion: Bool = false
+    var showHelp: Bool = false
     var dumpBuiltins: Bool = false
     var dumpBuiltinsOutputPath: URL? = nil
     var isolated: Bool = false
@@ -68,6 +69,9 @@ struct LaunchConfiguration: Sendable {
                 config.portable = true
             } else if arg == "-v" || arg == "--version" {
                 config.showVersion = true
+                config.isolated = true
+            } else if arg == "-h" || arg == "--help" {
+                config.showHelp = true
                 config.isolated = true
             } else if arg == "-d" || arg == "--dump-builtins" {
                 config.dumpBuiltins = true
@@ -795,6 +799,23 @@ struct TreeSheetsAboutInfo: Equatable {
 
     static var cliVersionLine: String {
         "TreeSheets \(appVersion) (macOS Native Swift + Metal)"
+    }
+
+    static var cliHelpText: String {
+        """
+        \(cliVersionLine)
+        Usage: TreeSheetsApp [options] [files...]
+
+        Options:
+          -p, --portable           Store settings and plugins alongside the app (portable mode)
+          -i, --isolated           Run an isolated instance without single-instance IPC
+          -m, --minimized          Start minimized to the Dock or menu bar tray
+          -a, --agent              Start local Unix-domain JSON-RPC automation server
+          -d, --dump-builtins      Write Lobster ts.* builtin reference HTML and exit
+          -v, --version            Print version information and exit
+          -h, --help               Show this usage summary and exit
+          --user-data-dir=<dir>    Override the user data and plugins directory
+        """
     }
 
     let name: String
@@ -2992,6 +3013,96 @@ final class WorkbenchState: ObservableObject {
             .replacingOccurrences(of: "%s", with: updated.displayName)
         bumpRevision()
         return updated
+    }
+
+    /// Reads the `.metal` fragment shader source of a user transition plugin inside `<userDataDirectory>/plugins/`.
+    func readUserTransitionShaderSource(
+        pluginID: String
+    ) throws -> (url: URL, entryPoint: String, source: String) {
+        let trimmed = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if HierarchyTransitionRegistry.builtInIDs.contains(trimmed) {
+            let localizedErr = localization.tr("Built-in transitions cannot be edited directly. Duplicate the transition first.")
+            throw TransitionPluginEditError.builtInTransitionProtected(localizedErr)
+        }
+        return try TransitionPluginEditor.readUserShaderSource(
+            pluginID: trimmed,
+            pluginsDirectory: pluginsDirectoryURL(),
+            registry: .shared
+        )
+    }
+
+    /// Atomically updates a user transition plugin's `.metal` fragment shader, reloads all plugins (evicting
+    /// Metal custom pipeline caches across all canvases, re-validating MSL, and refreshing the directory watcher
+    /// baseline), keeps `spatialGather` as #1 default, emits localized status, and returns any compiler error.
+    @discardableResult
+    func updateUserTransitionShaderSource(
+        pluginID: String,
+        source: String
+    ) throws -> String? {
+        let trimmed = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if HierarchyTransitionRegistry.builtInIDs.contains(trimmed) {
+            let localizedErr = localization.tr("Built-in transitions cannot be edited directly. Duplicate the transition first.")
+            throw TransitionPluginEditError.builtInTransitionProtected(localizedErr)
+        }
+        let priorDisplayName = HierarchyTransitionRegistry.shared.allPlugins
+            .first(where: { $0.id == trimmed })?.displayName ?? trimmed
+        let result = try TransitionPluginEditor.updateUserShaderSource(
+            pluginID: trimmed,
+            source: source,
+            pluginsDirectory: pluginsDirectoryURL(),
+            registry: .shared
+        )
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        let displayName = HierarchyTransitionRegistry.shared.allPlugins
+            .first(where: { $0.id == trimmed })?.displayName ?? priorDisplayName
+        let templateKey = result.compileError == nil
+            ? "Saved and compiled shader for %s."
+            : "Saved shader for %s (compile error detected)."
+        statusMessage = localization
+            .tr(templateKey)
+            .replacingOccurrences(of: "%s", with: displayName)
+        bumpRevision()
+        return result.compileError
+    }
+
+    /// Reads the `.lobster` source file of a user script plugin inside `<userDataDirectory>/plugins/`.
+    func readUserScriptSource(pluginID: String) throws -> (url: URL, source: String) {
+        let trimmed = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try ScriptPluginEditor.readUserScriptSource(
+            pluginID: trimmed,
+            pluginsDirectory: pluginsDirectoryURL(),
+            scriptPlugins: loadedScriptPlugins
+        )
+    }
+
+    /// Atomically updates a user script plugin's `.lobster` source file, reloads plugins & refreshes
+    /// `pluginDirectoryWatcher` baseline, emits localized status, and optionally executes the script immediately.
+    @discardableResult
+    func updateUserScriptSource(
+        pluginID: String,
+        source: String,
+        runImmediately: Bool = false
+    ) throws -> URL {
+        let trimmed = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let priorDisplayName = loadedScriptPlugins.first(where: { $0.id == trimmed })?.displayName ?? trimmed
+        let url = try ScriptPluginEditor.updateUserScriptSource(
+            pluginID: trimmed,
+            source: source,
+            pluginsDirectory: pluginsDirectoryURL(),
+            scriptPlugins: loadedScriptPlugins
+        )
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        let displayName = loadedScriptPlugins.first(where: { $0.id == trimmed })?.displayName ?? priorDisplayName
+        statusMessage = localization
+            .tr("Saved script source for %s.")
+            .replacingOccurrences(of: "%s", with: displayName)
+        bumpRevision()
+        if runImmediately {
+            runCommand("pluginscript:\(trimmed)")
+        }
+        return url
     }
 
     /// Resets all 9 color preferences to Classic TreeSheets (`upstream/src/system.h:104-114`) defaults and refreshes canvases.

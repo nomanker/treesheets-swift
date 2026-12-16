@@ -4632,261 +4632,13 @@ enum ThemePluginEditor {
     }
 }
 
-// MARK: - Atomic User Transition Parameter Customizer (`TransitionPluginEditor`)
-
-enum TransitionPluginEditError: LocalizedError, Equatable {
-    case builtInTransitionProtected(String)
-    case transitionNotFound(String)
-    case invalidSettings(String)
-    case symlinkOrEscapeRejected(String)
-    case invalidManifest(String)
-    case writeFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .builtInTransitionProtected(let msg),
-             .transitionNotFound(let msg),
-             .invalidSettings(let msg),
-             .symlinkOrEscapeRejected(let msg),
-             .invalidManifest(let msg),
-             .writeFailed(let msg):
-            return msg
-        }
-    }
-}
-
-struct UpdatedTransitionPluginSummary: Sendable, Equatable {
-    let id: String
-    let displayName: String
-    let duration: TimeInterval
-    let basePreset: String
-    let respectsReduceMotion: Bool
-    let manifestURL: URL
-}
-
-/// Safely and atomically updates `"displayName"`, `"duration"`, `"basePreset"`, and `"respectsReduceMotion"`
-/// of a user `"kind": "transition"` `.tsplugin.json` manifest strictly inside `<userDataDirectory>/plugins/`,
-/// preserving `kind`, `id`, `shaderFile`, `fragmentFunction`, `description`, `author`, `version`, and custom keys.
-enum TransitionPluginEditor {
-    static let minDuration: TimeInterval = 0.15
-    static let maxDuration: TimeInterval = 1.20
-
-    static let basePresetOptions: [(id: String, titleKey: String)] = [
-        (SpatialGatherTransitionPlugin.pluginID, "Spatial Gather & Disperse"),
-        (HeroZoomMorphTransitionPlugin.pluginID, "Hero Zoom Morph"),
-        (SpatialDepthTransitionPlugin.pluginID, "Spatial Depth"),
-        (CrossfadeTransitionPlugin.pluginID, "Gentle Crossfade"),
-        (RadialIrisTransitionPlugin.pluginID, "Radial Spotlight Iris")
-    ]
-
-    static func normalizeBasePreset(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch trimmed {
-        case SpatialGatherTransitionPlugin.pluginID:
-            return SpatialGatherTransitionPlugin.pluginID
-        case HeroZoomMorphTransitionPlugin.pluginID:
-            return HeroZoomMorphTransitionPlugin.pluginID
-        case SpatialDepthTransitionPlugin.pluginID:
-            return SpatialDepthTransitionPlugin.pluginID
-        case CrossfadeTransitionPlugin.pluginID, "gentleCrossfade":
-            return CrossfadeTransitionPlugin.pluginID
-        case RadialIrisTransitionPlugin.pluginID:
-            return RadialIrisTransitionPlugin.pluginID
-        default:
-            return nil
-        }
-    }
-
-    @discardableResult
-    static func updateUserTransitionSettings(
-        pluginID rawPluginID: String,
-        displayName rawDisplayName: String,
-        duration rawDuration: TimeInterval,
-        basePreset rawBasePreset: String,
-        respectsReduceMotion: Bool,
-        pluginsDirectory: URL,
-        registry: HierarchyTransitionRegistry = .shared
-    ) throws -> UpdatedTransitionPluginSummary {
-        let trimmedID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedID.isEmpty else {
-            throw TransitionPluginEditError.transitionNotFound("Transition plugin ID must not be empty.")
-        }
-
-        if HierarchyTransitionRegistry.builtInIDs.contains(trimmedID) {
-            throw TransitionPluginEditError.builtInTransitionProtected(
-                "Built-in transition '\(trimmedID)' cannot be modified directly. Duplicate it to customize."
-            )
-        }
-
-        let trimmedDisplayName = rawDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedDisplayName.isEmpty else {
-            throw TransitionPluginEditError.invalidSettings("Transition displayName must not be empty.")
-        }
-
-        guard rawDuration.isFinite && rawDuration >= minDuration && rawDuration <= maxDuration else {
-            throw TransitionPluginEditError.invalidSettings(
-                "Transition duration must be between \(minDuration)s and \(maxDuration)s (got \(rawDuration))."
-            )
-        }
-        let roundedDuration = (rawDuration * 100.0).rounded() / 100.0
-
-        guard let canonicalPreset = normalizeBasePreset(rawBasePreset) else {
-            throw TransitionPluginEditError.invalidSettings(
-                "Invalid basePreset '\(rawBasePreset)'. Expected one of: spatialGather, heroZoom, spatialDepth, crossfade, radialIris."
-            )
-        }
-
-        guard let rawManifestURL = registry.userPluginManifestURL(for: trimmedID) else {
-            throw TransitionPluginEditError.transitionNotFound("Transition plugin '\(trimmedID)' not found.")
-        }
-
-        let fm = FileManager.default
-        let pluginsRootStd = pluginsDirectory.standardizedFileURL
-        var rootIsDir: ObjCBool = false
-        guard fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
-            throw TransitionPluginEditError.symlinkOrEscapeRejected(
-                "Plugins directory does not exist: \(pluginsRootStd.path)"
-            )
-        }
-
-        let manifestStd = rawManifestURL.standardizedFileURL
-        guard isStrictlyInside(candidate: manifestStd, directory: pluginsRootStd) else {
-            throw TransitionPluginEditError.symlinkOrEscapeRejected(
-                "Refusing to edit transition manifest outside plugins directory."
-            )
-        }
-
-        // Reject symbolic links on the manifest itself OR any intermediate folder inside `pluginsDirectory`.
-        let rootPrefix = pluginsRootStd.path.hasSuffix("/") ? pluginsRootStd.path : pluginsRootStd.path + "/"
-        let relativePath = String(manifestStd.path.dropFirst(rootPrefix.count))
-        let relativeComponents = relativePath.split(separator: "/").map(String.init)
-        guard !relativeComponents.isEmpty else {
-            throw TransitionPluginEditError.symlinkOrEscapeRejected(
-                "Refusing to edit invalid transition manifest path."
-            )
-        }
-        var walkURL = pluginsRootStd
-        for component in relativeComponents {
-            walkURL = walkURL.appendingPathComponent(component)
-            if isSymbolicLink(atPath: walkURL.path, fm: fm) {
-                throw TransitionPluginEditError.symlinkOrEscapeRejected(
-                    "Refusing to edit symlinked transition manifest or directory '\(component)'."
-                )
-            }
-        }
-
-        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
-        let manifestReal = manifestStd.resolvingSymlinksInPath().standardizedFileURL
-        guard isStrictlyInside(candidate: manifestReal, directory: pluginsRootReal) else {
-            throw TransitionPluginEditError.symlinkOrEscapeRejected(
-                "Refusing to edit transition manifest whose resolved path escapes plugins directory."
-            )
-        }
-
-        var manifestIsDir: ObjCBool = false
-        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir), !manifestIsDir.boolValue else {
-            throw TransitionPluginEditError.transitionNotFound(
-                "Transition manifest file does not exist: \(manifestStd.lastPathComponent)"
-            )
-        }
-
-        let existingData: Data
-        do {
-            existingData = try Data(contentsOf: manifestStd)
-        } catch {
-            throw TransitionPluginEditError.invalidManifest(
-                "Could not read transition manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
-            )
-        }
-
-        let parsedObject: Any
-        do {
-            parsedObject = try JSONSerialization.jsonObject(with: existingData, options: [])
-        } catch {
-            throw TransitionPluginEditError.invalidManifest(
-                "Malformed JSON in transition manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
-            )
-        }
-
-        guard var manifestDict = parsedObject as? [String: Any] else {
-            throw TransitionPluginEditError.invalidManifest(
-                "Malformed transition manifest '\(manifestStd.lastPathComponent)': expected a JSON object."
-            )
-        }
-
-        if let rawKind = manifestDict["kind"] as? String {
-            let normalizedKind = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !normalizedKind.isEmpty && normalizedKind != "transition" {
-                throw TransitionPluginEditError.invalidManifest(
-                    "Manifest '\(manifestStd.lastPathComponent)' is not a transition plugin."
-                )
-            }
-        } else if manifestDict["kind"] != nil && !(manifestDict["kind"] is NSNull) {
-            throw TransitionPluginEditError.invalidManifest(
-                "Manifest '\(manifestStd.lastPathComponent)' has invalid 'kind'."
-            )
-        }
-
-        manifestDict["displayName"] = trimmedDisplayName
-        manifestDict["duration"] = roundedDuration
-        manifestDict["basePreset"] = canonicalPreset
-        manifestDict["respectsReduceMotion"] = respectsReduceMotion
-
-        var encodedData: Data
-        do {
-            encodedData = try JSONSerialization.data(
-                withJSONObject: manifestDict,
-                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            )
-            encodedData.append(0x0A)
-        } catch {
-            throw TransitionPluginEditError.writeFailed(
-                "Could not encode updated transition manifest: \(error.localizedDescription)"
-            )
-        }
-
-        do {
-            try encodedData.write(to: manifestStd, options: .atomic)
-        } catch {
-            throw TransitionPluginEditError.writeFailed(
-                "Could not write updated transition manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
-            )
-        }
-
-        return UpdatedTransitionPluginSummary(
-            id: trimmedID,
-            displayName: trimmedDisplayName,
-            duration: roundedDuration,
-            basePreset: canonicalPreset,
-            respectsReduceMotion: respectsReduceMotion,
-            manifestURL: manifestStd
-        )
-    }
-
-    private static func isSymbolicLink(atPath path: String, fm: FileManager) -> Bool {
-        if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil {
-            return true
-        }
-        if let attrs = try? fm.attributesOfItem(atPath: path),
-           let type = attrs[.type] as? FileAttributeType,
-           type == .typeSymbolicLink {
-            return true
-        }
-        return false
-    }
-
-    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
-        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
-        let candPath = candidate.path
-        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
-    }
-}
-
-// MARK: - Atomic User Script Metadata Customizer (`ScriptPluginEditor`)
+// MARK: - Atomic User Script Metadata & Lobster Source Editor (`ScriptPluginEditor`)
 
 enum ScriptPluginEditError: LocalizedError, Equatable {
     case scriptNotFound(String)
+    case scriptFileNotFound(String)
     case invalidMetadata(String)
+    case invalidSource(String)
     case symlinkOrEscapeRejected(String)
     case invalidManifest(String)
     case writeFailed(String)
@@ -4894,7 +4646,9 @@ enum ScriptPluginEditError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .scriptNotFound(let msg),
+             .scriptFileNotFound(let msg),
              .invalidMetadata(let msg),
+             .invalidSource(let msg),
              .symlinkOrEscapeRejected(let msg),
              .invalidManifest(let msg),
              .writeFailed(let msg):
@@ -4912,10 +4666,12 @@ struct UpdatedScriptPluginSummary: Sendable, Equatable {
     let manifestURL: URL
 }
 
-/// Safely and atomically updates `"displayName"`, `"description"`, `"author"`, and `"version"`
-/// of a user `"kind": "script"` `.tsplugin.json` manifest strictly inside `<userDataDirectory>/plugins/`,
-/// preserving `"kind"`, `"id"`, `"scriptFile"`, and any extra custom keys.
+/// Safely and atomically edits user `"kind": "script"` manifests and `.lobster` source files
+/// strictly inside `<userDataDirectory>/plugins/`, enforcing lexical + component-walk symlink +
+/// real-path containment and size limits (<= 256 KiB).
 enum ScriptPluginEditor {
+    static let maxScriptFileBytes: Int = 256 * 1024
+
     @discardableResult
     static func updateUserScriptMetadata(
         pluginID rawPluginID: String,
@@ -4940,97 +4696,13 @@ enum ScriptPluginEditor {
         let trimmedAuthor = rawAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedVersion = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard let existingScript = scriptPlugins.first(where: { $0.id == trimmedID }) else {
-            throw ScriptPluginEditError.scriptNotFound("Script plugin '\(trimmedID)' not found.")
-        }
+        let (_, manifestStd, existingDict) = try resolveAndLoadValidatedManifest(
+            pluginID: trimmedID,
+            pluginsDirectory: pluginsDirectory,
+            scriptPlugins: scriptPlugins
+        )
 
-        let fm = FileManager.default
-        let pluginsRootStd = pluginsDirectory.standardizedFileURL
-        var rootIsDir: ObjCBool = false
-        guard fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
-            throw ScriptPluginEditError.symlinkOrEscapeRejected(
-                "Plugins directory does not exist: \(pluginsRootStd.path)"
-            )
-        }
-
-        let manifestStd = existingScript.manifestURL.standardizedFileURL
-        guard isStrictlyInside(candidate: manifestStd, directory: pluginsRootStd) else {
-            throw ScriptPluginEditError.symlinkOrEscapeRejected(
-                "Refusing to edit script manifest outside plugins directory."
-            )
-        }
-
-        // Reject symbolic links on the manifest itself OR any intermediate folder inside `pluginsDirectory`.
-        let rootPrefix = pluginsRootStd.path.hasSuffix("/") ? pluginsRootStd.path : pluginsRootStd.path + "/"
-        let relativePath = String(manifestStd.path.dropFirst(rootPrefix.count))
-        let relativeComponents = relativePath.split(separator: "/").map(String.init)
-        guard !relativeComponents.isEmpty else {
-            throw ScriptPluginEditError.symlinkOrEscapeRejected(
-                "Refusing to edit invalid script manifest path."
-            )
-        }
-        var walkURL = pluginsRootStd
-        for component in relativeComponents {
-            walkURL = walkURL.appendingPathComponent(component)
-            if isSymbolicLink(atPath: walkURL.path, fm: fm) {
-                throw ScriptPluginEditError.symlinkOrEscapeRejected(
-                    "Refusing to edit symlinked script manifest or directory '\(component)'."
-                )
-            }
-        }
-
-        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
-        let manifestReal = manifestStd.resolvingSymlinksInPath().standardizedFileURL
-        guard isStrictlyInside(candidate: manifestReal, directory: pluginsRootReal) else {
-            throw ScriptPluginEditError.symlinkOrEscapeRejected(
-                "Refusing to edit script manifest whose resolved path escapes plugins directory."
-            )
-        }
-
-        var manifestIsDir: ObjCBool = false
-        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir), !manifestIsDir.boolValue else {
-            throw ScriptPluginEditError.scriptNotFound(
-                "Script manifest file does not exist: \(manifestStd.lastPathComponent)"
-            )
-        }
-
-        let existingData: Data
-        do {
-            existingData = try Data(contentsOf: manifestStd)
-        } catch {
-            throw ScriptPluginEditError.invalidManifest(
-                "Could not read script manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
-            )
-        }
-
-        let parsedObject: Any
-        do {
-            parsedObject = try JSONSerialization.jsonObject(with: existingData, options: [])
-        } catch {
-            throw ScriptPluginEditError.invalidManifest(
-                "Malformed JSON in script manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
-            )
-        }
-
-        guard var manifestDict = parsedObject as? [String: Any] else {
-            throw ScriptPluginEditError.invalidManifest(
-                "Malformed script manifest '\(manifestStd.lastPathComponent)': expected a JSON object."
-            )
-        }
-
-        if let rawKind = manifestDict["kind"] as? String {
-            let normalizedKind = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !normalizedKind.isEmpty && normalizedKind != "script" {
-                throw ScriptPluginEditError.invalidManifest(
-                    "Manifest '\(manifestStd.lastPathComponent)' is not a script plugin."
-                )
-            }
-        } else if manifestDict["kind"] != nil && !(manifestDict["kind"] is NSNull) {
-            throw ScriptPluginEditError.invalidManifest(
-                "Manifest '\(manifestStd.lastPathComponent)' has invalid 'kind'."
-            )
-        }
-
+        var manifestDict = existingDict
         manifestDict["displayName"] = trimmedDisplayName
         manifestDict["description"] = trimmedDescription
         manifestDict["author"] = trimmedAuthor
@@ -5065,6 +4737,275 @@ enum ScriptPluginEditor {
             version: trimmedVersion,
             manifestURL: manifestStd
         )
+    }
+
+    /// Reads the `.lobster` source file of a user script plugin strictly inside `<userDataDirectory>/plugins/`,
+    /// enforcing lexical + component-walk symlink + real-path containment and a 256 KiB size limit.
+    static func readUserScriptSource(
+        pluginID rawPluginID: String,
+        pluginsDirectory: URL,
+        scriptPlugins: [ScriptPlugin]
+    ) throws -> (url: URL, source: String) {
+        let scriptURL = try resolveValidatedScriptFile(
+            pluginID: rawPluginID,
+            pluginsDirectory: pluginsDirectory,
+            scriptPlugins: scriptPlugins
+        )
+
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: scriptURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            throw ScriptPluginEditError.scriptFileNotFound(
+                "Script file does not exist: \(scriptURL.lastPathComponent)"
+            )
+        }
+
+        if let attrs = try? fm.attributesOfItem(atPath: scriptURL.path),
+           let fileSize = (attrs[.size] as? NSNumber)?.intValue,
+           fileSize > maxScriptFileBytes {
+            throw ScriptPluginEditError.invalidSource(
+                "Script file '\(scriptURL.lastPathComponent)' exceeds the 256 KiB limit (\(fileSize) bytes)."
+            )
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: scriptURL)
+        } catch {
+            throw ScriptPluginEditError.invalidSource(
+                "Could not read script file '\(scriptURL.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        guard data.count <= maxScriptFileBytes else {
+            throw ScriptPluginEditError.invalidSource(
+                "Script file '\(scriptURL.lastPathComponent)' exceeds the 256 KiB limit (\(data.count) bytes)."
+            )
+        }
+
+        guard let source = String(data: data, encoding: .utf8) else {
+            throw ScriptPluginEditError.invalidSource(
+                "Script file '\(scriptURL.lastPathComponent)' is not valid UTF-8 text."
+            )
+        }
+
+        return (url: scriptURL, source: source)
+    }
+
+    /// Atomically writes updated `.lobster` source code for a user script plugin strictly inside
+    /// `<userDataDirectory>/plugins/`, enforcing non-empty, symlink/containment, and 256 KiB size guards.
+    @discardableResult
+    static func updateUserScriptSource(
+        pluginID rawPluginID: String,
+        source: String,
+        pluginsDirectory: URL,
+        scriptPlugins: [ScriptPlugin]
+    ) throws -> URL {
+        let scriptURL = try resolveValidatedScriptFile(
+            pluginID: rawPluginID,
+            pluginsDirectory: pluginsDirectory,
+            scriptPlugins: scriptPlugins
+        )
+
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ScriptPluginEditError.invalidSource("Lobster script source must not be empty.")
+        }
+
+        let data = Data(source.utf8)
+        guard data.count <= maxScriptFileBytes else {
+            throw ScriptPluginEditError.invalidSource(
+                "Lobster script source exceeds the 256 KiB limit (\(data.count) bytes)."
+            )
+        }
+
+        do {
+            try data.write(to: scriptURL, options: .atomic)
+        } catch {
+            throw ScriptPluginEditError.writeFailed(
+                "Could not write script file '\(scriptURL.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        return scriptURL
+    }
+
+    private static func resolveAndLoadValidatedManifest(
+        pluginID trimmedID: String,
+        pluginsDirectory: URL,
+        scriptPlugins: [ScriptPlugin]
+    ) throws -> (plugin: ScriptPlugin, manifestURL: URL, manifestDict: [String: Any]) {
+        guard !trimmedID.isEmpty else {
+            throw ScriptPluginEditError.scriptNotFound("Script plugin ID must not be empty.")
+        }
+
+        guard let existingScript = scriptPlugins.first(where: { $0.id == trimmedID }) else {
+            throw ScriptPluginEditError.scriptNotFound("Script plugin '\(trimmedID)' not found.")
+        }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var rootIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Plugins directory does not exist: \(pluginsRootStd.path)"
+            )
+        }
+
+        let manifestStd = existingScript.manifestURL.standardizedFileURL
+        try validatePathContainedWithoutSymlinks(
+            candidateStd: manifestStd,
+            pluginsRootStd: pluginsRootStd,
+            kindLabel: "script manifest",
+            fm: fm
+        )
+
+        var manifestIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir), !manifestIsDir.boolValue else {
+            throw ScriptPluginEditError.scriptNotFound(
+                "Script manifest file does not exist: \(manifestStd.lastPathComponent)"
+            )
+        }
+
+        let existingData: Data
+        do {
+            existingData = try Data(contentsOf: manifestStd)
+        } catch {
+            throw ScriptPluginEditError.invalidManifest(
+                "Could not read script manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        let parsedObject: Any
+        do {
+            parsedObject = try JSONSerialization.jsonObject(with: existingData, options: [])
+        } catch {
+            throw ScriptPluginEditError.invalidManifest(
+                "Malformed JSON in script manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        guard let manifestDict = parsedObject as? [String: Any] else {
+            throw ScriptPluginEditError.invalidManifest(
+                "Malformed script manifest '\(manifestStd.lastPathComponent)': expected a JSON object."
+            )
+        }
+
+        if let rawKind = manifestDict["kind"] as? String {
+            let normalizedKind = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalizedKind.isEmpty && normalizedKind != "script" {
+                throw ScriptPluginEditError.invalidManifest(
+                    "Manifest '\(manifestStd.lastPathComponent)' is not a script plugin."
+                )
+            }
+        } else if manifestDict["kind"] != nil && !(manifestDict["kind"] is NSNull) {
+            throw ScriptPluginEditError.invalidManifest(
+                "Manifest '\(manifestStd.lastPathComponent)' has invalid 'kind'."
+            )
+        }
+
+        return (plugin: existingScript, manifestURL: manifestStd, manifestDict: manifestDict)
+    }
+
+    private static func resolveValidatedScriptFile(
+        pluginID rawPluginID: String,
+        pluginsDirectory: URL,
+        scriptPlugins: [ScriptPlugin]
+    ) throws -> URL {
+        let trimmedID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (_, manifestStd, manifestDict) = try resolveAndLoadValidatedManifest(
+            pluginID: trimmedID,
+            pluginsDirectory: pluginsDirectory,
+            scriptPlugins: scriptPlugins
+        )
+
+        guard let rawScriptFile = manifestDict["scriptFile"] as? String else {
+            throw ScriptPluginEditError.scriptFileNotFound(
+                "Script plugin '\(trimmedID)' does not declare a .lobster scriptFile."
+            )
+        }
+        let scriptRel = rawScriptFile.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !scriptRel.isEmpty else {
+            throw ScriptPluginEditError.scriptFileNotFound(
+                "Script plugin '\(trimmedID)' has an empty 'scriptFile'."
+            )
+        }
+        if (scriptRel as NSString).isAbsolutePath || scriptRel.hasPrefix("/") || scriptRel.hasPrefix("~") {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing scriptFile '\(scriptRel)': path must be relative to the plugin directory."
+            )
+        }
+        guard scriptRel.lowercased().hasSuffix(".lobster") else {
+            throw ScriptPluginEditError.invalidManifest(
+                "Script plugin '\(trimmedID)' scriptFile '\(scriptRel)' must be a .lobster file."
+            )
+        }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        let pluginDirStd = manifestStd.deletingLastPathComponent().standardizedFileURL
+        let scriptStd = pluginDirStd.appendingPathComponent(scriptRel).standardizedFileURL
+
+        guard isStrictlyInside(candidate: scriptStd, directory: pluginDirStd) else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing scriptFile '\(scriptRel)': path escapes plugin directory."
+            )
+        }
+
+        try validatePathContainedWithoutSymlinks(
+            candidateStd: scriptStd,
+            pluginsRootStd: pluginsRootStd,
+            kindLabel: "script source",
+            fm: fm
+        )
+
+        let pluginDirReal = pluginDirStd.resolvingSymlinksInPath().standardizedFileURL
+        let scriptReal = scriptStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: scriptReal, directory: pluginDirReal) else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing scriptFile '\(scriptRel)': resolved path escapes plugin directory."
+            )
+        }
+
+        return scriptStd
+    }
+
+    private static func validatePathContainedWithoutSymlinks(
+        candidateStd: URL,
+        pluginsRootStd: URL,
+        kindLabel: String,
+        fm: FileManager
+    ) throws {
+        guard isStrictlyInside(candidate: candidateStd, directory: pluginsRootStd) else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to access \(kindLabel) outside plugins directory."
+            )
+        }
+
+        let rootPrefix = pluginsRootStd.path.hasSuffix("/") ? pluginsRootStd.path : pluginsRootStd.path + "/"
+        let relativePath = String(candidateStd.path.dropFirst(rootPrefix.count))
+        let relativeComponents = relativePath.split(separator: "/").map(String.init)
+        guard !relativeComponents.isEmpty else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to access invalid \(kindLabel) path."
+            )
+        }
+        var walkURL = pluginsRootStd
+        for component in relativeComponents {
+            walkURL = walkURL.appendingPathComponent(component)
+            if isSymbolicLink(atPath: walkURL.path, fm: fm) {
+                throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                    "Refusing to access symlinked \(kindLabel) or directory '\(component)'."
+                )
+            }
+        }
+
+        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
+        let candidateReal = candidateStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: candidateReal, directory: pluginsRootReal) else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to access \(kindLabel) whose resolved path escapes plugins directory."
+            )
+        }
     }
 
     private static func isSymbolicLink(atPath path: String, fm: FileManager) -> Bool {
