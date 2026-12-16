@@ -2909,6 +2909,41 @@ final class WorkbenchState: ObservableObject {
         return reloaded
     }
 
+    /// Atomically updates `displayName`, `duration`, `basePreset`, and `respectsReduceMotion` of a user
+    /// transition plugin manifest inside `<userDataDirectory>/plugins/`, hot-reloads plugins (running Metal
+    /// shader validation & refreshing `pluginDirectoryWatcher` baseline), preserves `spatialGather` as #1
+    /// default unless that plugin is already active, and emits localized status.
+    @discardableResult
+    func updateUserTransitionPluginSettings(
+        pluginID: String,
+        displayName: String,
+        duration: TimeInterval,
+        basePreset: String,
+        respectsReduceMotion: Bool
+    ) throws -> UpdatedTransitionPluginSummary {
+        let trimmed = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if HierarchyTransitionRegistry.builtInIDs.contains(trimmed) {
+            let localizedErr = localization.tr("Built-in transitions cannot be edited directly. Duplicate the transition first.")
+            throw TransitionPluginEditError.builtInTransitionProtected(localizedErr)
+        }
+        let updated = try TransitionPluginEditor.updateUserTransitionSettings(
+            pluginID: trimmed,
+            displayName: displayName,
+            duration: duration,
+            basePreset: basePreset,
+            respectsReduceMotion: respectsReduceMotion,
+            pluginsDirectory: pluginsDirectoryURL(),
+            registry: .shared
+        )
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        statusMessage = localization
+            .tr("Updated transition settings for %s.")
+            .replacingOccurrences(of: "%s", with: updated.displayName)
+        bumpRevision()
+        return updated
+    }
+
     /// Resets all 9 color preferences to Classic TreeSheets (`upstream/src/system.h:104-114`) defaults and refreshes canvases.
     func resetThemeColorsToClassic() {
         resetColorPreferencesToDefaults()
@@ -4518,33 +4553,20 @@ final class WorkbenchState: ObservableObject {
         return documents.filter { linkedClusterID(for: $0.id) == cluster }
     }
 
-    /// Synchronizes shared sheet contents (`root`, `images`, `tags`, `autoExport`, `fileURL`, `saved`, `protection`)
-    /// across companion panes viewing the SAME document while preserving each pane's independent `view` zoom path & `selection`!
+    /// Synchronizes shared sheet contents, undo/redo stacks, filters, revision, and dirty/autosave metadata
+    /// across companion panes viewing the SAME document while preserving each pane's independent `view` zoom depth
+    /// and validating/clamping each pane's `selection` safely!
     func syncLinkedViews(from source: SheetDocument) {
         let siblings = siblingsInCluster(of: source.id)
         guard siblings.count > 1 else { return }
         for sib in siblings where sib.id != source.id {
-            let preservedView = sib.doc.view
-            let preservedSelection = sib.doc.selection
-            var updatedSheet = source.doc
-            updatedSheet.view = preservedView
-            updatedSheet.selection = preservedSelection
-            sib.doc = updatedSheet
-            sib.maintainView()
+            sib.syncDocumentState(from: source)
             sib.name = source.name
             sib.fileURL = source.fileURL
             sib.diskDigest = source.diskDigest
             sib.protection = source.protection
             sib.printing = source.printing
             sib.filterTags = source.filterTags
-            if !source.dirty {
-                sib.markWritten(sib.saveVersion, recovery: false)
-            } else if source.modificationIndicator == "+" {
-                sib.saved = nil
-                sib.markWritten(sib.saveVersion, recovery: true)
-            } else {
-                sib.markDirtyPendingAutoSave()
-            }
         }
     }
 
@@ -4560,19 +4582,10 @@ final class WorkbenchState: ObservableObject {
             fileURL: sourceDoc.fileURL,
             printing: sourceDoc.printing
         )
+        companion.syncDocumentState(from: sourceDoc)
         companion.diskDigest = sourceDoc.diskDigest
         companion.protection = sourceDoc.protection
         companion.filterTags = sourceDoc.filterTags
-        if sourceDoc.dirty {
-            companion.saved = nil
-            if sourceDoc.modificationIndicator == "+" {
-                companion.markWritten(companion.saveVersion, recovery: true)
-            } else {
-                companion.markDirtyPendingAutoSave()
-            }
-        } else {
-            companion.markWritten(companion.saveVersion, recovery: false)
-        }
         linkedDocumentClusters[companion.id] = cluster
         documents.append(companion)
 

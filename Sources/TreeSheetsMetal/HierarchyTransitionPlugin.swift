@@ -1814,7 +1814,7 @@ public enum HierarchyTransitionPluginLoader {
             return SpatialDepthTransitionPlugin()
         case RadialIrisTransitionPlugin.pluginID:
             return RadialIrisTransitionPlugin()
-        case CrossfadeTransitionPlugin.pluginID:
+        case CrossfadeTransitionPlugin.pluginID, "gentleCrossfade":
             return CrossfadeTransitionPlugin()
         case InstantTransitionPlugin.pluginID:
             return InstantTransitionPlugin()

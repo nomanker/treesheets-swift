@@ -111,6 +111,12 @@ struct WorkbenchDialogSheetView: View {
     @State private var themeEditViewColor: Color = .green
     @State private var themeEditCustomColor: Color = .white
     @State private var themeEditError: String = ""
+    @State private var editingTransitionPluginID: String? = nil
+    @State private var transitionEditDisplayName: String = ""
+    @State private var transitionEditDuration: Double = 0.30
+    @State private var transitionEditBasePreset: String = SpatialGatherTransitionPlugin.pluginID
+    @State private var transitionEditRespectsReduceMotion: Bool = true
+    @State private var transitionEditError: String = ""
     @State private var quickJumpQuery: String = ""
     @State private var quickJumpSelectedIndex: Int = 0
     @State private var errorBanner: String = ""
@@ -338,6 +344,8 @@ struct WorkbenchDialogSheetView: View {
             pluginFilterCategory = .all
             editingThemePluginID = nil
             themeEditError = ""
+            editingTransitionPluginID = nil
+            transitionEditError = ""
             resetNewPluginCreator(collapse: true)
         case .quickJump(let initialQuery):
             quickJumpQuery = initialQuery
@@ -1372,7 +1380,9 @@ struct WorkbenchDialogSheetView: View {
                                 let boundShortcut = workbench.effectiveShortcut(for: "transition:\(plugin.id)")
                                 let shortcutBadge = ShortcutManager.displayString(for: boundShortcut)
                                 let shaderError = workbench.pluginShaderErrorsByID[plugin.id]
+                                let isEditingTransition = (!isBuiltIn && editingTransitionPluginID == plugin.id)
 
+                                VStack(alignment: .leading, spacing: 8) {
                                 HStack(alignment: .center, spacing: 10) {
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
@@ -1465,6 +1475,25 @@ struct WorkbenchDialogSheetView: View {
                                         }
                                         if !isBuiltIn {
                                             Button {
+                                                if editingTransitionPluginID == plugin.id {
+                                                    editingTransitionPluginID = nil
+                                                    transitionEditError = ""
+                                                } else {
+                                                    loadInlineTransitionEditorValues(for: plugin)
+                                                    transitionEditError = ""
+                                                    editingTransitionPluginID = plugin.id
+                                                }
+                                            } label: {
+                                                Image(systemName: "slider.horizontal.3")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Customize Transition"))
+                                            .accessibilityLabel(
+                                                localization.tr("Customize Transition for %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Edit display name, duration, base preset, and Reduce Motion inline"))
+
+                                            Button {
                                                 editPluginSourceFromManager(kind: .transition, id: plugin.id)
                                             } label: {
                                                 Image(systemName: "square.and.pencil")
@@ -1537,6 +1566,10 @@ struct WorkbenchDialogSheetView: View {
                                             .accessibilityHint(localization.tr("Activate"))
                                         }
                                     }
+                                }
+                                if isEditingTransition {
+                                    inlineUserTransitionCustomizerCard(for: plugin)
+                                }
                                 }
                                 .padding(10)
                                 .background(
@@ -2770,6 +2803,153 @@ struct WorkbenchDialogSheetView: View {
         }
     }
 
+    @ViewBuilder
+    private func inlineUserTransitionCustomizerCard(for plugin: any HierarchyTransitionPlugin) -> some View {
+        let liveDurationMs = Int((transitionEditDuration * 1000.0).rounded())
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack(spacing: 6) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(WorkbenchPalette.accent)
+                Text(localization.tr("Customize Transition"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Text(localization.tr("Display Name"))
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    TextField(localization.tr("Display Name"), text: $transitionEditDisplayName)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .accessibilityLabel(localization.tr("Display Name"))
+                }
+
+                HStack(spacing: 10) {
+                    Text(localization.tr("Duration"))
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    Slider(
+                        value: $transitionEditDuration,
+                        in: TransitionPluginEditor.minDuration...TransitionPluginEditor.maxDuration,
+                        step: 0.01
+                    )
+                    .controlSize(.small)
+                    .accessibilityLabel(localization.tr("Duration"))
+                    .accessibilityValue("\(liveDurationMs) ms")
+                    Text("\(liveDurationMs) ms")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(WorkbenchPalette.secondary)
+                        .frame(width: 56, alignment: .trailing)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(WorkbenchPalette.subtle, in: RoundedRectangle(cornerRadius: 4))
+                }
+
+                HStack(spacing: 10) {
+                    Text(localization.tr("Base Preset"))
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    Picker("", selection: $transitionEditBasePreset) {
+                        ForEach(TransitionPluginEditor.basePresetOptions, id: \.id) { option in
+                            Text(localization.tr(option.titleKey)).tag(option.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .accessibilityLabel(localization.tr("Base Preset"))
+                    Spacer(minLength: 8)
+                }
+
+                Toggle(
+                    localization.tr("Respect Reduce Motion"),
+                    isOn: $transitionEditRespectsReduceMotion
+                )
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
+                .accessibilityLabel(localization.tr("Respect Reduce Motion"))
+            }
+
+            if !transitionEditError.isEmpty {
+                Text(transitionEditError)
+                    .font(.caption)
+                    .foregroundStyle(Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button(localization.tr("Reset")) {
+                    loadInlineTransitionEditorValues(for: plugin)
+                    transitionEditError = ""
+                }
+                .controlSize(.small)
+                .accessibilityLabel(localization.tr("Reset"))
+                .accessibilityHint(localization.tr("Restore saved settings for this transition"))
+
+                Spacer(minLength: 8)
+
+                Button(localization.tr("Cancel")) {
+                    editingTransitionPluginID = nil
+                    transitionEditError = ""
+                }
+                .controlSize(.small)
+                .accessibilityLabel(localization.tr("Cancel"))
+
+                Button(localization.tr("Save")) {
+                    saveInlineUserTransitionSettings(for: plugin)
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .accessibilityLabel(localization.tr("Save"))
+                .accessibilityHint(localization.tr("Save updated settings to this transition manifest"))
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(WorkbenchPalette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(WorkbenchPalette.line.opacity(0.85), lineWidth: 1)
+        )
+    }
+
+    private func loadInlineTransitionEditorValues(for plugin: any HierarchyTransitionPlugin) {
+        transitionEditDisplayName = plugin.displayName
+        let clampedDuration = max(
+            TransitionPluginEditor.minDuration,
+            min(TransitionPluginEditor.maxDuration, plugin.defaultDuration)
+        )
+        transitionEditDuration = (clampedDuration * 100.0).rounded() / 100.0
+        let rawBasePreset = (plugin as? CustomMetalTransitionPlugin)?.basePlugin.id ?? SpatialGatherTransitionPlugin.pluginID
+        transitionEditBasePreset = TransitionPluginEditor.normalizeBasePreset(rawBasePreset) ?? SpatialGatherTransitionPlugin.pluginID
+        transitionEditRespectsReduceMotion = plugin.respectsReduceMotionByFallingBackToCrossfade
+    }
+
+    private func saveInlineUserTransitionSettings(for plugin: any HierarchyTransitionPlugin) {
+        transitionEditError = ""
+        errorBanner = ""
+        do {
+            _ = try workbench.updateUserTransitionPluginSettings(
+                pluginID: plugin.id,
+                displayName: transitionEditDisplayName,
+                duration: transitionEditDuration,
+                basePreset: transitionEditBasePreset,
+                respectsReduceMotion: transitionEditRespectsReduceMotion
+            )
+            editingTransitionPluginID = nil
+        } catch {
+            transitionEditError = error.localizedDescription
+        }
+    }
+
     private func runScriptPluginFromManager(pluginID: String) {
         errorBanner = ""
         isRunningScript = true
@@ -2819,6 +2999,10 @@ struct WorkbenchDialogSheetView: View {
             if kind == "theme" && editingThemePluginID == id {
                 editingThemePluginID = nil
                 themeEditError = ""
+            }
+            if kind == "transition" && editingTransitionPluginID == id {
+                editingTransitionPluginID = nil
+                transitionEditError = ""
             }
         } catch {
             errorBanner = error.localizedDescription

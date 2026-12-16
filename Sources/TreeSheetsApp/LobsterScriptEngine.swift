@@ -1996,6 +1996,7 @@ final class AgentSocketServer {
             doc.edit(newText)
             if !keepEditing {
                 doc.finish(cancel: cancel)
+                workbench.syncLinkedViews(from: doc)
             }
             workbench.bumpRevision()
 
@@ -3853,6 +3854,68 @@ final class AgentSocketServer {
             ] as [String: Any]
             return state
 
+        case "updateUserTransitionSettings":
+            let transitionID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transitionID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing transition plugin 'id'.")
+            }
+            let currentPlugin = HierarchyTransitionRegistry.shared.allPlugins.first { $0.id == transitionID }
+            let displayName: String
+            if let explicitName = args["displayName"] as? String {
+                displayName = explicitName
+            } else if args["displayName"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid 'displayName' value.")
+            } else {
+                displayName = currentPlugin?.displayName ?? transitionID
+            }
+
+            let duration: TimeInterval
+            if let num = args["duration"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+                duration = num.doubleValue
+            } else if args["duration"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid numeric 'duration' value.")
+            } else {
+                duration = currentPlugin?.defaultDuration ?? 0.30
+            }
+
+            let basePreset: String
+            if let explicitPreset = args["basePreset"] as? String {
+                basePreset = explicitPreset
+            } else if args["basePreset"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid 'basePreset' value.")
+            } else {
+                basePreset = (currentPlugin as? CustomMetalTransitionPlugin)?.basePlugin.id ?? SpatialGatherTransitionPlugin.pluginID
+            }
+
+            let respectsReduceMotion: Bool
+            if let explicitBool = args["respectsReduceMotion"] as? Bool {
+                respectsReduceMotion = explicitBool
+            } else if args["respectsReduceMotion"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid boolean 'respectsReduceMotion' value.")
+            } else {
+                respectsReduceMotion = currentPlugin?.respectsReduceMotionByFallingBackToCrossfade ?? true
+            }
+
+            let updated = try workbench.updateUserTransitionPluginSettings(
+                pluginID: transitionID,
+                displayName: displayName,
+                duration: duration,
+                basePreset: basePreset,
+                respectsReduceMotion: respectsReduceMotion
+            )
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["updatedTransition"] = [
+                "id": updated.id,
+                "displayName": updated.displayName,
+                "duration": updated.duration,
+                "durationMs": Int((updated.duration * 1000.0).rounded()),
+                "basePreset": updated.basePreset,
+                "respectsReduceMotion": updated.respectsReduceMotion,
+                "manifestURL": updated.manifestURL.path
+            ] as [String: Any]
+            return state
+
         case "openCustomizeShortcutsForPlugin":
             let resolvedCommandID: String?
             if let explicitCmd = (args["commandID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -4721,13 +4784,18 @@ final class AgentSocketServer {
                     let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
                     let manifestPath = isBuiltIn ? nil : HierarchyTransitionRegistry.shared.userPluginManifestURL(for: plugin.id)?.path
                     let boundShortcut = workbench.effectiveShortcut(for: "transition:\(plugin.id)")
+                    let basePresetID = (plugin as? CustomMetalTransitionPlugin)?.basePlugin.id ?? plugin.id
                     return [
                         "id": plugin.id,
                         "displayName": plugin.displayName,
                         "description": plugin.descriptionText,
+                        "duration": plugin.defaultDuration,
                         "durationMs": Int((plugin.defaultDuration * 1000.0).rounded()),
                         "effectiveDurationMs": Int((plugin.defaultDuration * durationScale * 1000.0).rounded()),
+                        "basePreset": basePresetID,
+                        "respectsReduceMotion": plugin.respectsReduceMotionByFallingBackToCrossfade,
                         "isBuiltIn": isBuiltIn,
+                        "canCustomizeTransition": !isBuiltIn,
                         "hasCustomMetal": plugin.customFragmentShaderSource != nil,
                         "shaderError": workbench.pluginShaderErrorsByID[plugin.id] ?? NSNull(),
                         "active": workbench.settings.hierarchyTransitionPluginID == plugin.id,
@@ -4783,6 +4851,10 @@ final class AgentSocketServer {
                     ]
                 }
                 info["customizeColorsLabel"] = workbench.localization.tr("Customize Colors")
+                info["customizeTransitionLabel"] = workbench.localization.tr("Customize Transition")
+                info["durationLabel"] = workbench.localization.tr("Duration")
+                info["basePresetLabel"] = workbench.localization.tr("Base Preset")
+                info["respectReduceMotionLabel"] = workbench.localization.tr("Respect Reduce Motion")
                 info["saveAndApplyLabel"] = workbench.localization.tr("Save & Apply")
                 info["assignShortcutLabel"] = workbench.localization.tr("Assign Shortcut…")
                 info["disabledScriptPluginIDs"] = workbench.settings.disabledScriptPluginIDs.sorted()
@@ -4955,12 +5027,17 @@ final class AgentSocketServer {
             .filter { !HierarchyTransitionRegistry.builtInPluginIDs.contains($0.id) }
             .map { plugin in
                 let boundShortcut = workbench.effectiveShortcut(for: "transition:\(plugin.id)")
+                let basePresetID = (plugin as? CustomMetalTransitionPlugin)?.basePlugin.id ?? plugin.id
                 return [
                     "id": plugin.id,
                     "displayName": plugin.displayName,
                     "description": plugin.descriptionText,
+                    "duration": plugin.defaultDuration,
                     "durationMs": Int((plugin.defaultDuration * 1000.0).rounded()),
+                    "basePreset": basePresetID,
+                    "respectsReduceMotion": plugin.respectsReduceMotionByFallingBackToCrossfade,
                     "isBuiltIn": false,
+                    "canCustomizeTransition": true,
                     "hasCustomMetal": plugin.customFragmentShaderSource != nil,
                     "shaderError": workbench.pluginShaderErrorsByID[plugin.id] ?? NSNull(),
                     "shaderSource": plugin.customFragmentShaderSource ?? NSNull(),

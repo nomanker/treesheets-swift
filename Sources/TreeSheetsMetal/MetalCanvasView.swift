@@ -151,6 +151,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
     private var pendingExternalDragOrigin: CGPoint? = nil
     private var lastAppliedRevisionToken: Int = -1
     private var lastAppliedDocumentRevision: Int = -1
+    private var lastAppliedSyncGeneration: UInt64 = 0
     private var lastNotifiedHoverSelection: GridSelection? = nil
     private nonisolated(unsafe) var focusObserver: NSObjectProtocol? = nil
     private nonisolated(unsafe) var resignKeyObserver: NSObjectProtocol? = nil
@@ -177,6 +178,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         self.delegate = delegate
         self.lastAppliedRevisionToken = configuration.revisionToken
         self.lastAppliedDocumentRevision = document.revision
+        self.lastAppliedSyncGeneration = document.syncGeneration
 
         super.init(frame: frameRect)
 
@@ -283,6 +285,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             || (prevDoc.id != nextDocument.id)
             || (prevConfig != nextConfiguration)
             || (lastAppliedDocumentRevision != nextDocument.revision)
+            || (lastAppliedSyncGeneration != nextDocument.syncGeneration)
             || (lastAppliedRevisionToken != nextConfiguration.revisionToken)
             || (controller.lastKnownViewPath != nextDocument.doc.view)
 
@@ -294,6 +297,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         controller.syncDocumentAndConfiguration(document: nextDocument, configuration: nextConfiguration)
         lastAppliedRevisionToken = nextConfiguration.revisionToken
         lastAppliedDocumentRevision = nextDocument.revision
+        lastAppliedSyncGeneration = nextDocument.syncGeneration
         if switchedDocument || (prevConfig.viewOptions.hoverShadow && !nextConfiguration.viewOptions.hoverShadow) {
             lastNotifiedHoverSelection = nil
         }

@@ -136,6 +136,9 @@ public final class SheetDocument {
     public var printing: PrintSettings
 
     public private(set) var revision: Int = 0
+    /// Monotonic counter incremented whenever `syncDocumentState(from:)` updates shared sheet content
+    /// so linked Metal canvas caches always invalidate even if `revision` numerically matches (e.g., external disk reload).
+    public private(set) var syncGeneration: UInt64 = 0
     public var saved: String? = "0/0" {
         didSet {
             if dirty {
@@ -343,6 +346,89 @@ public final class SheetDocument {
         past = []
         future = []
         lastResize = nil
+    }
+
+    /// Synchronizes shared sheet contents, undo/redo stacks, filter state, revision, and dirty/autosave state
+    /// from a linked sibling view while preserving this pane's independent `doc.view` zoom depth and safely
+    /// validating/clamping `doc.selection` against the updated sheet tree.
+    public func syncDocumentState(from source: SheetDocument) {
+        guard self !== source else { return }
+
+        let previousRoot = doc.root
+        let previousImages = doc.images
+        let preservedView = doc.view
+        let preservedSelection = doc.selection
+
+        var updatedSheet = source.doc
+        updatedSheet.view = preservedView
+        updatedSheet.selection = preservedSelection
+        doc = updatedSheet
+
+        // If the sibling deleted or undid the subgrid this pane was zoomed into, zoom out to the nearest valid ancestor.
+        maintainView()
+
+        // Validate and clamp preserved selection against the updated tree and current `doc.view`.
+        doc.selection = validatedSelection(preservedSelection)
+
+        // Synchronize shared undo/redo stacks and filter state so cross-pane UNDO/REDO works seamlessly.
+        past = source.past
+        future = source.future
+        filtered = source.filtered
+        filteredRaw = source.filteredRaw
+
+        // Keep revision, saveVersion, dirty, and modificationIndicator 100% consistent with `source`.
+        revision = source.revision
+        serial = max(serial, source.serial)
+        settingsRevision = source.settingsRevision
+        recovery = source.recovery
+        saved = source.saved
+        hasPendingChangesSinceAutoSave = source.hasPendingChangesSinceAutoSave
+        changedAtMs = source.changedAtMs
+        writtenAtMs = source.writtenAtMs
+
+        if doc.root != previousRoot || doc.images != previousImages {
+            syncGeneration &+= 1
+        }
+
+        // Clear stale per-pane editing/interaction state that may reference modified or removed cells.
+        editing = nil
+        anchor = nil
+        selectionDirection = (0, 0)
+        extraSelections = []
+        lastResize = nil
+    }
+
+    private func validatedSelection(_ candidate: GridSelection?) -> GridSelection? {
+        guard let s = candidate else { return nil }
+        if doc.within(s.grid, ancestor: doc.view),
+           let g = doc.cell(at: s.grid)?.grid,
+           g.cols > 0,
+           g.rows > 0 {
+            if s.w == 0 && s.h > 0 {
+                let cx = max(0, min(g.cols, s.x))
+                let cy = max(0, min(g.rows - 1, s.y))
+                let ch = max(1, min(g.rows - cy, s.h))
+                return GridSelection(grid: s.grid, x: cx, y: cy, w: 0, h: ch)
+            } else if s.h == 0 && s.w > 0 {
+                let cx = max(0, min(g.cols - 1, s.x))
+                let cy = max(0, min(g.rows, s.y))
+                let cw = max(1, min(g.cols - cx, s.w))
+                return GridSelection(grid: s.grid, x: cx, y: cy, w: cw, h: 0)
+            } else {
+                let cx = max(0, min(g.cols - 1, s.x))
+                let cy = max(0, min(g.rows - 1, s.y))
+                let cw = max(1, min(g.cols - cx, s.w))
+                let ch = max(1, min(g.rows - cy, s.h))
+                return GridSelection(grid: s.grid, x: cx, y: cy, w: cw, h: ch)
+            }
+        }
+        if let viewGrid = doc.cell(at: doc.view)?.grid, viewGrid.cols > 0, viewGrid.rows > 0 {
+            return GridSelection(grid: doc.view, x: 0, y: 0, w: 1, h: 1)
+        }
+        if let rootGrid = doc.root.grid, rootGrid.cols > 0, rootGrid.rows > 0 {
+            return GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1)
+        }
+        return nil
     }
 
     public func requireSelection() throws -> GridSelection {

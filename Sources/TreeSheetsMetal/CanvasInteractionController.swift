@@ -77,6 +77,7 @@ public final class CanvasInteractionController {
     private struct LayoutCacheKey: Equatable {
         var documentID: String
         var revision: Int
+        var syncGeneration: UInt64
         var viewPath: CellPath
         var viewOptions: ViewOptions
         var filtered: Set<CellPath>?
@@ -510,6 +511,7 @@ public final class CanvasInteractionController {
         return LayoutCacheKey(
             documentID: document.id,
             revision: document.revision,
+            syncGeneration: document.syncGeneration,
             viewPath: document.doc.view,
             viewOptions: configuration.viewOptions,
             filtered: document.filtered,

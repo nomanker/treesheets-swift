@@ -1306,7 +1306,17 @@ final class AppLocalization: ObservableObject {
         "Built-in themes cannot be edited directly. Duplicate the theme first.": "内置主题无法直接编辑，请先复制后再自定义。",
         "Assign Shortcut…": "分配快捷键…",
         "Assign Shortcut for %s": "为 %s 分配快捷键",
-        "Open Customize Shortcuts pre-selected to this plugin": "打开自定义快捷键并预选此插件"
+        "Open Customize Shortcuts pre-selected to this plugin": "打开自定义快捷键并预选此插件",
+        "Customize Transition": "自定义过渡效果",
+        "Customize Transition for %s": "自定义 %s 的过渡参数",
+        "Edit display name, duration, base preset, and Reduce Motion inline": "在此内联编辑显示名称、持续时间、基础预设和减弱动态效果",
+        "Duration": "持续时间",
+        "Base Preset": "基础预设",
+        "Respect Reduce Motion": "遵循减弱动态效果",
+        "Restore saved settings for this transition": "恢复该过渡效果已保存的参数",
+        "Save updated settings to this transition manifest": "将更新后的参数保存到该过渡效果清单",
+        "Updated transition settings for %s.": "已更新过渡效果“%s”的参数。",
+        "Built-in transitions cannot be edited directly. Duplicate the transition first.": "内置过渡效果无法直接编辑，请先复制后再自定义。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -2091,7 +2101,17 @@ final class AppLocalization: ObservableObject {
         "Built-in themes cannot be edited directly. Duplicate the theme first.": "內建主題無法直接編輯，請先複製後再自訂。",
         "Assign Shortcut…": "指派快捷鍵…",
         "Assign Shortcut for %s": "為 %s 指派快捷鍵",
-        "Open Customize Shortcuts pre-selected to this plugin": "開啟自訂快捷鍵並預選此外掛"
+        "Open Customize Shortcuts pre-selected to this plugin": "開啟自訂快捷鍵並預選此外掛",
+        "Customize Transition": "自訂過渡效果",
+        "Customize Transition for %s": "自訂 %s 的過渡參數",
+        "Edit display name, duration, base preset, and Reduce Motion inline": "在此內嵌編輯顯示名稱、持續時間、基礎預設與減少動態效果",
+        "Duration": "持續時間",
+        "Base Preset": "基礎預設",
+        "Respect Reduce Motion": "遵循減少動態效果",
+        "Restore saved settings for this transition": "還原此過渡效果已儲存的參數",
+        "Save updated settings to this transition manifest": "將更新後的參數儲存至此過渡效果清單",
+        "Updated transition settings for %s.": "已更新過渡效果「%s」的參數。",
+        "Built-in transitions cannot be edited directly. Duplicate the transition first.": "內建過渡效果無法直接編輯，請先複製後再自訂。"
     ]
 }
 
