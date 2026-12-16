@@ -1064,6 +1064,7 @@ public struct PluginLoadReport: Sendable, Equatable {
 
 /// JSON manifest schema for drop-in `*.tsplugin.json` / `plugin.json` hierarchy transition plugins.
 public struct TransitionPluginManifest: Codable, Sendable, Equatable {
+    public let kind: String?
     public let id: String
     public let displayName: String
     public let description: String?
@@ -1074,6 +1075,7 @@ public struct TransitionPluginManifest: Codable, Sendable, Equatable {
     public let respectsReduceMotion: Bool?
 
     public init(
+        kind: String? = nil,
         id: String,
         displayName: String,
         description: String? = nil,
@@ -1083,6 +1085,7 @@ public struct TransitionPluginManifest: Codable, Sendable, Equatable {
         fragmentFunction: String? = nil,
         respectsReduceMotion: Bool? = nil
     ) {
+        self.kind = kind
         self.id = id
         self.displayName = displayName
         self.description = description
@@ -1099,16 +1102,20 @@ public struct TransitionPluginManifest: Codable, Sendable, Equatable {
 public enum HierarchyTransitionPluginLoader {
     /// Concise template written to `<userDataDirectory>/plugins/README.txt` when opened by the user.
     public static let readmeTemplate: String = """
-    TreeSheetsPluginKit — Drop-In Hierarchy Transition Plugins
-    ==========================================================
+    TreeSheetsPluginKit — Drop-In Plugins (Transitions & Lobster Scripts)
+    =====================================================================
 
-    Place transition plugin manifests directly in this folder (`*.tsplugin.json`)
+    Place plugin manifests directly in this folder (`*.tsplugin.json`)
     or inside a subfolder (`<plugin-folder>/manifest.tsplugin.json` or `plugin.json`).
-    Then choose `View > Hierarchy Transition > Reload Plugins` inside TreeSheets.
+    Then choose `View > Hierarchy Transition > Manage Plugins…` (or `Script > Manage Plugins…`)
+    and click `Reload Plugins` inside TreeSheets.
 
+    1) Hierarchy Transition Plugin (`"kind": "transition"`, default when omitted)
+    -----------------------------------------------------------------------------
     Example manifest (`my_radial_zoom.tsplugin.json`):
     ```json
     {
+      "kind": "transition",
       "id": "myRadialZoom",
       "displayName": "My Radial Zoom",
       "description": "Custom radial spotlight transition",
@@ -1127,12 +1134,30 @@ public enum HierarchyTransitionPluginLoader {
       - "crossfade"
       - "none"
 
+    2) Lobster Command / Script Plugin (`"kind": "script"`)
+    -------------------------------------------------------
+    Example manifest (`quick_stats.tsplugin.json`):
+    ```json
+    {
+      "kind": "script",
+      "id": "quickStats",
+      "displayName": "Quick Sheet Summary",
+      "description": "Inserts summary counts into the status bar",
+      "scriptFile": "summary.lobster",
+      "version": "1.0.0",
+      "author": "Community"
+    }
+    ```
+
     Notes:
-      - Built-in plugin IDs cannot be overwritten by user plugins.
-      - `shaderFile` must reside inside the same plugin directory (no path traversal).
+      - Built-in transition plugin IDs cannot be overwritten by user plugins.
+      - `shaderFile` and `scriptFile` must reside strictly inside the same plugin directory
+        (lexical and symlink path traversal are rejected).
       - Custom `.metal` files receive `TransitionVaryings`, `TransitionCompositeUniforms`,
         `sdRoundedBox`, and `sampleTransformedLayer` automatically if `#include <metal_stdlib>`
         is omitted.
+      - Enabled `"kind": "script"` plugins appear automatically in the `Script` menu and can
+        be toggled on/off or executed from `Manage Plugins…`.
     """
 
     /// Discovers manifest URLs deterministically inside `directory`:
@@ -1214,6 +1239,32 @@ public enum HierarchyTransitionPluginLoader {
                 data = try Data(contentsOf: manifestURL)
             } catch {
                 errors.append("\(label): unreadable manifest (\(error.localizedDescription))")
+                continue
+            }
+
+            let rawJSONObject: Any
+            do {
+                rawJSONObject = try JSONSerialization.jsonObject(with: data, options: [])
+            } catch {
+                errors.append("\(label): malformed JSON manifest (\(error.localizedDescription))")
+                continue
+            }
+            guard let rawDict = rawJSONObject as? [String: Any] else {
+                errors.append("\(label): malformed JSON manifest (expected JSON object).")
+                continue
+            }
+            if let rawKind = rawDict["kind"] as? String {
+                let normalizedKind = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if normalizedKind == "script" {
+                    // Cleanly ignore drop-in Lobster script plugins; handled by `ScriptPluginLoader`.
+                    continue
+                }
+                if !normalizedKind.isEmpty && normalizedKind != "transition" {
+                    errors.append("\(label): unsupported plugin kind '\(rawKind)' (expected 'transition' or 'script').")
+                    continue
+                }
+            } else if rawDict["kind"] != nil && !(rawDict["kind"] is NSNull) {
+                errors.append("\(label): plugin 'kind' must be a string ('transition' or 'script').")
                 continue
             }
 

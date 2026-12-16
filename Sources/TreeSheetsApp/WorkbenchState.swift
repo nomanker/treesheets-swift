@@ -178,6 +178,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var flatCopy: Bool = false
     /// Active `HierarchyTransitionPlugin` ID (`"spatialGather"`, `"heroZoom"`, `"spatialDepth"`, `"crossfade"`, `"none"`, or custom plugin ID).
     var hierarchyTransitionPluginID: String = SpatialGatherTransitionPlugin.pluginID
+    /// Disabled drop-in `"kind": "script"` plugin IDs persisted across sessions without deleting files.
+    var disabledScriptPluginIDs: Set<String> = []
     var cellColor: UInt32 = 0xffffff
     var textColor: UInt32 = 0x000000
     var borderColor: UInt32 = 0xa0a0a0
@@ -371,6 +373,13 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let s = strVal("hierarchyTransitionPluginID"), !s.isEmpty {
             result.hierarchyTransitionPluginID = s
         }
+        if let disabledArr = strArrayVal("disabledScriptPluginIDs") {
+            result.disabledScriptPluginIDs = Set(
+                disabledArr
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            )
+        }
         result.viewOptions.search = ""
         result.viewOptions.darken = false
         return result
@@ -407,6 +416,9 @@ enum RemoveListItemKind: String, Sendable {
 // MARK: - Synchronized `New Sheet` / `New subgrid` Draft (`Dialog.tsx` lines 54–62)
 
 struct GridSizePromptState: Equatable, Sendable {
+    static let minDimension = 1
+    static let maxDimension = 256
+
     var rowsText: String = "10"
     var columnsText: String = "10"
     /// While `true` (until `columns` is edited independently), editing `rows` automatically syncs `columns` to the same value (`Dialog.tsx` lines 58–60).
@@ -420,11 +432,11 @@ struct GridSizePromptState: Equatable, Sendable {
 
     mutating func updateRows(_ nextRows: String) {
         rowsText = nextRows
-        // `upstream/src/wxtools.h:313-319`: only mirror valid integers in `1...250` into `columnsText`
+        // `upstream/src/wxtools.h:313-319`: only mirror valid integers in `1...256` into `columnsText`
         // until the user edits `columns` independently.
         if syncColumnsWithRows,
            let parsed = Int(nextRows.trimmingCharacters(in: .whitespacesAndNewlines)),
-           parsed >= 1, parsed <= 250 {
+           parsed >= Self.minDimension, parsed <= Self.maxDimension {
             columnsText = "\(parsed)"
         }
     }
@@ -437,7 +449,8 @@ struct GridSizePromptState: Equatable, Sendable {
     var parsedDimensions: (cols: Int, rows: Int)? {
         guard let r = Int(rowsText.trimmingCharacters(in: .whitespacesAndNewlines)),
               let c = Int(columnsText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              r >= 1, r <= 250, c >= 1, c <= 250 else {
+              r >= Self.minDimension, r <= Self.maxDimension,
+              c >= Self.minDimension, c <= Self.maxDimension else {
             return nil
         }
         return (cols: c, rows: r)
@@ -539,6 +552,7 @@ enum WorkbenchDialog: Identifiable {
     case openExamplePicker
     case lobsterScriptRunner(initialCode: String, initialFile: String = "")
     case dirtyReloadConflict(documentID: String, fileURL: URL)
+    case pluginManager
     case about
 
     var id: String {
@@ -566,6 +580,7 @@ enum WorkbenchDialog: Identifiable {
         case .openExamplePicker: return "openExamplePicker"
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict(let docID, _): return "dirtyReload:\(docID)"
+        case .pluginManager: return "pluginManager"
         case .about: return "about"
         }
     }
@@ -595,6 +610,7 @@ enum WorkbenchDialog: Identifiable {
         case .openExamplePicker: return "openExamplePicker"
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict: return "dirtyReloadConflict"
+        case .pluginManager: return "pluginManager"
         case .about: return "about"
         }
     }
@@ -630,6 +646,7 @@ enum WorkbenchDialog: Identifiable {
             let trimmed = initialFile.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? base : "\(base) - \(trimmed)"
         case .dirtyReloadConflict: return localization.tr("File modification conflict!")
+        case .pluginManager: return localization.tr("Plugins")
         case .about: return localization.tr("About TreeSheets")
         }
     }
@@ -1043,6 +1060,12 @@ final class WorkbenchState: ObservableObject {
     var pluginsDirectoryOverride: URL? = nil
     /// Most recent `HierarchyTransitionPluginLoader.reload` report.
     private(set) var lastPluginLoadReport: PluginLoadReport = PluginLoadReport()
+    /// Loaded drop-in `"kind": "script"` Lobster command plugins.
+    @Published private(set) var loadedScriptPlugins: [ScriptPlugin] = []
+    /// Most recent `ScriptPluginLoader.reload` report.
+    private(set) var lastScriptPluginLoadReport: ScriptPluginLoadReport = ScriptPluginLoadReport()
+    /// Unified deduplicated load errors across both transition and script drop-in plugins.
+    @Published private(set) var lastPluginLoadErrors: [String] = []
     /// Records the last plugins folder opened by `OPENPLUGINSFOLDER` (for headless test verification).
     private(set) var lastOpenedPluginsFolderURL: URL? = nil
     /// Optional docs directory override for deterministic `TUTORIALWEBPAGE` / `SCRIPTREFERENCE` testing.
@@ -1598,33 +1621,98 @@ final class WorkbenchState: ObservableObject {
             .standardizedFileURL
     }
 
-    /// Scans `<userDataDirectory>/plugins/` (or override), unloads removed user plugins,
-    /// registers valid drop-in `.tsplugin.json` + `.metal` plugins, and refreshes macOS menus.
+    /// All currently enabled drop-in `"kind": "script"` plugins in deterministic discovery order.
+    var enabledScriptPlugins: [ScriptPlugin] {
+        loadedScriptPlugins.filter { !settings.disabledScriptPluginIDs.contains($0.id) }
+    }
+
+    func isScriptPluginEnabled(_ id: String) -> Bool {
+        !settings.disabledScriptPluginIDs.contains(id)
+    }
+
+    func setScriptPluginEnabled(_ id: String, enabled: Bool) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if enabled {
+            settings.disabledScriptPluginIDs.remove(trimmed)
+        } else {
+            settings.disabledScriptPluginIDs.insert(trimmed)
+        }
+        savePreferences()
+        rebuildMenus?()
+        bumpRevision()
+    }
+
     @discardableResult
-    func reloadUserTransitionPlugins(emitStatus: Bool = true) -> PluginLoadReport {
-        let report = HierarchyTransitionPluginLoader.reload(
+    func toggleScriptPlugin(id: String) -> Bool {
+        let nextEnabled = !isScriptPluginEnabled(id)
+        setScriptPluginEnabled(id, enabled: nextEnabled)
+        return nextEnabled
+    }
+
+    /// Executes an enabled drop-in `"kind": "script"` Lobster command plugin cleanly against the active sheet.
+    @discardableResult
+    func runScriptPlugin(id: String) async throws -> String {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let plugin = loadedScriptPlugins.first(where: { $0.id == trimmed }) else {
+            throw TreeSheetsError.scriptError(
+                localization.tr("Script plugin not found: %s").replacingOccurrences(of: "%s", with: trimmed)
+            )
+        }
+        guard isScriptPluginEnabled(plugin.id) else {
+            throw TreeSheetsError.scriptError(
+                localization.tr("Script plugin '%s' is disabled.").replacingOccurrences(of: "%s", with: plugin.displayName)
+            )
+        }
+        guard activeDocument != nil else {
+            throw TreeSheetsError.scriptError(localization.tr("No document open."))
+        }
+        guard FileManager.default.isReadableFile(atPath: plugin.scriptURL.path) else {
+            throw TreeSheetsError.scriptError(
+                localization.tr("Script file not found: %s").replacingOccurrences(of: "%s", with: plugin.scriptFile)
+            )
+        }
+        let code = try String(contentsOf: plugin.scriptURL, encoding: .utf8)
+        return try await lobsterEngine.runScript(file: plugin.scriptURL.path, code: code)
+    }
+
+    /// Scans `<userDataDirectory>/plugins/` (or override), unloads removed user plugins,
+    /// registers valid drop-in `.tsplugin.json` transition (`.metal`) & script (`.lobster`) plugins,
+    /// and refreshes macOS menus.
+    @discardableResult
+    func reloadAllPlugins(emitStatus: Bool = true) -> UnifiedPluginLoadReport {
+        let unified = UnifiedPluginManager.reloadAll(
             from: pluginsDirectoryURL(),
-            into: HierarchyTransitionRegistry.shared
+            transitionRegistry: HierarchyTransitionRegistry.shared
         )
-        lastPluginLoadReport = report
+        lastPluginLoadReport = unified.transitionReport
+        lastScriptPluginLoadReport = unified.scriptReport
+        loadedScriptPlugins = unified.scriptReport.plugins
+        lastPluginLoadErrors = unified.errors
         if !HierarchyTransitionRegistry.shared.contains(id: settings.hierarchyTransitionPluginID) {
             settings.hierarchyTransitionPluginID = SpatialGatherTransitionPlugin.pluginID
         }
         rebuildMenus?()
         if emitStatus {
-            if !report.errors.isEmpty {
-                let template = localization.tr("Loaded %d transition plugin(s) (%d error(s)).")
-                let formatted = Self.replaceFormatInts(template, [report.loadedIDs.count, report.errors.count])
-                statusMessage = "\(formatted) \(report.errors.first ?? "")"
-            } else if report.loadedIDs.isEmpty {
-                statusMessage = localization.tr("No user transition plugins found.")
+            if !unified.errors.isEmpty {
+                let template = localization.tr("Loaded %d plugin(s) (%d error(s)).")
+                let formatted = Self.replaceFormatInts(template, [unified.totalLoadedCount, unified.errors.count])
+                statusMessage = "\(formatted) \(unified.errors.first ?? "")"
+            } else if unified.totalLoadedCount == 0 {
+                statusMessage = localization.tr("No user plugins found.")
             } else {
-                let template = localization.tr("Loaded %d transition plugin(s).")
-                statusMessage = Self.replaceFormatInts(template, [report.loadedIDs.count])
+                let template = localization.tr("Loaded %d plugin(s).")
+                statusMessage = Self.replaceFormatInts(template, [unified.totalLoadedCount])
             }
             bumpRevision()
         }
-        return report
+        return unified
+    }
+
+    /// Backwards-compatible wrapper reloading all drop-in plugins and returning the transition load report.
+    @discardableResult
+    func reloadUserTransitionPlugins(emitStatus: Bool = true) -> PluginLoadReport {
+        reloadAllPlugins(emitStatus: emitStatus).transitionReport
     }
 
     /// Ensures `<userDataDirectory>/plugins/` exists with a concise `README.txt` template and opens it in Finder.
@@ -2715,8 +2803,8 @@ final class WorkbenchState: ObservableObject {
 
     @discardableResult
     func createNewDocument(cols: Int = 10, rows: Int = 10) -> SheetDocument {
-        let clampedCols = max(1, min(250, cols))
-        let clampedRows = max(1, min(250, rows))
+        let clampedCols = max(GridSizePromptState.minDimension, min(GridSizePromptState.maxDimension, cols))
+        let clampedRows = max(GridSizePromptState.minDimension, min(GridSizePromptState.maxDimension, rows))
         let doc = SheetDocument(
             doc: Sheet.makeEmpty(cols: clampedCols, rows: clampedRows, defaultWidth: settings.defaultColumnWidth),
             name: ""
@@ -4768,6 +4856,7 @@ final class WorkbenchState: ObservableObject {
         case "OPREF", "OPERATIONREFERENCE": return "HELP_OP_REF"
         case "PREFERENCES", "SETFONT": return "SELECT_FONT"
         case "NEWGRID": return "ENTERGRIDN"
+        case "PLUGINMANAGER", "PLUGINS": return "MANAGEPLUGINS"
         default: return id
         }
     }
@@ -5093,7 +5182,7 @@ final class WorkbenchState: ObservableObject {
 
     func submitGridSizePrompt(isSubgrid: Bool) throws {
         guard let dims = gridSizePromptDraft.parsedDimensions else {
-            throw TreeSheetsError.invalidDimensions("Invalid grid dimensions.")
+            throw TreeSheetsError.invalidDimensions("Enter rows and columns between 1 and 256.")
         }
         if isSubgrid {
             try activeDocument?.enterGrid(
@@ -5259,6 +5348,36 @@ final class WorkbenchState: ObservableObject {
         if rawID.hasPrefix("userscript:") {
             let path = String(rawID.dropFirst(11))
             try runBundledOrUserScript(namedOrAt: path)
+            return
+        }
+        if rawID.hasPrefix("pluginscript:") {
+            let pluginID = String(rawID.dropFirst("pluginscript:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let plugin = loadedScriptPlugins.first(where: { $0.id == pluginID }) else {
+                throw TreeSheetsError.scriptError(
+                    localization.tr("Script plugin not found: %s").replacingOccurrences(of: "%s", with: pluginID)
+                )
+            }
+            guard isScriptPluginEnabled(plugin.id) else {
+                throw TreeSheetsError.scriptError(
+                    localization.tr("Script plugin '%s' is disabled.").replacingOccurrences(of: "%s", with: plugin.displayName)
+                )
+            }
+            guard activeDocument != nil else {
+                throw TreeSheetsError.scriptError(localization.tr("No document open."))
+            }
+            guard FileManager.default.isReadableFile(atPath: plugin.scriptURL.path) else {
+                throw TreeSheetsError.scriptError(
+                    localization.tr("Script file not found: %s").replacingOccurrences(of: "%s", with: plugin.scriptFile)
+                )
+            }
+            Task { @MainActor in
+                do {
+                    _ = try await self.runScriptPlugin(id: plugin.id)
+                } catch {
+                    self.statusMessage = error.localizedDescription
+                }
+                self.bumpRevision()
+            }
             return
         }
         if rawID.hasPrefix("SCRIPT:") {
@@ -5535,8 +5654,12 @@ final class WorkbenchState: ObservableObject {
         case "FULLSCREEN":
             toggleFullScreen()
             return
+        case "MANAGEPLUGINS":
+            statusMessage = ""
+            activeDialog = .pluginManager
+            return
         case "RELOADPLUGINS":
-            _ = reloadUserTransitionPlugins(emitStatus: true)
+            _ = reloadAllPlugins(emitStatus: true)
             return
         case "OPENPLUGINSFOLDER":
             openPluginsFolder()

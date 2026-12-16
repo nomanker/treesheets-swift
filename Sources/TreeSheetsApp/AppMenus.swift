@@ -493,7 +493,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                     "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES",
                     "TUTORIALWEBPAGE", "SCRIPTREFERENCE", "CUSTKEY", "SETLANG", "SELECT_FONT",
                     "SET_FIXED_FONT", "COLORS", "DEFAULTMAXCOLWIDTH", "RESETPERSPECTIVE",
-                    "ADDSCRIPT", "RELOADPLUGINS", "OPENPLUGINSFOLDER"].contains(cmd)
+                    "ADDSCRIPT", "MANAGEPLUGINS", "RELOADPLUGINS", "OPENPLUGINSFOLDER"].contains(cmd)
                 || Self.globalOptionToggleCommands.contains(cmd)
                 || cmd.hasPrefix("example:")
                 || cmd.hasPrefix("template:")
@@ -509,6 +509,11 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
         if cmd.hasPrefix("tag:") {
             return hasCells
+        }
+        if cmd.hasPrefix("pluginscript:") {
+            let pluginID = String(cmd.dropFirst("pluginscript:".count))
+            return workbench.loadedScriptPlugins.contains(where: { $0.id == pluginID })
+                && workbench.isScriptPluginEnabled(pluginID)
         }
         if Self.isBorderSpacingCommand(cmd) {
             return hasSel
@@ -1216,6 +1221,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             menu.addItem(mi)
         }
         menu.addItem(.separator())
+        menu.addItem(item("Manage Plugins…", command: "MANAGEPLUGINS"))
         menu.addItem(item("Reload Plugins", command: "RELOADPLUGINS"))
         menu.addItem(item("Open Plugins Folder…", command: "OPENPLUGINSFOLDER"))
     }
@@ -1322,6 +1328,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Add Script to Menu…", command: "ADDSCRIPT"))
         menu.addItem(item("Remove Script from Menu…", command: "DETSCRIPT"))
         menu.addItem(item("Enable Agent Socket Server", command: "AGENTSERVER"))
+        menu.addItem(.separator())
+        menu.addItem(item("Manage Plugins…", command: "MANAGEPLUGINS"))
 
         let bundled = AppResources.allBundledScriptNames()
         let userScripts = workbench.settings.userScripts
@@ -1334,6 +1342,16 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             for path in userScripts {
                 let label = (path as NSString).lastPathComponent
                 menu.addItem(item(label, command: "userscript:\(path)", verbatimTitle: true))
+            }
+        }
+
+        let pluginScripts = workbench.enabledScriptPlugins
+        if !pluginScripts.isEmpty {
+            menu.addItem(.separator())
+            for plugin in pluginScripts {
+                let mi = item(plugin.displayName, command: "pluginscript:\(plugin.id)", verbatimTitle: true)
+                mi.toolTip = plugin.descriptionText
+                menu.addItem(mi)
             }
         }
     }

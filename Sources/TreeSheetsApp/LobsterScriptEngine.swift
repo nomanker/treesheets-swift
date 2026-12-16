@@ -3745,10 +3745,53 @@ final class AgentSocketServer {
             ] as [String: Any]
             return state
 
+        case "toggleScriptPlugin":
+            guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
+            }
+            let trimmedID = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextEnabled: Bool
+            if let explicit = args["enabled"] as? Bool {
+                workbench.setScriptPluginEnabled(trimmedID, enabled: explicit)
+                nextEnabled = explicit
+            } else {
+                nextEnabled = workbench.toggleScriptPlugin(id: trimmedID)
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["toggledPluginID"] = trimmedID
+            state["enabled"] = nextEnabled
+            return state
+
+        case "runScriptPlugin":
+            guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
+            }
+            let trimmedID = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                let output = try await workbench.runScriptPlugin(id: trimmedID)
+                var state = buildStateInspection(inspectedPath: inspectedPath)
+                state["scriptResult"] = output
+                return state
+            } catch {
+                workbench.statusMessage = error.localizedDescription
+                workbench.bumpRevision()
+                throw error
+            }
+
         default:
-            // Treat `name` directly as a workbench command ID (e.g. "ZOOMIN", "ZOOMOUT", "ENTERCELL_JUMPTOEND", "SAVE")
-            let recursive = (args["recursive"] as? Bool) ?? false
-            workbench.runCommand(name, recursive: recursive)
+            if name.hasPrefix("pluginscript:") {
+                let pluginID = String(name.dropFirst("pluginscript:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                do {
+                    _ = try await workbench.runScriptPlugin(id: pluginID)
+                } catch {
+                    workbench.statusMessage = error.localizedDescription
+                    workbench.bumpRevision()
+                }
+            } else {
+                // Treat `name` directly as a workbench command ID (e.g. "ZOOMIN", "ZOOMOUT", "ENTERCELL_JUMPTOEND", "SAVE")
+                let recursive = (args["recursive"] as? Bool) ?? false
+                workbench.runCommand(name, recursive: recursive)
+            }
         }
 
         return buildStateInspection(inspectedPath: inspectedPath)
@@ -3848,6 +3891,34 @@ final class AgentSocketServer {
                 info["canSaveAndAddToMenu"] = workbench.canSaveAndAddLobsterScriptToMenu
                 info["menuScripts"] = workbench.availableMenuScriptsForEditor().map(\.path)
                 info["errorMessage"] = workbench.lobsterScriptEditorDraft.errorMessage
+            case .pluginManager:
+                info["activeTransitionPluginID"] = workbench.settings.hierarchyTransitionPluginID
+                info["pluginsDirectory"] = workbench.pluginsDirectoryURL().path
+                info["transitionPlugins"] = HierarchyTransitionRegistry.shared.allPlugins.map { plugin -> [String: Any] in
+                    [
+                        "id": plugin.id,
+                        "displayName": plugin.displayName,
+                        "description": plugin.descriptionText,
+                        "durationMs": Int((plugin.defaultDuration * 1000.0).rounded()),
+                        "isBuiltIn": HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id),
+                        "hasCustomMetal": plugin.customFragmentShaderSource != nil,
+                        "active": workbench.settings.hierarchyTransitionPluginID == plugin.id
+                    ]
+                }
+                info["scriptPlugins"] = workbench.loadedScriptPlugins.map { plugin -> [String: Any] in
+                    [
+                        "id": plugin.id,
+                        "displayName": plugin.displayName,
+                        "description": plugin.descriptionText,
+                        "scriptFile": plugin.scriptFile,
+                        "version": plugin.version,
+                        "author": plugin.author,
+                        "enabled": workbench.isScriptPluginEnabled(plugin.id),
+                        "canRun": workbench.activeDocument != nil && workbench.isScriptPluginEnabled(plugin.id)
+                    ]
+                }
+                info["disabledScriptPluginIDs"] = workbench.settings.disabledScriptPluginIDs.sorted()
+                info["diagnostics"] = workbench.lastPluginLoadErrors
             case .about:
                 let about = workbench.aboutInfo()
                 info["name"] = about.name
@@ -3876,6 +3947,21 @@ final class AgentSocketServer {
             "customColor": Int(workbench.settings.customColor)
         ]
 
+        let scriptPluginsInspection: [[String: Any]] = workbench.loadedScriptPlugins.map { plugin in
+            [
+                "id": plugin.id,
+                "displayName": plugin.displayName,
+                "description": plugin.descriptionText,
+                "scriptFile": plugin.scriptFile,
+                "scriptPath": plugin.scriptURL.path,
+                "version": plugin.version,
+                "author": plugin.author,
+                "enabled": workbench.isScriptPluginEnabled(plugin.id),
+                "manifestLabel": plugin.manifestLabel
+            ]
+        }
+        let disabledScriptPluginIDsSorted = workbench.settings.disabledScriptPluginIDs.sorted()
+
         guard let doc = workbench.activeDocument else {
             return [
                 "windowTitle": workbench.windowTitle,
@@ -3889,6 +3975,15 @@ final class AgentSocketServer {
                 "templates": workbench.settings.templates,
                 "userScripts": workbench.settings.userScripts,
                 "templatePickerInitialDirectory": workbench.templatePickerInitialDirectoryURL()?.path ?? NSNull(),
+                "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
+                "pluginsDirectory": workbench.pluginsDirectoryURL().path,
+                "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
+                "loadedUserTransitionPlugins": HierarchyTransitionRegistry.shared.loadedUserPluginIDs,
+                "scriptPlugins": scriptPluginsInspection,
+                "disabledScriptPluginIDs": disabledScriptPluginIDsSorted,
+                "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
+                "pluginLoadErrors": workbench.lastPluginLoadErrors,
+                "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
                 "activeDialog": activeDialogDict,
                 "dialogError": workbench.encryptedDialogErrorMessage,
                 "queuedRecoveryChoices": workbench.queuedRecoveryChoices
@@ -4123,7 +4218,10 @@ final class AgentSocketServer {
             "pluginsDirectory": workbench.pluginsDirectoryURL().path,
             "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
             "loadedUserTransitionPlugins": HierarchyTransitionRegistry.shared.loadedUserPluginIDs,
-            "pluginLoadErrors": workbench.lastPluginLoadReport.errors,
+            "scriptPlugins": scriptPluginsInspection,
+            "disabledScriptPluginIDs": disabledScriptPluginIDsSorted,
+            "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
+            "pluginLoadErrors": workbench.lastPluginLoadErrors,
             "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,

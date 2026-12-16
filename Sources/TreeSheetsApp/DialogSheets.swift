@@ -147,6 +147,7 @@ struct WorkbenchDialogSheetView: View {
     private var minDialogWidth: CGFloat {
         switch dialog {
         case .lobsterScriptRunner: return 680
+        case .pluginManager: return 580
         case .customizeShortcuts: return 460
         case .editNote: return 440
         case .about: return 440
@@ -284,7 +285,7 @@ struct WorkbenchDialogSheetView: View {
                     errorMessage: ""
                 )
             }
-        case .dirtyReloadConflict, .about:
+        case .dirtyReloadConflict, .pluginManager, .about:
             break
         }
     }
@@ -520,12 +521,17 @@ struct WorkbenchDialogSheetView: View {
                 Stepper(
                     "",
                     value: Binding(
-                        get: { max(1, min(250, Int(workbench.gridSizePromptDraft.rowsText) ?? 10)) },
+                        get: {
+                            max(
+                                GridSizePromptState.minDimension,
+                                min(GridSizePromptState.maxDimension, Int(workbench.gridSizePromptDraft.rowsText) ?? 10)
+                            )
+                        },
                         set: { next in
                             workbench.gridSizePromptDraft.updateRows("\(next)")
                         }
                     ),
-                    in: 1...250
+                    in: GridSizePromptState.minDimension...GridSizePromptState.maxDimension
                 )
                 .labelsHidden()
             }
@@ -550,12 +556,17 @@ struct WorkbenchDialogSheetView: View {
                 Stepper(
                     "",
                     value: Binding(
-                        get: { max(1, min(250, Int(workbench.gridSizePromptDraft.columnsText) ?? 10)) },
+                        get: {
+                            max(
+                                GridSizePromptState.minDimension,
+                                min(GridSizePromptState.maxDimension, Int(workbench.gridSizePromptDraft.columnsText) ?? 10)
+                            )
+                        },
                         set: { next in
                             workbench.gridSizePromptDraft.updateColumns("\(next)")
                         }
                     ),
-                    in: 1...250
+                    in: GridSizePromptState.minDimension...GridSizePromptState.maxDimension
                 )
                 .labelsHidden()
             }
@@ -958,6 +969,9 @@ struct WorkbenchDialogSheetView: View {
                 .keyboardShortcut(.defaultAction)
             }
 
+        case .pluginManager:
+            pluginManagerSheetBody
+
         case .about:
             let about = workbench.aboutInfo()
             VStack(alignment: .leading, spacing: 10) {
@@ -1004,6 +1018,261 @@ struct WorkbenchDialogSheetView: View {
                     .keyboardShortcut(.defaultAction)
                 }
                 .padding(.top, 4)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pluginManagerSheetBody: some View {
+        let transitionPlugins = HierarchyTransitionRegistry.shared.allPlugins
+        let scriptPlugins = workbench.loadedScriptPlugins
+        let diagnostics = workbench.lastPluginLoadErrors
+
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(localization.tr("Plugins"))
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text(workbench.pluginsDirectoryURL().path)
+                    .font(.caption)
+                    .foregroundStyle(WorkbenchPalette.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Section 1: Hierarchy Transition Plugins
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(localization.tr("Hierarchy Transition Plugins"))
+                            .font(.subheadline.weight(.semibold))
+
+                        VStack(spacing: 6) {
+                            ForEach(transitionPlugins, id: \.id) { plugin in
+                                let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+                                let isActive = workbench.settings.hierarchyTransitionPluginID == plugin.id
+                                let durationText = plugin.defaultDuration <= 0
+                                    ? localization.tr("Instant")
+                                    : "\(Int((plugin.defaultDuration * 1000.0).rounded()))ms"
+                                let title = isBuiltIn ? localization.tr(plugin.displayName) : plugin.displayName
+                                let desc = isBuiltIn ? localization.tr(plugin.descriptionText) : plugin.descriptionText
+
+                                HStack(alignment: .center, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(title)
+                                                .font(.system(size: 13, weight: .medium))
+                                            pluginBadge(durationText, tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
+                                            pluginBadge(
+                                                isBuiltIn ? localization.tr("Built-in") : localization.tr("User"),
+                                                tint: isBuiltIn ? WorkbenchPalette.secondary : WorkbenchPalette.accent,
+                                                fill: isBuiltIn ? WorkbenchPalette.subtle : WorkbenchPalette.tint
+                                            )
+                                            if plugin.customFragmentShaderSource != nil {
+                                                pluginBadge(
+                                                    localization.tr("Custom Metal"),
+                                                    tint: Color.purple,
+                                                    fill: Color.purple.opacity(0.12)
+                                                )
+                                            }
+                                        }
+                                        Text(desc)
+                                            .font(.caption)
+                                            .foregroundStyle(WorkbenchPalette.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if isActive {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(WorkbenchPalette.accent)
+                                            Text(localization.tr("Active"))
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(WorkbenchPalette.accent)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(WorkbenchPalette.tint, in: Capsule())
+                                    } else {
+                                        Button(localization.tr("Activate")) {
+                                            workbench.runCommand("transition:\(plugin.id)")
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .padding(10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(isActive ? WorkbenchPalette.tint.opacity(0.35) : WorkbenchPalette.chrome)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(isActive ? WorkbenchPalette.accent.opacity(0.45) : WorkbenchPalette.line.opacity(0.75), lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+
+                    // Section 2: Command / Script Plugins
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(localization.tr("Command / Script Plugins"))
+                            .font(.subheadline.weight(.semibold))
+
+                        if scriptPlugins.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "puzzlepiece.extension")
+                                    .foregroundStyle(WorkbenchPalette.secondary)
+                                Text(localization.tr("No script plugins installed. Click \"Open Plugins Folder…\" to add a .tsplugin.json + .lobster plugin."))
+                                    .font(.caption)
+                                    .foregroundStyle(WorkbenchPalette.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(WorkbenchPalette.chrome)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(WorkbenchPalette.line.opacity(0.75), lineWidth: 1)
+                            )
+                        } else {
+                            VStack(spacing: 6) {
+                                ForEach(scriptPlugins) { plugin in
+                                    let isEnabled = workbench.isScriptPluginEnabled(plugin.id)
+                                    let canRun = workbench.activeDocument != nil && isEnabled && !isRunningScript
+
+                                    HStack(alignment: .center, spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(plugin.displayName)
+                                                    .font(.system(size: 13, weight: .medium))
+                                                    .foregroundStyle(isEnabled ? WorkbenchPalette.text : WorkbenchPalette.secondary)
+                                                if !plugin.version.isEmpty {
+                                                    pluginBadge("v\(plugin.version)", tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
+                                                }
+                                                if !plugin.author.isEmpty {
+                                                    Text("\(localization.tr("by")) \(plugin.author)")
+                                                        .font(.caption)
+                                                        .foregroundStyle(WorkbenchPalette.secondary)
+                                                }
+                                            }
+                                            Text(plugin.descriptionText)
+                                                .font(.caption)
+                                                .foregroundStyle(WorkbenchPalette.secondary)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Toggle(
+                                            "",
+                                            isOn: Binding(
+                                                get: { workbench.isScriptPluginEnabled(plugin.id) },
+                                                set: { enabled in
+                                                    workbench.setScriptPluginEnabled(plugin.id, enabled: enabled)
+                                                }
+                                            )
+                                        )
+                                        .toggleStyle(.switch)
+                                        .controlSize(.small)
+                                        .labelsHidden()
+                                        .accessibilityLabel(plugin.displayName)
+
+                                        Button(localization.tr("Run")) {
+                                            runScriptPluginFromManager(pluginID: plugin.id)
+                                        }
+                                        .controlSize(.small)
+                                        .disabled(!canRun)
+                                    }
+                                    .padding(10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .fill(WorkbenchPalette.chrome)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .stroke(WorkbenchPalette.line.opacity(0.75), lineWidth: 1)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 3: Diagnostics (only when load errors are present)
+                    if !diagnostics.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(Color.orange)
+                                Text(localization.tr("Diagnostics"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.orange)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(diagnostics.enumerated()), id: \.offset) { _, message in
+                                    Text("• \(message)")
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(Color.red)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(Color.orange.opacity(0.10))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.orange.opacity(0.45), lineWidth: 1)
+                            )
+                        }
+                    }
+                }
+                .padding(.trailing, 4)
+            }
+            .frame(minHeight: 240, maxHeight: 420)
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button(localization.tr("Reload Plugins")) {
+                    errorBanner = ""
+                    _ = workbench.reloadAllPlugins(emitStatus: true)
+                }
+                Button(localization.tr("Open Plugins Folder…")) {
+                    workbench.openPluginsFolder()
+                }
+                Spacer()
+                Button(localization.tr("Close")) {
+                    closeSheet()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pluginBadge(_ text: String, tint: Color, fill: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(fill, in: Capsule())
+    }
+
+    private func runScriptPluginFromManager(pluginID: String) {
+        errorBanner = ""
+        isRunningScript = true
+        Task { @MainActor in
+            defer { isRunningScript = false }
+            do {
+                _ = try await workbench.runScriptPlugin(id: pluginID)
+                workbench.bumpRevision()
+            } catch {
+                errorBanner = error.localizedDescription
             }
         }
     }
@@ -1081,7 +1350,7 @@ struct WorkbenchDialogSheetView: View {
             try workbench.submitGridSizePrompt(isSubgrid: isSubgrid)
             closeSheet()
         } catch {
-            errorBanner = "Enter rows and columns between 1 and 250."
+            errorBanner = localization.tr("Enter rows and columns between 1 and 256.")
         }
     }
 
