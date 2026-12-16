@@ -612,24 +612,28 @@ public final class SheetDocument {
         )
     }
 
-    public func undo() {
+    @discardableResult
+    public func undo() -> Bool {
         let savedCaret = editing
         finish()
-        guard let previous = past.popLast() else { return }
+        guard let previous = past.popLast() else { return false }
         var futureSnap = makeSnapshot(caret: savedCaret)
         futureSnap.textEdit = previous.textEdit
         future.append(futureSnap)
         restore(previous, keepView: true)
+        return true
     }
 
-    public func redo() {
+    @discardableResult
+    public func redo() -> Bool {
         let savedCaret = editing
         finish()
-        guard let next = future.popLast() else { return }
+        guard let next = future.popLast() else { return false }
         var pastSnap = makeSnapshot(caret: savedCaret)
         pastSnap.textEdit = next.textEdit
         past.append(pastSnap)
         restore(next, keepView: true)
+        return true
     }
 
     // MARK: - Inline Cell Editing (R001, R003, R031, R048)
@@ -1277,10 +1281,13 @@ public final class SheetDocument {
             }
         } else if depth < previous.count && !previous.isEmpty {
             // `upstream/src/document.h:1235-1238`: when zooming out past a folded view root,
-            // move selection onto that folded cell so selection is never stranded inside a hidden subgrid.
+            // move selection onto that folded cell only if selection is currently inside it
+            // (so `ScrollOrZoom()` zooming out to reveal a selection elsewhere preserves that selection).
             for level in stride(from: previous.count, through: depth + 1, by: -1) {
                 let candidate = Array(previous.prefix(level))
-                if doc.cell(at: candidate)?.grid?.folded == true {
+                if let s = doc.selection,
+                   doc.within(s.grid, ancestor: candidate),
+                   doc.cell(at: candidate)?.grid?.folded == true {
                     foldedExitPath = candidate
                 }
             }

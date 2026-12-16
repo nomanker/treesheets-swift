@@ -409,11 +409,11 @@ public enum TreeSheetsLayout {
                 bg = tagBg
             } else {
                 switch c.type {
-                case 1: bg = 0x8080ff
-                case 2: bg = 0xff8080
-                case 3: bg = 0x80ff80
-                case 4: bg = 0xffa0a0
-                case 5: bg = 0x80ff80
+                case 1: bg = options.operationColor  // CT_CODE (`upstream/src/cell.h:168`)
+                case 2: bg = options.varAssignColor  // CT_VARD (`upstream/src/cell.h:164`)
+                case 3: bg = options.viewColor       // CT_VIEWH (`upstream/src/cell.h:166-167`)
+                case 4: bg = options.varReadColor    // CT_VARU (`upstream/src/cell.h:165`)
+                case 5: bg = options.viewColor       // CT_VIEWV (`upstream/src/cell.h:166-167`)
                 default: bg = c.background
                 }
             }
@@ -462,7 +462,13 @@ public enum TreeSheetsLayout {
                         measuredWidth = options.pdf ? extent.rounded() : ceil(extent)
                     }
                 } else {
-                    pieces = linePieces(cell: title, text: span.text, start: span.start, defaultColor: baseTextColor)
+                    pieces = linePieces(
+                        cell: title,
+                        text: span.text,
+                        start: span.start,
+                        defaultColor: baseTextColor,
+                        linkColor: options.linkColor
+                    )
                     if !tiny {
                         for p in pieces {
                             let extent = fastPieceExtent(text: p.text, fontSize: fontSize, style: p.style)
@@ -1471,7 +1477,8 @@ public enum TreeSheetsLayout {
         cell: Cell,
         text: String,
         start: Int,
-        defaultColor: UInt32
+        defaultColor: UInt32,
+        linkColor: UInt32 = TreeSheetsConstants.defaultLinkColor
     ) -> [LayoutPiece] {
         if cell.runs.isEmpty && cell.links.isEmpty {
             return [LayoutPiece(text: text, style: cell.style, color: defaultColor)]
@@ -1503,7 +1510,7 @@ public enum TreeSheetsLayout {
             let link = cell.links.first(where: { $0.start <= p && $0.start + $0.length > p })
             let slice = String(String.UnicodeScalarView(scalars[(p - start)..<(nextP - start)]))
             let pieceStyle = (run?.style ?? cell.style) | (link != nil ? TextStyleFlags.underline.rawValue : 0)
-            let pieceColor = run?.color ?? (link != nil ? TreeSheetsConstants.defaultLinkColor : defaultColor)
+            let pieceColor = run?.color ?? (link != nil ? linkColor : defaultColor)
             pieces.append(
                 LayoutPiece(
                     text: slice,
@@ -1577,7 +1584,7 @@ public enum TreeSheetsLayout {
         fontSize: Double,
         width: Double
     ) -> [CoreTextLayoutCache.WrappedSpan] {
-        let pieces = linePieces(cell: cell, text: text, start: 0, defaultColor: cell.color)
+        let pieces = linePieces(cell: cell, text: text, start: 0, defaultColor: cell.color, linkColor: options.linkColor)
         let cacheKey = CoreTextLayoutCache.SoftWrapKey(
             width64: Int((max(1.0, width) * 64.0).rounded()),
             size64: Int((max(1.0, fontSize) * 64.0).rounded()),
@@ -1916,9 +1923,13 @@ public enum TreeSheetsLayout {
     // MARK: - C++ Rendering Parity Helpers (`upstream/src/text.h:848-975, 1028-1040`)
 
     /// Resolves tiny micro-bar stroke color matching `upstream/src/text.h:942-952`:
-    /// search match (`0x0000ff` bright red) > filtered (`0xc0c0c0`) > tag foreground > default gray (`0x808080`).
-    public static func tinyLineColor(for box: LayoutBox, in sheet: Sheet) -> UInt32 {
-        if box.found { return 0x0000ff }
+    /// search match (`options.searchColor`, default `0x0000ff` bright red) > filtered (`0xc0c0c0`) > tag foreground > default gray (`0x808080`).
+    public static func tinyLineColor(
+        for box: LayoutBox,
+        in sheet: Sheet,
+        searchColor: UInt32 = TreeSheetsConstants.defaultSearchColor
+    ) -> UInt32 {
+        if box.found { return searchColor }
         if box.filtered { return 0xc0c0c0 }
         if let tag = sheet.tagColors(for: box.cell.text) { return tag.foreground }
         return 0x808080
@@ -1952,9 +1963,12 @@ public enum TreeSheetsLayout {
     }
 
     /// Resolves checkbox foreground color matching `upstream/src/text.h:1028-1040` (`setforeground` before checkbox draw):
-    /// search match (`0x0000ff`) > filtered (`0xc0c0c0`) > first line piece color / cell color.
-    public static func resolvedCheckboxColor(for box: LayoutBox) -> UInt32 {
-        if box.found { return 0x0000ff }
+    /// search match (`options.searchColor`, default `0x0000ff`) > filtered (`0xc0c0c0`) > first line piece color / cell color.
+    public static func resolvedCheckboxColor(
+        for box: LayoutBox,
+        searchColor: UInt32 = TreeSheetsConstants.defaultSearchColor
+    ) -> UInt32 {
+        if box.found { return searchColor }
         if box.filtered { return 0xc0c0c0 }
         return box.lines.first?.pieces.first?.color ?? box.cell.color
     }

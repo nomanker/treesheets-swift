@@ -122,10 +122,20 @@ public enum TreeSheetsEditCommands {
     ) throws -> Bool {
         switch id {
         case "UNDO":
-            d.undo()
+            // `upstream/src/document.h:2495-2501, 4583-4589`
+            if d.undo() {
+                options.message("")
+            } else {
+                options.message("Nothing more to undo.")
+            }
             return true
         case "REDO":
-            d.redo()
+            // `upstream/src/document.h:2503-2509, 4583-4589`
+            if d.redo() {
+                options.message("")
+            } else {
+                options.message("Nothing more to redo.")
+            }
             return true
         case "ZOOMIN", "ZOOMOUT":
             _ = d.zoom(id == "ZOOMIN" ? 1 : -1)

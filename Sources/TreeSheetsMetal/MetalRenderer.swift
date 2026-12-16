@@ -834,7 +834,7 @@ public final class TreeSheetsMetalRenderer {
                     scalarEnd: edit.scalarEnd,
                     options: scene.options
                 )
-                let selFill = SIMD4<Float>(0.18, 0.52, 0.96, 0.30)
+                let selFill = rgba(scene.options.cursorColor, alpha: 0.30)
                 for hr in hiRects {
                     frame.addSDF(
                         SDFRectInstance(
@@ -856,8 +856,8 @@ public final class TreeSheetsMetalRenderer {
                     }
                     if box.tiny {
                         if line.width > 0 && box.x + line.width >= cullMinX {
-                            // `upstream/src/text.h:942-975`: searchfound -> red, filtered -> gray, tag -> tag fg, else 0x808080; word-segmented when `!fast`.
-                            let barColor = TreeSheetsLayout.tinyLineColor(for: box, in: scene.sheet)
+                            // `upstream/src/text.h:942-975`: searchfound -> searchColor, filtered -> gray, tag -> tag fg, else 0x808080; word-segmented when `!fast`.
+                            let barColor = TreeSheetsLayout.tinyLineColor(for: box, in: scene.sheet, searchColor: scene.options.searchColor)
                             let barRGBA = rgba(barColor, alpha: 1.0)
                             let y = lineTop + 0.5
                             for span in TreeSheetsLayout.tinyLineWordSpans(for: line, fast: scene.options.fast) {
@@ -1013,6 +1013,7 @@ public final class TreeSheetsMetalRenderer {
                 editing: false,
                 hover: true,
                 hoverShadow: scene.options.hoverShadow,
+                hoverShadowColor: scene.options.hoverShadowColor,
                 into: &frame
             )
         }
@@ -1027,6 +1028,7 @@ public final class TreeSheetsMetalRenderer {
                 editing: false,
                 hover: false,
                 hoverShadow: false,
+                hoverShadowColor: scene.options.hoverShadowColor,
                 into: &frame
             )
         }
@@ -1042,6 +1044,7 @@ public final class TreeSheetsMetalRenderer {
                 editing: isEditing,
                 hover: false,
                 hoverShadow: false,
+                hoverShadowColor: scene.options.hoverShadowColor,
                 into: &frame
             )
         }
@@ -1112,11 +1115,11 @@ public final class TreeSheetsMetalRenderer {
                     scalarIndex: caretIndex,
                     options: scene.options
                 )
-                // TreeSheets signature crisp green caret (#00bc00)
+                // TreeSheets inline caret matching `sys->cursorcolor` (`upstream/src/grid.h:620`, `text.h:1280`, default 0x00FF00).
                 frame.addSDF(
                     SDFRectInstance(
                         rect: simdRect(caretRect),
-                        fillColor: SIMD4<Float>(0.0, 0.737, 0.0, 1.0),
+                        fillColor: rgba(scene.options.cursorColor, alpha: 1.0),
                         cornerRadius: 0.5
                     )
                 )
@@ -1447,7 +1450,7 @@ public final class TreeSheetsMetalRenderer {
         let left = x + max(0.0, floor((glyphW - size) / 2.0))
         let top = y + floor((box.lineH - size) / 2.0)
         // `upstream/src/text.h:1028-1040`: search match & filter colors apply to checkboxes as well as text.
-        let color = TreeSheetsLayout.resolvedCheckboxColor(for: box)
+        let color = TreeSheetsLayout.resolvedCheckboxColor(for: box, searchColor: options.searchColor)
         let checked = (box.cell.text.unicodeScalars.first?.value == 0x2611)
 
         // Mask underlying ☐/☑ glyph
@@ -1511,6 +1514,7 @@ public final class TreeSheetsMetalRenderer {
         editing: Bool,
         hover: Bool,
         hoverShadow: Bool,
+        hoverShadowColor: UInt32,
         into frame: inout PreparedFrame
     ) {
         guard let rect = TreeSheetsLayout.selectionRect(for: s, in: root, sheet: sheet) else { return }
@@ -1551,7 +1555,7 @@ public final class TreeSheetsMetalRenderer {
             let bw = (vertical ? 3.0 : p.w) + 2.0 * expand
             let bh = (vertical ? p.h : 3.0) + 2.0 * expand
             let fill = hover
-                ? SIMD4<Float>(0.5, 0.5, 0.5, 56.0 / 255.0)
+                ? rgba(hoverShadowColor, alpha: 56.0 / 255.0)
                 : SIMD4<Float>(0.0, 0.0, 0.0, 1.0)
             frame.addSDF(
                 SDFRectInstance(
@@ -1568,11 +1572,11 @@ public final class TreeSheetsMetalRenderer {
         let h = Double(rect.height)
 
         if hover {
-            // `upstream/src/document.h:515-521, 1741-1745`: hover shade uses flat `rgba(128,128,128, 56/255)` over inflated cell rect.
+            // `upstream/src/document.h:515-521, 1741-1745`: hover shade uses `sys->hovershadowcolor` at alpha 56/255 over inflated cell rect.
             frame.addSDF(
                 SDFRectInstance(
                     rect: SIMD4<Float>(Float(x - 1.0), Float(y - 1.0), Float(w + 2.0), Float(h + 2.0)),
-                    fillColor: SIMD4<Float>(0.5, 0.5, 0.5, 56.0 / 255.0)
+                    fillColor: rgba(hoverShadowColor, alpha: 56.0 / 255.0)
                 )
             )
             return

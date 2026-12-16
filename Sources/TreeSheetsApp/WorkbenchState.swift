@@ -267,7 +267,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let v = uint32Val("cellColor") { result.cellColor = v }
         if let v = uint32Val("textColor") { result.textColor = v }
         if let v = uint32Val("borderColor") { result.borderColor = v }
-        if let v = uint32Val("customColor") { result.customColor = v }
+        if let v = uint32Val("customColor", "customcolor") { result.customColor = v }
         if let v = strVal("lastIconName", "lastImage") { result.lastIconName = v }
         if let v = strVal("lastLobsterScript", "lastScript") { result.lastLobsterScript = v }
         if let v = strArrayVal("userScripts", "scripts") {
@@ -306,7 +306,25 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
             result.defaultBaseSize = max(minBase, min(maxBase, n.doubleValue))
         }
 
+        // Accept flat C++ color keys (`upstream/src/system.h:104-114`) as fallback defaults before nested `viewOptions`.
+        if let v = uint32Val("cursorColor", "cursorcolor") { result.viewOptions.cursorColor = v }
+        if let v = uint32Val("hoverShadowColor", "hovershadowcolor") { result.viewOptions.hoverShadowColor = v }
+        if let v = uint32Val("searchColor", "searchcolor") { result.viewOptions.searchColor = v }
+        if let v = uint32Val("linkColor", "linkcolor") { result.viewOptions.linkColor = v }
+        if let v = uint32Val("operationColor", "operationcolor") { result.viewOptions.operationColor = v }
+        if let v = uint32Val("varAssignColor", "varassigncolor") { result.viewOptions.varAssignColor = v }
+        if let v = uint32Val("varReadColor", "varreadcolor") { result.viewOptions.varReadColor = v }
+        if let v = uint32Val("viewColor", "viewcolor") { result.viewOptions.viewColor = v }
+
         if let voDict = dict["viewOptions"] as? [String: Any] {
+            func voColor(_ keys: String...) -> UInt32? {
+                for k in keys {
+                    if let n = voDict[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
+                        return n.uint32Value & 0xffffff
+                    }
+                }
+                return nil
+            }
             if let s = voDict["font"] as? String, !s.isEmpty { result.viewOptions.font = s }
             if let s = voDict["fixedFont"] as? String, !s.isEmpty { result.viewOptions.fixedFont = s }
             if let n = voDict["baseSize"] as? NSNumber, n.doubleValue.isFinite {
@@ -323,6 +341,14 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
             if let b = voDict["scaled"] as? Bool { result.viewOptions.scaled = b }
             if let b = voDict["hoverShadow"] as? Bool { result.viewOptions.hoverShadow = b }
             if let b = voDict["caseSensitive"] as? Bool { result.viewOptions.caseSensitive = b }
+            if let v = voColor("cursorColor", "cursorcolor") { result.viewOptions.cursorColor = v }
+            if let v = voColor("hoverShadowColor", "hovershadowcolor") { result.viewOptions.hoverShadowColor = v }
+            if let v = voColor("searchColor", "searchcolor") { result.viewOptions.searchColor = v }
+            if let v = voColor("linkColor", "linkcolor") { result.viewOptions.linkColor = v }
+            if let v = voColor("operationColor", "operationcolor") { result.viewOptions.operationColor = v }
+            if let v = voColor("varAssignColor", "varassigncolor") { result.viewOptions.varAssignColor = v }
+            if let v = voColor("varReadColor", "varreadcolor") { result.viewOptions.varReadColor = v }
+            if let v = voColor("viewColor", "viewcolor") { result.viewOptions.viewColor = v }
         } else {
             // Also accept flat `treesheet` view keys if present
             if let s = strVal("font"), !s.isEmpty { result.viewOptions.font = s }
@@ -406,6 +432,67 @@ struct GridSizePromptState: Equatable, Sendable {
     }
 }
 
+/// Full 9-color `Options > Colors…` payload matching `System::ColorSettings()` (`upstream/src/system.h:104-114`).
+struct ColorPreferencesDraft: Equatable, Sendable {
+    var cursorColor: UInt32
+    var hoverShadowColor: UInt32
+    var searchColor: UInt32
+    var linkColor: UInt32
+    var operationColor: UInt32
+    var varAssignColor: UInt32
+    var varReadColor: UInt32
+    var viewColor: UInt32
+    var customColor: UInt32
+
+    static let defaults = ColorPreferencesDraft(
+        cursorColor: TreeSheetsConstants.defaultCursorColor,
+        hoverShadowColor: TreeSheetsConstants.defaultHoverShadowColor,
+        searchColor: TreeSheetsConstants.defaultSearchColor,
+        linkColor: TreeSheetsConstants.defaultLinkColor,
+        operationColor: TreeSheetsConstants.defaultOperationColor,
+        varAssignColor: TreeSheetsConstants.defaultVarAssignColor,
+        varReadColor: TreeSheetsConstants.defaultVarReadColor,
+        viewColor: TreeSheetsConstants.defaultViewColor,
+        customColor: TreeSheetsConstants.defaultCustomColor
+    )
+
+    init(
+        cursorColor: UInt32,
+        hoverShadowColor: UInt32,
+        searchColor: UInt32,
+        linkColor: UInt32,
+        operationColor: UInt32,
+        varAssignColor: UInt32,
+        varReadColor: UInt32,
+        viewColor: UInt32,
+        customColor: UInt32
+    ) {
+        self.cursorColor = cursorColor & 0xffffff
+        self.hoverShadowColor = hoverShadowColor & 0xffffff
+        self.searchColor = searchColor & 0xffffff
+        self.linkColor = linkColor & 0xffffff
+        self.operationColor = operationColor & 0xffffff
+        self.varAssignColor = varAssignColor & 0xffffff
+        self.varReadColor = varReadColor & 0xffffff
+        self.viewColor = viewColor & 0xffffff
+        self.customColor = customColor & 0xffffff
+    }
+
+    init(from settings: WorkbenchSettings) {
+        self.init(
+            cursorColor: settings.viewOptions.cursorColor,
+            hoverShadowColor: settings.viewOptions.hoverShadowColor,
+            searchColor: settings.viewOptions.searchColor,
+            linkColor: settings.viewOptions.linkColor,
+            operationColor: settings.viewOptions.operationColor,
+            varAssignColor: settings.viewOptions.varAssignColor,
+            varReadColor: settings.viewOptions.varReadColor,
+            viewColor: settings.viewOptions.viewColor,
+            customColor: settings.customColor
+        )
+    }
+}
+
 // MARK: - Modal Sheet Requests
 
 enum WorkbenchDialog: Identifiable {
@@ -430,6 +517,7 @@ enum WorkbenchDialog: Identifiable {
     case pageSetup(settings: PrintSettings)
     case numberPrompt(kind: NumberPromptKind, currentValue: Int)
     case backgroundColorPrompt(currentColor: UInt32)
+    case colorsPreferences
     case customColorPrompt(currentColor: UInt32, applyTarget: ColorTarget? = nil, recursive: Bool = false)
     case fontPrompt(isFixedFont: Bool)
     case languagePrompt(currentPreference: String)
@@ -455,6 +543,7 @@ enum WorkbenchDialog: Identifiable {
         case .pageSetup: return "pageSetup"
         case .numberPrompt(let kind, _): return "numberPrompt:\(kind.rawValue)"
         case .backgroundColorPrompt: return "backgroundColorPrompt"
+        case .colorsPreferences: return "colorsPreferences"
         case .customColorPrompt: return "customColorPrompt"
         case .fontPrompt(let fixed): return "fontPrompt:\(fixed)"
         case .languagePrompt: return "languagePrompt"
@@ -482,6 +571,7 @@ enum WorkbenchDialog: Identifiable {
         case .pageSetup: return "pageSetup"
         case .numberPrompt(let kind, _): return "numberPrompt:\(kind.rawValue)"
         case .backgroundColorPrompt: return "backgroundColorPrompt"
+        case .colorsPreferences: return "colorsPreferences"
         case .customColorPrompt: return "customColorPrompt"
         case .fontPrompt(let fixed): return fixed ? "fixedFontPrompt" : "fontPrompt"
         case .languagePrompt: return "setLanguage"
@@ -516,6 +606,7 @@ enum WorkbenchDialog: Identifiable {
         case .numberPrompt(let kind, _):
             return kind == .defaultColumnWidth ? localization.tr("Default Column Width…") : localization.tr("Print scale width (px, 0 = auto fit)")
         case .backgroundColorPrompt: return localization.tr("Document Background Color…")
+        case .colorsPreferences: return localization.tr("Colors")
         case .customColorPrompt: return localization.tr("Colors…")
         case .fontPrompt(let isFixed): return isFixed ? localization.tr("Typewriter Font…") : localization.tr("Font…")
         case .languagePrompt: return localization.tr("Change language...")
@@ -3572,6 +3663,27 @@ final class WorkbenchState: ObservableObject {
         return TreeSheetsCore.Picture(format: targetFmt, scale: scale, bytes: encoded)
     }
 
+    /// Persists all 9 `Options > Colors…` values (`upstream/src/wxtools.h:500-505`, `tsframe.h:1625-1630`)
+    /// to `preferences.json` and immediately refreshes the canvas.
+    func applyColorPreferences(_ draft: ColorPreferencesDraft) {
+        settings.viewOptions.cursorColor = draft.cursorColor & 0xffffff
+        settings.viewOptions.hoverShadowColor = draft.hoverShadowColor & 0xffffff
+        settings.viewOptions.searchColor = draft.searchColor & 0xffffff
+        settings.viewOptions.linkColor = draft.linkColor & 0xffffff
+        settings.viewOptions.operationColor = draft.operationColor & 0xffffff
+        settings.viewOptions.varAssignColor = draft.varAssignColor & 0xffffff
+        settings.viewOptions.varReadColor = draft.varReadColor & 0xffffff
+        settings.viewOptions.viewColor = draft.viewColor & 0xffffff
+        settings.customColor = draft.customColor & 0xffffff
+        savePreferences()
+        bumpRevision()
+    }
+
+    /// Restores all 9 `Options > Colors…` preferences to original C++ defaults (`upstream/src/system.h:104-114`).
+    func resetColorPreferencesToDefaults() {
+        applyColorPreferences(.defaults)
+    }
+
     /// Mirrors `case A_DEFBGCOL` in `upstream/src/document.h:2792-2805`:
     /// propagates the new document background top-down to every cell whose background matched the
     /// previous document background and whose parent now has the new background, while preserving
@@ -4307,7 +4419,8 @@ final class WorkbenchState: ObservableObject {
             activeDialog = .fontPrompt(isFixedFont: true)
             return
         case "COLORS":
-            activeDialog = .customColorPrompt(currentColor: settings.customColor)
+            // `upstream/src/tsframe.h:1625-1630`, `wxtools.h:474-505`
+            activeDialog = .colorsPreferences
             return
         case "RESETPERSPECTIVE":
             settings.showToolbar = true
@@ -5007,7 +5120,8 @@ final class WorkbenchState: ObservableObject {
             width: settings.defaultColumnWidth,
             variables: currentVars,
             message: { [weak self] msg in
-                self?.statusMessage = msg
+                guard let self else { return }
+                self.statusMessage = msg.isEmpty ? "" : self.localization.tr(msg)
             }
         )
 

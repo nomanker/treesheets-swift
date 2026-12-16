@@ -79,6 +79,15 @@ struct WorkbenchDialogSheetView: View {
     @State private var isRecordingKeystroke: Bool = false
     @State private var keyRecorderMonitor: Any? = nil
     @State private var colorSelection: Color = .white
+    @State private var prefCursorColor: Color = .green
+    @State private var prefHoverShadowColor: Color = .gray
+    @State private var prefSearchColor: Color = .red
+    @State private var prefLinkColor: Color = .blue
+    @State private var prefOperationColor: Color = .red
+    @State private var prefVarAssignColor: Color = .blue
+    @State private var prefVarReadColor: Color = .blue
+    @State private var prefViewColor: Color = .green
+    @State private var prefCustomColor: Color = .white
     @State private var scriptCode: String = ""
     @State private var errorBanner: String = ""
     @State private var isRunningScript: Bool = false
@@ -138,6 +147,7 @@ struct WorkbenchDialogSheetView: View {
         case .lobsterScriptRunner: return 540
         case .customizeShortcuts: return 460
         case .editNote: return 440
+        case .colorsPreferences: return 400
         default: return 380
         }
     }
@@ -212,6 +222,8 @@ struct WorkbenchDialogSheetView: View {
             textFieldInput = "\(val)"
         case .backgroundColorPrompt(let current):
             colorSelection = FormatInspectorView.swiftUIColor(from: current)
+        case .colorsPreferences:
+            loadColorPreferences(ColorPreferencesDraft(from: workbench.settings))
         case .customColorPrompt(let current, _, _):
             colorSelection = FormatInspectorView.swiftUIColor(from: current)
         case .fontPrompt(let isFixed):
@@ -593,6 +605,48 @@ struct WorkbenchDialogSheetView: View {
                 closeSheet()
             }
 
+        case .colorsPreferences:
+            // Full 9-color dialog matching `ColorsDialog` (`upstream/src/wxtools.h:474-505`, `system.h:104-114`).
+            Text(localization.tr("Colors"))
+                .font(.headline)
+            VStack(alignment: .leading, spacing: 8) {
+                colorPreferenceRow(localization.tr("Cursor"), selection: $prefCursorColor)
+                colorPreferenceRow(localization.tr("Hover shadow"), selection: $prefHoverShadowColor)
+                colorPreferenceRow(localization.tr("Search results"), selection: $prefSearchColor)
+                colorPreferenceRow(localization.tr("Links"), selection: $prefLinkColor)
+                colorPreferenceRow(localization.tr("Operations"), selection: $prefOperationColor)
+                colorPreferenceRow(localization.tr("Variable assignments"), selection: $prefVarAssignColor)
+                colorPreferenceRow(localization.tr("Variable reads"), selection: $prefVarReadColor)
+                colorPreferenceRow(localization.tr("Views"), selection: $prefViewColor)
+                colorPreferenceRow(localization.tr("Custom dropdown color"), selection: $prefCustomColor)
+            }
+            HStack {
+                Button(localization.tr("Defaults")) {
+                    loadColorPreferences(.defaults)
+                }
+                Spacer()
+                Button(localization.tr("Cancel")) {
+                    closeSheet(wasCancelled: true)
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(localization.tr("OK")) {
+                    let draft = ColorPreferencesDraft(
+                        cursorColor: FormatInspectorView.nativeColor(from: prefCursorColor),
+                        hoverShadowColor: FormatInspectorView.nativeColor(from: prefHoverShadowColor),
+                        searchColor: FormatInspectorView.nativeColor(from: prefSearchColor),
+                        linkColor: FormatInspectorView.nativeColor(from: prefLinkColor),
+                        operationColor: FormatInspectorView.nativeColor(from: prefOperationColor),
+                        varAssignColor: FormatInspectorView.nativeColor(from: prefVarAssignColor),
+                        varReadColor: FormatInspectorView.nativeColor(from: prefVarReadColor),
+                        viewColor: FormatInspectorView.nativeColor(from: prefViewColor),
+                        customColor: FormatInspectorView.nativeColor(from: prefCustomColor)
+                    )
+                    workbench.applyColorPreferences(draft)
+                    closeSheet()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+
         case .customColorPrompt(_, let applyTarget, let recursive):
             Text(localization.tr("Colors…"))
                 .font(.headline)
@@ -805,6 +859,29 @@ struct WorkbenchDialogSheetView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
+    }
+
+    @ViewBuilder
+    private func colorPreferenceRow(_ label: String, selection: Binding<Color>) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.system(size: 13))
+            Spacer()
+            ColorPicker("", selection: selection, supportsOpacity: false)
+                .labelsHidden()
+        }
+    }
+
+    private func loadColorPreferences(_ draft: ColorPreferencesDraft) {
+        prefCursorColor = FormatInspectorView.swiftUIColor(from: draft.cursorColor)
+        prefHoverShadowColor = FormatInspectorView.swiftUIColor(from: draft.hoverShadowColor)
+        prefSearchColor = FormatInspectorView.swiftUIColor(from: draft.searchColor)
+        prefLinkColor = FormatInspectorView.swiftUIColor(from: draft.linkColor)
+        prefOperationColor = FormatInspectorView.swiftUIColor(from: draft.operationColor)
+        prefVarAssignColor = FormatInspectorView.swiftUIColor(from: draft.varAssignColor)
+        prefVarReadColor = FormatInspectorView.swiftUIColor(from: draft.varReadColor)
+        prefViewColor = FormatInspectorView.swiftUIColor(from: draft.viewColor)
+        prefCustomColor = FormatInspectorView.swiftUIColor(from: draft.customColor)
     }
 
     @ViewBuilder

@@ -2286,6 +2286,32 @@ final class AgentSocketServer {
             let colorVal = UInt32((args["color"] as? NSNumber)?.intValue ?? 0xffffff) & 0xffffff
             workbench.applyDocumentBackgroundColor(colorVal, to: doc)
 
+        case "applyColorPreferences":
+            var draft = ColorPreferencesDraft(from: workbench.settings)
+            func argColor(_ key: String) -> UInt32? {
+                guard let n = args[key] as? NSNumber else { return nil }
+                return n.uint32Value & 0xffffff
+            }
+            if let v = argColor("cursorColor") { draft.cursorColor = v }
+            if let v = argColor("hoverShadowColor") { draft.hoverShadowColor = v }
+            if let v = argColor("searchColor") { draft.searchColor = v }
+            if let v = argColor("linkColor") { draft.linkColor = v }
+            if let v = argColor("operationColor") { draft.operationColor = v }
+            if let v = argColor("varAssignColor") { draft.varAssignColor = v }
+            if let v = argColor("varReadColor") { draft.varReadColor = v }
+            if let v = argColor("viewColor") { draft.viewColor = v }
+            if let v = argColor("customColor") { draft.customColor = v }
+            workbench.applyColorPreferences(draft)
+            if case .colorsPreferences = workbench.activeDialog {
+                workbench.activeDialog = nil
+            }
+
+        case "resetColorPreferencesDefaults":
+            workbench.resetColorPreferencesToDefaults()
+            if case .colorsPreferences = workbench.activeDialog {
+                workbench.activeDialog = nil
+            }
+
         case "sendCanvasKeyDown":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
@@ -3052,11 +3078,36 @@ final class AgentSocketServer {
                 info["options"] = workbench.localization.supportedLanguageOptions().map(\.code)
             case .applyTagPrompt(let tags):
                 info["tags"] = tags
+            case .colorsPreferences:
+                info["labels"] = [
+                    workbench.localization.tr("Cursor"),
+                    workbench.localization.tr("Hover shadow"),
+                    workbench.localization.tr("Search results"),
+                    workbench.localization.tr("Links"),
+                    workbench.localization.tr("Operations"),
+                    workbench.localization.tr("Variable assignments"),
+                    workbench.localization.tr("Variable reads"),
+                    workbench.localization.tr("Views"),
+                    workbench.localization.tr("Custom dropdown color")
+                ]
+                info["defaultsButton"] = workbench.localization.tr("Defaults")
             default:
                 break
             }
             return info
         }()
+
+        let viewColorsDict: [String: Int] = [
+            "cursorColor": Int(workbench.settings.viewOptions.cursorColor),
+            "hoverShadowColor": Int(workbench.settings.viewOptions.hoverShadowColor),
+            "searchColor": Int(workbench.settings.viewOptions.searchColor),
+            "linkColor": Int(workbench.settings.viewOptions.linkColor),
+            "operationColor": Int(workbench.settings.viewOptions.operationColor),
+            "varAssignColor": Int(workbench.settings.viewOptions.varAssignColor),
+            "varReadColor": Int(workbench.settings.viewOptions.varReadColor),
+            "viewColor": Int(workbench.settings.viewOptions.viewColor),
+            "customColor": Int(workbench.settings.customColor)
+        ]
 
         guard let doc = workbench.activeDocument else {
             return [
@@ -3064,7 +3115,8 @@ final class AgentSocketServer {
                 "openCount": 0,
                 "windowMinimized": workbench.isWindowMinimized,
                 "statusMessage": workbench.statusMessage,
-            "customColor": Int(workbench.settings.customColor),
+                "customColor": Int(workbench.settings.customColor),
+                "viewColors": viewColorsDict,
                 "activeDialog": activeDialogDict,
                 "dialogError": workbench.encryptedDialogErrorMessage,
                 "queuedRecoveryChoices": workbench.queuedRecoveryChoices
@@ -3241,6 +3293,7 @@ final class AgentSocketServer {
             "photo": photoDict,
             "statusMessage": workbench.statusMessage,
             "customColor": Int(workbench.settings.customColor),
+            "viewColors": viewColorsDict,
             "lastOpenedLinks": workbench.lastOpenedLinks,
             "statusBarFields": workbench.statusBarFields(for: doc),
             "revisionToken": workbench.revisionToken,

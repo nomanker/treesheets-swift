@@ -1016,7 +1016,20 @@ final class AppLocalization: ObservableObject {
         "This operation works on a single selected cell only.": "此操作仅适用于单个选中的单元格。",
         "The document will be encrypted when saved.": "保存时将加密该文档。",
         "The document will be saved unencrypted.": "该文档将以未加密形式保存。",
-        "Password unchanged.": "密码未更改。"
+        "Password unchanged.": "密码未更改。",
+        "Colors": "颜色",
+        "Defaults": "恢复默认",
+        "Cursor": "光标",
+        "Hover shadow": "悬停阴影",
+        "Search results": "搜索结果",
+        "Links": "链接",
+        "Operations": "运算操作",
+        "Variable assignments": "变量赋值",
+        "Variable reads": "变量读取",
+        "Views": "视图",
+        "Custom dropdown color": "自定义下拉颜色",
+        "Nothing more to undo.": "没有可撤销的操作。",
+        "Nothing more to redo.": "没有可重做的操作。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1520,7 +1533,20 @@ final class AppLocalization: ObservableObject {
         "This operation works on a single selected cell only.": "此操作僅適用於單一選取的儲存格。",
         "The document will be encrypted when saved.": "儲存時將加密該文件。",
         "The document will be saved unencrypted.": "該文件將以未加密形式儲存。",
-        "Password unchanged.": "密碼未變更。"
+        "Password unchanged.": "密碼未變更。",
+        "Colors": "顏色",
+        "Defaults": "恢復預設",
+        "Cursor": "游標",
+        "Hover shadow": "懸停陰影",
+        "Search results": "搜尋結果",
+        "Links": "連結",
+        "Operations": "運算操作",
+        "Variable assignments": "變數指派",
+        "Variable reads": "變數讀取",
+        "Views": "檢視",
+        "Custom dropdown color": "自訂下拉色彩",
+        "Nothing more to undo.": "沒有可復原的操作。",
+        "Nothing more to redo.": "沒有可重做的操作。"
     ]
 }
 

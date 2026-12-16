@@ -84,6 +84,91 @@ public enum TreeSheetsVectorSVGRenderer {
         )
     }
 
+    /// Renders selection-cropped vector SVG (`COPYSVG` / `GetSubSVG`, `upstream/src/document.h:1966-1989`) for
+    /// `selection` (or the active `sheet.selection`), falling back to the full view when `selection` is `nil`.
+    public static func renderSelectionSVG(
+        sheet: Sheet,
+        layoutRoot: LayoutBox,
+        options: ViewOptions = ViewOptions(),
+        formulaResults: [CellPath: String] = [:],
+        selection explicitSelection: GridSelection? = nil,
+        includeLinks: Bool = true
+    ) throws -> String {
+        let sel = explicitSelection ?? sheet.selection
+        var cropRect: CGRect? = nil
+        if let sel {
+            if sel.isThin {
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
+            }
+            cropRect = TreeSheetsLayout.selectionRect(for: sel, in: layoutRoot, sheet: sheet)
+        }
+        return renderSVG(
+            sheet: sheet,
+            layoutRoot: layoutRoot,
+            options: options,
+            formulaResults: formulaResults,
+            cropRect: cropRect,
+            selection: sel,
+            includeLinks: includeLinks
+        )
+    }
+
+    /// Computes the selection-crop backdrop color and whether selected `DS_GRID` cells completely cover it
+    /// (`upstream/src/document.h:1970-1983`).
+    /// Walks up ancestor cells while `cell.draw == 2` (`DS_BLOBLINE`), stopping at `layoutRoot` (`view` root)
+    /// and falling back to the document background (`layoutRoot.parentBg`).
+    public static func selectionBackdrop(
+        for selection: GridSelection,
+        in layoutRoot: LayoutBox,
+        sheet: Sheet
+    ) -> (color: UInt32, covered: Bool) {
+        var ancestorPath: CellPath? = selection.grid
+        var resolvedBox: LayoutBox? = nil
+        while let path = ancestorPath {
+            guard let box = TreeSheetsLayout.box(for: path, in: layoutRoot) else {
+                resolvedBox = nil
+                break
+            }
+            if box.cell.draw != 2 {
+                resolvedBox = box
+                break
+            }
+            if path == layoutRoot.path {
+                resolvedBox = nil
+                break
+            }
+            ancestorPath = Array(path.dropLast())
+        }
+        let bg = resolvedBox?.bg ?? layoutRoot.parentBg
+
+        var covered = false
+        if let gridBox = TreeSheetsLayout.box(for: selection.grid, in: layoutRoot),
+           let g = gridBox.cell.grid,
+           selection.w > 0, selection.h > 0 {
+            let maxX = min(g.cols, selection.x + selection.w)
+            let maxY = min(g.rows, selection.y + selection.h)
+            if selection.x >= 0, selection.y >= 0, selection.x < maxX, selection.y < maxY {
+                covered = true
+                for y in selection.y..<maxY {
+                    for x in selection.x..<maxX {
+                        let idx = y * g.cols + x
+                        guard idx >= 0 && idx < gridBox.children.count else {
+                            covered = false
+                            break
+                        }
+                        let childBox = gridBox.children[idx]
+                        if !(childBox.cell.draw == 0 && childBox.bg != bg) {
+                            covered = false
+                            break
+                        }
+                    }
+                    if !covered { break }
+                }
+            }
+        }
+        return (bg, covered)
+    }
+
     /// Renders a precomputed `LayoutBox` + `Sheet` into a standalone well-formed SVG string matching `Drawing.tsx` & `io.ts` `svgSource`.
     public static func renderSVG(
         sheet: Sheet,
@@ -91,6 +176,7 @@ public enum TreeSheetsVectorSVGRenderer {
         options: ViewOptions = ViewOptions(),
         formulaResults: [CellPath: String] = [:],
         cropRect: CGRect? = nil,
+        selection: GridSelection? = nil,
         includeLinks: Bool = true
     ) -> String {
         let docSize = TreeSheetsLayout.documentSize(for: layoutRoot)
@@ -165,19 +251,35 @@ public enum TreeSheetsVectorSVGRenderer {
         out += " viewBox=\"\(fmt(viewX)) \(fmt(viewY)) \(fmt(viewW)) \(fmt(viewH))\""
         out += " width=\"\(fmt(viewW))\" height=\"\(fmt(viewH))\">"
 
-        // 1. Canvas backdrop (`Drawing.tsx` line 403)
-        out += "<rect width=\"\(fmt(docW))\" height=\"\(fmt(docH))\" fill=\"\(TreeSheetsColor.cssHex(layoutRoot.parentBg))\"/>"
+        let subSelectionGridBox: LayoutBox? = {
+            guard let sel = selection, cropRect != nil, !sel.isThin else { return nil }
+            return TreeSheetsLayout.box(for: sel.grid, in: layoutRoot)
+        }()
 
-        // 2. Zoomed view breadcrumbs (`Drawing.tsx` lines 404–408)
-        let crumbs = TreeSheetsLayout.breadcrumbs(for: sheet, formulaResults: formulaResults)
-        for (idx, crumb) in crumbs.enumerated() {
-            let cx = 6 + idx * 12
-            let cy = 14 + idx * 14
-            out += "<text x=\"\(cx)\" y=\"\(cy)\" font-size=\"12\" font-family=\"\(escapeXMLAttribute(options.font))\" fill=\"#888\">\(escapeXMLText(crumb))</text>"
+        if let sel = selection, let gridBox = subSelectionGridBox, gridBox.cell.grid != nil {
+            // Selection-cropped `COPYSVG` (`GetSubSVG`, `upstream/src/document.h:1970-1988`):
+            // Walk up `DS_BLOBLINE` ancestors stopping at `view` root, and omit backdrop rect only when
+            // every selected cell is `DS_GRID` with a contrasting background color.
+            let backdrop = selectionBackdrop(for: sel, in: layoutRoot, sheet: sheet)
+            if !backdrop.covered {
+                out += "<rect x=\"\(fmt(viewX))\" y=\"\(fmt(viewY))\" width=\"\(fmt(viewW))\" height=\"\(fmt(viewH))\" fill=\"\(TreeSheetsColor.cssHex(backdrop.color))\"/>"
+            }
+            out += "<g transform=\"translate(\(fmt(gridBox.x)) \(fmt(gridBox.y)))\">"
+        } else {
+            // 1. Canvas backdrop (`Drawing.tsx` line 403)
+            out += "<rect width=\"\(fmt(docW))\" height=\"\(fmt(docH))\" fill=\"\(TreeSheetsColor.cssHex(layoutRoot.parentBg))\"/>"
+
+            // 2. Zoomed view breadcrumbs (`Drawing.tsx` lines 404–408)
+            let crumbs = TreeSheetsLayout.breadcrumbs(for: sheet, formulaResults: formulaResults)
+            for (idx, crumb) in crumbs.enumerated() {
+                let cx = 6 + idx * 12
+                let cy = 14 + idx * 14
+                out += "<text x=\"\(cx)\" y=\"\(cy)\" font-size=\"12\" font-family=\"\(escapeXMLAttribute(options.font))\" fill=\"#888\">\(escapeXMLText(crumb))</text>"
+            }
+
+            // 3. Root gutter translation group + recursive `CellDrawing` (`Drawing.tsx` lines 409–411)
+            out += "<g transform=\"translate(\(fmt(layoutRoot.x)) \(fmt(layoutRoot.y)))\">"
         }
-
-        // 3. Root gutter translation group + recursive `CellDrawing` (`Drawing.tsx` lines 409–411)
-        out += "<g transform=\"translate(\(fmt(layoutRoot.x)) \(fmt(layoutRoot.y)))\">"
 
         func appendCellDrawing(
             _ b: LayoutBox,
@@ -244,7 +346,7 @@ public enum TreeSheetsVectorSVGRenderer {
             for (lineIdx, line) in b.lines.enumerated() {
                 let ty = b.vshift + Double(lineIdx) * b.lineH
                 if b.tiny {
-                    let barStroke = TreeSheetsColor.cssHex(TreeSheetsLayout.tinyLineColor(for: b, in: sheet))
+                    let barStroke = TreeSheetsColor.cssHex(TreeSheetsLayout.tinyLineColor(for: b, in: sheet, searchColor: options.searchColor))
                     var segPath = ""
                     for span in TreeSheetsLayout.tinyLineWordSpans(for: line, fast: options.fast) {
                         segPath += "M\(fmt(span.start)) \(fmt(ty + 0.5))h\(fmt(span.end - span.start))"
@@ -257,10 +359,12 @@ public enum TreeSheetsVectorSVGRenderer {
                     let rtl = TreeSheetsLayout.isRTL(line.text)
                     let xPos = localTextX + (rtl ? line.width : 0.0)
                     let yPos = ty + 2.0 + b.ascent
+                    // Deliberately omit `textLength` on `<text>` elements (`upstream/src/document.h:1947-1962`)
+                    // so SVG viewers like Inkscape never stretch and tear right-to-left (Hebrew/Arabic) glyphs apart.
                     out += "<text x=\"\(fmt(xPos))\" y=\"\(fmt(yPos))\" direction=\"\(rtl ? "rtl" : "ltr")\" font-size=\"\(fmt(b.fontSize))\" xml:space=\"preserve\" style=\"white-space:pre\">"
 
                     for piece in line.pieces {
-                        let resolvedColor: UInt32 = b.found ? 0x0000ff : (b.filtered ? 0xc0c0c0 : piece.color)
+                        let resolvedColor: UInt32 = b.found ? options.searchColor : (b.filtered ? 0xc0c0c0 : piece.color)
                         let fillHex = TreeSheetsColor.cssHex(resolvedColor)
                         let flags = TextStyleFlags(rawValue: piece.style)
                         let fontFamily = (flags.contains(.fixed) ? options.fixedFont : options.font) + ", sans-serif"
@@ -313,7 +417,7 @@ public enum TreeSheetsVectorSVGRenderer {
                 let y = b.vshift + 2.0
                 let left = x + max(0.0, floor((glyphW - size) / 2.0))
                 let top = y + floor((b.lineH - size) / 2.0)
-                let color = TreeSheetsLayout.resolvedCheckboxColor(for: b)
+                let color = TreeSheetsLayout.resolvedCheckboxColor(for: b, searchColor: options.searchColor)
                 let fgHex = TreeSheetsColor.cssHex(color)
                 let checked = (firstScalar.value == 0x2611)
                 let (r, g, bl) = TreeSheetsColor.components(color)
@@ -350,13 +454,36 @@ public enum TreeSheetsVectorSVGRenderer {
             out += "</g>"
         }
 
-        appendCellDrawing(
-            layoutRoot,
-            parentOriginX: layoutRoot.x,
-            parentOriginY: layoutRoot.y,
-            gap: 0.0,
-            isRoot: true
-        )
+        if let sel = selection, let gridBox = subSelectionGridBox, let g = gridBox.cell.grid {
+            let maxX = min(g.cols, sel.x + sel.w)
+            let maxY = min(g.rows, sel.y + sel.h)
+            if sel.x >= 0, sel.y >= 0, sel.x < maxX, sel.y < maxY {
+                for y in sel.y..<maxY {
+                    for x in sel.x..<maxX {
+                        let idx = y * g.cols + x
+                        guard idx >= 0 && idx < gridBox.children.count else { continue }
+                        appendCellDrawing(
+                            gridBox.children[idx],
+                            parentOriginX: gridBox.x,
+                            parentOriginY: gridBox.y,
+                            gap: gridBox.gap,
+                            isRoot: false
+                        )
+                    }
+                }
+            }
+            if gridBox.cell.draw == 0 && (sel.w > 1 || sel.h > 1) {
+                appendGridLines(for: gridBox, options: options, into: &out)
+            }
+        } else {
+            appendCellDrawing(
+                layoutRoot,
+                parentOriginX: layoutRoot.x,
+                parentOriginY: layoutRoot.y,
+                gap: 0.0,
+                isRoot: true
+            )
+        }
 
         out += "</g></svg>"
         return out

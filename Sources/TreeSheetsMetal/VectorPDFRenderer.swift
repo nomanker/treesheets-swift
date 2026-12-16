@@ -361,7 +361,7 @@ public enum TreeSheetsVectorPDFRenderer {
                         let ty = box.vshift + Double(lineIdx) * box.lineH
                         if box.tiny {
                             if line.width > 0 {
-                                ctx.setStrokeColor(cgColor(TreeSheetsLayout.tinyLineColor(for: box, in: sheet)))
+                                ctx.setStrokeColor(cgColor(TreeSheetsLayout.tinyLineColor(for: box, in: sheet, searchColor: options.searchColor)))
                                 ctx.setLineWidth(1.0)
                                 let y = CGFloat(box.y + ty + 0.5)
                                 for span in TreeSheetsLayout.tinyLineWordSpans(for: line, fast: options.fast) {
@@ -376,7 +376,7 @@ public enum TreeSheetsVectorPDFRenderer {
 
                             let mutableAttr = CFAttributedStringCreateMutable(kCFAllocatorDefault, 0)!
                             for (pIdx, piece) in line.pieces.enumerated() where !piece.text.isEmpty {
-                                let resolvedColor: UInt32 = box.found ? 0x0000ff : (box.filtered ? 0xc0c0c0 : piece.color)
+                                let resolvedColor: UInt32 = box.found ? options.searchColor : (box.filtered ? 0xc0c0c0 : piece.color)
                                 let font = TreeSheetsLayout.ctFont(options: options, fontSize: box.fontSize, style: piece.style)
                                 let attrs: [CFString: Any] = [
                                     kCTFontAttributeName: font,
@@ -404,7 +404,7 @@ public enum TreeSheetsVectorPDFRenderer {
                                     let runW = Double(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil))
                                     guard runW > 0.25 else { continue }
                                     let runX = textX + Double(firstPos.x)
-                                    let resolvedColor: UInt32 = box.found ? 0x0000ff : (box.filtered ? 0xc0c0c0 : piece.color)
+                                    let resolvedColor: UInt32 = box.found ? options.searchColor : (box.filtered ? 0xc0c0c0 : piece.color)
                                     let flags = TextStyleFlags(rawValue: piece.style)
                                     let thick = max(1.0, box.fontSize * 0.08)
 
@@ -462,7 +462,7 @@ public enum TreeSheetsVectorPDFRenderer {
                         let y = box.y + box.vshift + 2.0
                         let left = x + max(0.0, floor((glyphW - size) / 2.0))
                         let top = y + floor((box.lineH - size) / 2.0)
-                        let color = TreeSheetsLayout.resolvedCheckboxColor(for: box)
+                        let color = TreeSheetsLayout.resolvedCheckboxColor(for: box, searchColor: options.searchColor)
                         let checked = (firstScalar.value == 0x2611)
 
                         ctx.setFillColor(cgColor(box.bg))

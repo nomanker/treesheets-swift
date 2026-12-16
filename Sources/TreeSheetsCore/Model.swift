@@ -14,7 +14,16 @@ public enum TreeSheetsConstants {
     public static let defaultRootBackground: UInt32 = 0xccdce2
     public static let defaultCellBackground: UInt32 = 0xffffff
     public static let defaultGridBorder: UInt32 = 0xa0a0a0
+    /// Original C++ `Options > Colors…` defaults (`upstream/src/system.h:104-114`, `0xBBGGRR` native color format).
+    public static let defaultCursorColor: UInt32 = 0x00ff00
+    public static let defaultHoverShadowColor: UInt32 = 0x808080
+    public static let defaultSearchColor: UInt32 = 0x0000ff
     public static let defaultLinkColor: UInt32 = 0xcc6600
+    public static let defaultOperationColor: UInt32 = 0x8080ff
+    public static let defaultVarAssignColor: UInt32 = 0xff8080
+    public static let defaultVarReadColor: UInt32 = 0xffa0a0
+    public static let defaultViewColor: UInt32 = 0x80ff80
+    public static let defaultCustomColor: UInt32 = 0xffffff
     /// Original C++ font size constants (`upstream/src/main.cpp:26-29, 48-51`).
     public static let minDefaultTextSize: Int = 10
     public static let maxDefaultTextSize: Int = 20
@@ -654,6 +663,15 @@ public struct ViewOptions: Hashable, Codable, Sendable {
     public var caseSensitive: Bool
     public var search: String
     public var hoverShadow: Bool
+    /// Customizable rendering colors matching `System::ColorSettings()` (`upstream/src/system.h:104-114`, `0xBBGGRR`).
+    public var cursorColor: UInt32
+    public var hoverShadowColor: UInt32
+    public var searchColor: UInt32
+    public var linkColor: UInt32
+    public var operationColor: UInt32
+    public var varAssignColor: UInt32
+    public var varReadColor: UInt32
+    public var viewColor: UInt32
 
     public init(
         pdf: Bool = false,
@@ -670,7 +688,15 @@ public struct ViewOptions: Hashable, Codable, Sendable {
         darken: Bool = false,
         caseSensitive: Bool = true,
         search: String = "",
-        hoverShadow: Bool = false
+        hoverShadow: Bool = false,
+        cursorColor: UInt32 = TreeSheetsConstants.defaultCursorColor,
+        hoverShadowColor: UInt32 = TreeSheetsConstants.defaultHoverShadowColor,
+        searchColor: UInt32 = TreeSheetsConstants.defaultSearchColor,
+        linkColor: UInt32 = TreeSheetsConstants.defaultLinkColor,
+        operationColor: UInt32 = TreeSheetsConstants.defaultOperationColor,
+        varAssignColor: UInt32 = TreeSheetsConstants.defaultVarAssignColor,
+        varReadColor: UInt32 = TreeSheetsConstants.defaultVarReadColor,
+        viewColor: UInt32 = TreeSheetsConstants.defaultViewColor
     ) {
         self.pdf = pdf
         self.font = font
@@ -687,6 +713,48 @@ public struct ViewOptions: Hashable, Codable, Sendable {
         self.caseSensitive = caseSensitive
         self.search = search
         self.hoverShadow = hoverShadow
+        self.cursorColor = cursorColor & 0xffffff
+        self.hoverShadowColor = hoverShadowColor & 0xffffff
+        self.searchColor = searchColor & 0xffffff
+        self.linkColor = linkColor & 0xffffff
+        self.operationColor = operationColor & 0xffffff
+        self.varAssignColor = varAssignColor & 0xffffff
+        self.varReadColor = varReadColor & 0xffffff
+        self.viewColor = viewColor & 0xffffff
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pdf, font, fixedFont, baseSize, shrink, roundness, centered, fast
+        case innerBorder, thin, scaled, darken, caseSensitive, search, hoverShadow
+        case cursorColor, hoverShadowColor, searchColor, linkColor
+        case operationColor, varAssignColor, varReadColor, viewColor
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.pdf = try c.decodeIfPresent(Bool.self, forKey: .pdf) ?? false
+        self.font = try c.decodeIfPresent(String.self, forKey: .font) ?? "Verdana"
+        self.fixedFont = try c.decodeIfPresent(String.self, forKey: .fixedFont) ?? "Courier New"
+        self.baseSize = try c.decodeIfPresent(Double.self, forKey: .baseSize) ?? 12
+        self.shrink = try c.decodeIfPresent(Bool.self, forKey: .shrink) ?? true
+        self.roundness = try c.decodeIfPresent(Double.self, forKey: .roundness) ?? 3
+        self.centered = try c.decodeIfPresent(Bool.self, forKey: .centered) ?? true
+        self.fast = try c.decodeIfPresent(Bool.self, forKey: .fast) ?? true
+        self.innerBorder = try c.decodeIfPresent(Bool.self, forKey: .innerBorder) ?? false
+        self.thin = try c.decodeIfPresent(Bool.self, forKey: .thin) ?? true
+        self.scaled = try c.decodeIfPresent(Bool.self, forKey: .scaled) ?? false
+        self.darken = try c.decodeIfPresent(Bool.self, forKey: .darken) ?? false
+        self.caseSensitive = try c.decodeIfPresent(Bool.self, forKey: .caseSensitive) ?? true
+        self.search = try c.decodeIfPresent(String.self, forKey: .search) ?? ""
+        self.hoverShadow = try c.decodeIfPresent(Bool.self, forKey: .hoverShadow) ?? false
+        self.cursorColor = (try c.decodeIfPresent(UInt32.self, forKey: .cursorColor) ?? TreeSheetsConstants.defaultCursorColor) & 0xffffff
+        self.hoverShadowColor = (try c.decodeIfPresent(UInt32.self, forKey: .hoverShadowColor) ?? TreeSheetsConstants.defaultHoverShadowColor) & 0xffffff
+        self.searchColor = (try c.decodeIfPresent(UInt32.self, forKey: .searchColor) ?? TreeSheetsConstants.defaultSearchColor) & 0xffffff
+        self.linkColor = (try c.decodeIfPresent(UInt32.self, forKey: .linkColor) ?? TreeSheetsConstants.defaultLinkColor) & 0xffffff
+        self.operationColor = (try c.decodeIfPresent(UInt32.self, forKey: .operationColor) ?? TreeSheetsConstants.defaultOperationColor) & 0xffffff
+        self.varAssignColor = (try c.decodeIfPresent(UInt32.self, forKey: .varAssignColor) ?? TreeSheetsConstants.defaultVarAssignColor) & 0xffffff
+        self.varReadColor = (try c.decodeIfPresent(UInt32.self, forKey: .varReadColor) ?? TreeSheetsConstants.defaultVarReadColor) & 0xffffff
+        self.viewColor = (try c.decodeIfPresent(UInt32.self, forKey: .viewColor) ?? TreeSheetsConstants.defaultViewColor) & 0xffffff
     }
 }
 

@@ -224,7 +224,7 @@ public final class TreeSheetsGlyphAtlas {
 
             let resolvedColor: UInt32
             if found {
-                resolvedColor = 0x0000ff // Bright red in TreeSheets RGB byte order
+                resolvedColor = options.searchColor // `upstream/src/text.h:929` (default 0x0000ff bright red)
             } else if filtered {
                 resolvedColor = 0xc0c0c0
             } else {
