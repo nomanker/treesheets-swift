@@ -969,10 +969,19 @@ struct InstalledPluginResult: Sendable, Equatable {
     let didOverwriteExisting: Bool
 }
 
+typealias PluginBundleImportResult = InstalledPluginResult
+
+struct PluginPackRestoreReport: Sendable, Equatable {
+    let restoredPlugins: [PluginBundleImportResult]
+    let upgradedCount: Int
+    let installedCount: Int
+}
+
 enum PluginBundleImportError: LocalizedError, Equatable {
     case sourceNotFound(String)
     case noManifestInDirectory(String)
     case multipleManifestsInDirectory(String)
+    case duplicatePluginID(String)
     case unsupportedFileType(String)
     case unreadableManifest(String)
     case malformedManifest(String)
@@ -992,6 +1001,7 @@ enum PluginBundleImportError: LocalizedError, Equatable {
         case .sourceNotFound(let msg),
              .noManifestInDirectory(let msg),
              .multipleManifestsInDirectory(let msg),
+             .duplicatePluginID(let msg),
              .unsupportedFileType(let msg),
              .unreadableManifest(let msg),
              .malformedManifest(let msg),
@@ -1010,12 +1020,13 @@ enum PluginBundleImportError: LocalizedError, Equatable {
     }
 }
 
-/// Validates and atomically installs a `.tsplugin.zip` / `.zip` plugin archive, a standalone
-/// `.tsplugin.json` manifest (+ referenced sibling `.metal` / `.lobster` file), or a plugin
-/// bundle directory into `<pluginsDir>/<sanitized-id>/`.
+/// Validates and atomically installs a `.tsplugin.zip` / `.zip` plugin archive, multi-plugin backup
+/// `.zip` pack, standalone `.tsplugin.json` manifest (+ referenced sibling `.metal` / `.lobster` file),
+/// or a plugin bundle directory into `<pluginsDir>/<sanitized-id>/`.
 enum PluginBundleImporter {
     static let maxArchiveEntryCount: Int = 256
     static let maxArchiveUncompressedBytes: UInt64 = 32 * 1024 * 1024
+    static let backupPackFolderName: String = "treesheets-plugins-backup"
 
     /// Performs a read-only, zero-extraction Central Directory scan to determine whether `archiveURL`
     /// is a valid ZIP archive containing at least one TreeSheets plugin manifest entry
@@ -1025,15 +1036,59 @@ enum PluginBundleImporter {
             return false
         }
         return entries.contains { entry in
-            let name = entry.name
-            guard !name.hasSuffix("/") else { return false }
-            let components = name.split(separator: "/").map(String.init)
-            if components.contains("__MACOSX") { return false }
-            guard let fileName = components.last?.lowercased() else { return false }
-            return fileName == "manifest.tsplugin.json"
-                || fileName == "plugin.json"
-                || fileName.hasSuffix(".tsplugin.json")
+            isManifestZipEntry(entry.name)
         }
+    }
+
+    /// Determines via read-only Central Directory scan whether `sourceURL` is a multi-plugin backup
+    /// pack `.zip` (such as a `treesheets-plugins-backup.zip` created by `exportAllUserPlugins`, or a
+    /// plain `.zip` containing multiple plugin manifests). Single-plugin `.tsplugin.zip` files without
+    /// a `treesheets-plugins-backup/` root remain strictly single-plugin so ambiguous `.tsplugin.zip`
+    /// bundles continue to be rejected cleanly.
+    static func shouldRestoreAsBackupPack(at sourceURL: URL) -> Bool {
+        let fm = FileManager.default
+        let resolved = sourceURL.standardizedFileURL
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: resolved.path, isDirectory: &isDir), !isDir.boolValue else {
+            return false
+        }
+        let lower = resolved.lastPathComponent.lowercased()
+        guard lower.hasSuffix(".zip") else { return false }
+        guard let entries = try? inspectZipCentralDirectory(at: resolved, enforceSecurity: false) else {
+            return false
+        }
+
+        var manifestCount = 0
+        var visibleTopLevelNames = Set<String>()
+        for entry in entries {
+            let components = entry.name.split(separator: "/").map(String.init)
+            guard let first = components.first, !first.isEmpty else { continue }
+            if first == "__MACOSX" || first == ".DS_Store" || components.contains("__MACOSX") {
+                continue
+            }
+            visibleTopLevelNames.insert(first)
+            if isManifestZipEntry(entry.name) {
+                manifestCount += 1
+            }
+        }
+        guard manifestCount > 0 else { return false }
+        if visibleTopLevelNames.count == 1 && visibleTopLevelNames.contains(backupPackFolderName) {
+            return true
+        }
+        if !lower.hasSuffix(".tsplugin.zip") && manifestCount >= 2 {
+            return true
+        }
+        return false
+    }
+
+    private static func isManifestZipEntry(_ name: String) -> Bool {
+        guard !name.hasSuffix("/") else { return false }
+        let components = name.split(separator: "/").map(String.init)
+        if components.contains("__MACOSX") { return false }
+        guard let fileName = components.last?.lowercased() else { return false }
+        return fileName == "manifest.tsplugin.json"
+            || fileName == "plugin.json"
+            || fileName.hasSuffix(".tsplugin.json")
     }
 
     static func installPlugin(
@@ -1072,6 +1127,76 @@ enum PluginBundleImporter {
             sourceBaseDir = resolvedSource.deletingLastPathComponent().standardizedFileURL
         }
 
+        let plan = try validatePluginPlan(
+            sourceManifestURL: sourceManifestURL,
+            sourceBaseDir: sourceBaseDir,
+            isDirectoryImport: isDirectoryImport,
+            pluginsDir: pluginsDir,
+            fm: fm
+        )
+
+        let pluginsRoot = pluginsDir.standardizedFileURL
+        do {
+            try fm.createDirectory(at: pluginsRoot, withIntermediateDirectories: true)
+        } catch {
+            throw PluginBundleImportError.copyFailed("Could not create plugins directory: \(error.localizedDescription)")
+        }
+
+        let stagingDir = pluginsRoot.appendingPathComponent(".tsplugin-stage-\(UUID().uuidString)", isDirectory: true)
+        var didMoveStaging = false
+        defer {
+            if !didMoveStaging {
+                try? fm.removeItem(at: stagingDir)
+            }
+        }
+
+        let staged = try stageValidatedPlugin(plan, into: stagingDir, fm: fm)
+
+        let didOverwrite = fm.fileExists(atPath: plan.destDir.path)
+        do {
+            if didOverwrite {
+                _ = try fm.replaceItemAt(plan.destDir, withItemAt: stagingDir, backupItemName: nil, options: [])
+                didMoveStaging = true
+            } else {
+                try fm.moveItem(at: stagingDir, to: plan.destDir)
+                didMoveStaging = true
+            }
+        } catch {
+            throw PluginBundleImportError.copyFailed("Failed installing plugin '\(plan.pluginID)': \(error.localizedDescription)")
+        }
+
+        let finalManifestURL = plan.destDir.appendingPathComponent(staged.destManifestRelativeName).standardizedFileURL
+        return InstalledPluginResult(
+            kind: plan.kind,
+            id: plan.pluginID,
+            displayName: plan.displayName,
+            destinationDirectory: plan.destDir,
+            manifestURL: finalManifestURL,
+            copiedFiles: staged.copiedRelativePaths.sorted(),
+            didOverwriteExisting: didOverwrite
+        )
+    }
+
+    private struct ValidatedPluginPlan {
+        let kind: PluginKind
+        let pluginID: String
+        let displayName: String
+        let sanitizedDirName: String
+        let destDir: URL
+        let sourceManifestURL: URL
+        let manifestData: Data
+        let isDirectoryImport: Bool
+        let directoryFilesToCopy: [(relativePath: String, sourceURL: URL)]
+        let referencedAsset: (relativePath: String, sourceURL: URL)?
+    }
+
+    private static func validatePluginPlan(
+        sourceManifestURL: URL,
+        sourceBaseDir: URL,
+        isDirectoryImport: Bool,
+        pluginsDir: URL,
+        fm: FileManager
+    ) throws -> ValidatedPluginPlan {
         // Read and parse manifest JSON BEFORE touching destination filesystem
         let manifestData: Data
         do {
@@ -1229,21 +1354,25 @@ enum PluginBundleImporter {
             )
         }
 
-        // Stage everything into a hidden temporary directory on the same volume, then swap atomically.
-        do {
-            try fm.createDirectory(at: pluginsRoot, withIntermediateDirectories: true)
-        } catch {
-            throw PluginBundleImportError.copyFailed("Could not create plugins directory: \(error.localizedDescription)")
-        }
+        return ValidatedPluginPlan(
+            kind: kind,
+            pluginID: pluginID,
+            displayName: displayName,
+            sanitizedDirName: sanitizedDirName,
+            destDir: destDir,
+            sourceManifestURL: sourceManifestURL,
+            manifestData: manifestData,
+            isDirectoryImport: isDirectoryImport,
+            directoryFilesToCopy: directoryFilesToCopy,
+            referencedAsset: referencedAsset
+        )
+    }
 
-        let stagingDir = pluginsRoot.appendingPathComponent(".tsplugin-stage-\(UUID().uuidString)", isDirectory: true)
-        var didMoveStaging = false
-        defer {
-            if !didMoveStaging {
-                try? fm.removeItem(at: stagingDir)
-            }
-        }
-
+    private static func stageValidatedPlugin(
+        _ plan: ValidatedPluginPlan,
+        into stagingDir: URL,
+        fm: FileManager
+    ) throws -> (copiedRelativePaths: [String], destManifestRelativeName: String) {
         do {
             try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         } catch {
@@ -1253,27 +1382,33 @@ enum PluginBundleImporter {
         var copiedRelativePaths: [String] = []
         let destManifestRelativeName: String
 
-        if isDirectoryImport {
-            destManifestRelativeName = sourceManifestURL.lastPathComponent
-            for entry in directoryFilesToCopy {
+        if plan.isDirectoryImport {
+            destManifestRelativeName = plan.sourceManifestURL.lastPathComponent
+            for entry in plan.directoryFilesToCopy {
                 let targetURL = stagingDir.appendingPathComponent(entry.relativePath).standardizedFileURL
                 guard isStrictlyInside(candidate: targetURL, directory: stagingDir.standardizedFileURL) else {
                     throw PluginBundleImportError.pathTraversalRejected(
                         "Path traversal rejected while staging '\(entry.relativePath)'."
                     )
                 }
-                try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let fileData = try Data(contentsOf: entry.sourceURL)
-                try fileData.write(to: targetURL, options: .atomic)
-                copiedRelativePaths.append(entry.relativePath)
+                do {
+                    try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let fileData = try Data(contentsOf: entry.sourceURL)
+                    try fileData.write(to: targetURL, options: .atomic)
+                    copiedRelativePaths.append(entry.relativePath)
+                } catch let importErr as PluginBundleImportError {
+                    throw importErr
+                } catch {
+                    throw PluginBundleImportError.copyFailed("Failed staging plugin files: \(error.localizedDescription)")
+                }
             }
         } else {
             destManifestRelativeName = "manifest.tsplugin.json"
             let stagedManifestURL = stagingDir.appendingPathComponent(destManifestRelativeName)
             do {
-                try manifestData.write(to: stagedManifestURL, options: .atomic)
+                try plan.manifestData.write(to: stagedManifestURL, options: .atomic)
                 copiedRelativePaths.append(destManifestRelativeName)
-                if let asset = referencedAsset {
+                if let asset = plan.referencedAsset {
                     let normalizedRel = normalizedRelativePath(asset.relativePath)
                     let stagedAssetURL = stagingDir.appendingPathComponent(normalizedRel).standardizedFileURL
                     guard isStrictlyInside(candidate: stagedAssetURL, directory: stagingDir.standardizedFileURL) else {
@@ -1293,28 +1428,320 @@ enum PluginBundleImporter {
             }
         }
 
-        let didOverwrite = fm.fileExists(atPath: destDir.path)
-        do {
-            if didOverwrite {
-                _ = try fm.replaceItemAt(destDir, withItemAt: stagingDir, backupItemName: nil, options: [])
-                didMoveStaging = true
-            } else {
-                try fm.moveItem(at: stagingDir, to: destDir)
-                didMoveStaging = true
-            }
-        } catch {
-            throw PluginBundleImportError.copyFailed("Failed installing plugin '\(pluginID)': \(error.localizedDescription)")
+        return (copiedRelativePaths, destManifestRelativeName)
+    }
+
+    /// Atomically validates and restores a multi-plugin (or single-plugin) backup pack `.zip` archive
+    /// (such as one exported by `PluginBundleArchiver.exportAllUserPlugins`) into `pluginsDirectory`.
+    /// Performs strict all-or-nothing pre-flight security & manifest validation before mutating `pluginsDirectory`.
+    @discardableResult
+    static func restorePluginBackupArchive(
+        from archiveURL: URL,
+        into pluginsDirectory: URL
+    ) throws -> PluginPackRestoreReport {
+        let fm = FileManager.default
+        let resolvedArchive = archiveURL.standardizedFileURL
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: resolvedArchive.path, isDirectory: &isDir), !isDir.boolValue else {
+            throw PluginBundleImportError.sourceNotFound("Plugin backup archive not found: \(resolvedArchive.lastPathComponent)")
+        }
+        let lowerName = resolvedArchive.lastPathComponent.lowercased()
+        guard lowerName.hasSuffix(".zip") || lowerName.hasSuffix(".tsplugin.zip") else {
+            throw PluginBundleImportError.unsupportedFileType(
+                "Unsupported backup archive '\(resolvedArchive.lastPathComponent)' (expected .zip)."
+            )
         }
 
-        let finalManifestURL = destDir.appendingPathComponent(destManifestRelativeName).standardizedFileURL
-        return InstalledPluginResult(
-            kind: kind,
-            id: pluginID,
-            displayName: displayName,
-            destinationDirectory: destDir,
-            manifestURL: finalManifestURL,
-            copiedFiles: copiedRelativePaths.sorted(),
-            didOverwriteExisting: didOverwrite
+        // 1. Pre-extraction Central Directory + Local File Header security inspection (blocks zip-slip,
+        //    absolute paths, symlinks S_IFLNK, >256 files, and >32MB uncompressed bombs before extraction).
+        _ = try inspectZipCentralDirectory(at: resolvedArchive, enforceSecurity: true)
+
+        let extractRoot = fm.temporaryDirectory
+            .appendingPathComponent("tsplugin-pack-restore-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        defer { try? fm.removeItem(at: extractRoot) }
+
+        do {
+            try fm.createDirectory(at: extractRoot, withIntermediateDirectories: true)
+        } catch {
+            throw PluginBundleImportError.copyFailed(
+                "Could not create backup restore staging directory: \(error.localizedDescription)"
+            )
+        }
+
+        // 2. Extract into isolated temp directory using macOS native `/usr/bin/ditto -x -k`.
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        proc.arguments = ["-x", "-k", resolvedArchive.path, extractRoot.path]
+        let stderrPipe = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = stderrPipe
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            throw PluginBundleImportError.invalidArchive(
+                "Failed to extract plugin backup archive '\(resolvedArchive.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+        guard proc.terminationStatus == 0 else {
+            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            let errText = String(data: errData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let suffix = errText.isEmpty ? "" : " (\(errText))"
+            throw PluginBundleImportError.invalidArchive(
+                "Invalid or corrupted plugin backup archive '\(resolvedArchive.lastPathComponent)'\(suffix)."
+            )
+        }
+
+        // 3. Post-extraction verification BEFORE touching `pluginsDirectory`:
+        //    rejects any symlink (including dangling), escaping path, or actual extracted size/count bomb.
+        try verifyExtractedStagingTree(at: extractRoot, fm: fm)
+
+        // 4. Identify pack root (`treesheets-plugins-backup/` or top-level container) and discover all manifests.
+        let topEntries = (try? fm.contentsOfDirectory(
+            at: extractRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        let visibleTopEntries = topEntries.filter {
+            let name = $0.lastPathComponent
+            return name != "__MACOSX" && name != ".DS_Store"
+        }
+
+        let packRoot: URL
+        let hasExplicitBackupRoot: Bool
+        if visibleTopEntries.count == 1 {
+            let singleEntry = visibleTopEntries[0].standardizedFileURL
+            var singleIsDir: ObjCBool = false
+            if fm.fileExists(atPath: singleEntry.path, isDirectory: &singleIsDir), singleIsDir.boolValue {
+                if singleEntry.lastPathComponent == backupPackFolderName {
+                    packRoot = singleEntry
+                    hasExplicitBackupRoot = true
+                } else if (try? locateDirectoryManifest(in: singleEntry, fm: fm)) == nil {
+                    packRoot = singleEntry
+                    hasExplicitBackupRoot = false
+                } else {
+                    packRoot = extractRoot
+                    hasExplicitBackupRoot = false
+                }
+            } else {
+                packRoot = extractRoot
+                hasExplicitBackupRoot = false
+            }
+        } else {
+            packRoot = extractRoot
+            hasExplicitBackupRoot = false
+        }
+
+        var allManifests: [URL] = []
+        func collectManifests(_ dir: URL, depth: Int) {
+            guard let items = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = item.lastPathComponent
+                if name == "__MACOSX" || name == ".DS_Store" { continue }
+                var childIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: item.path, isDirectory: &childIsDir) else { continue }
+                if childIsDir.boolValue {
+                    if depth < 6 { collectManifests(item, depth: depth + 1) }
+                } else {
+                    let lower = name.lowercased()
+                    if lower == "manifest.tsplugin.json" || lower == "plugin.json" || lower.hasSuffix(".tsplugin.json") {
+                        allManifests.append(item.standardizedFileURL)
+                    }
+                }
+            }
+        }
+        collectManifests(packRoot, depth: 0)
+
+        guard !allManifests.isEmpty else {
+            throw PluginBundleImportError.noManifestInDirectory(
+                "No manifest.tsplugin.json, plugin.json, or *.tsplugin.json found in '\(resolvedArchive.lastPathComponent)'."
+            )
+        }
+
+        // 5. Group manifests by owning directory and enforce strict ambiguity rules.
+        var groupedByDir: [URL: [URL]] = [:]
+        for manifestURL in allManifests {
+            let parentDir = manifestURL.deletingLastPathComponent().standardizedFileURL
+            groupedByDir[parentDir, default: []].append(manifestURL)
+        }
+
+        var candidateSources: [(manifestURL: URL, baseDir: URL, isDirectoryImport: Bool)] = []
+        for dir in groupedByDir.keys.sorted(by: { $0.path < $1.path }) {
+            let manifestsInDir = (groupedByDir[dir] ?? []).sorted(by: { $0.path < $1.path })
+            if manifestsInDir.count > 1 {
+                // Inside a plugin subfolder, multiple manifests in the exact same directory is always ambiguous.
+                // At the root of an explicit `treesheets-plugins-backup/` folder, distinct top-level standalone
+                // `<id>.tsplugin.json` files are valid (provided none are generic `manifest.tsplugin.json` / `plugin.json`).
+                let allowRootStandalonePair = (dir == packRoot) && hasExplicitBackupRoot && manifestsInDir.allSatisfy { url in
+                    let lower = url.lastPathComponent.lowercased()
+                    return lower != "manifest.tsplugin.json" && lower != "plugin.json" && lower.hasSuffix(".tsplugin.json")
+                }
+                guard allowRootStandalonePair else {
+                    throw PluginBundleImportError.multipleManifestsInDirectory(
+                        "Plugin folder '\(dir.lastPathComponent)' contains multiple plugin manifests."
+                    )
+                }
+                for manifestURL in manifestsInDir {
+                    candidateSources.append((manifestURL, dir, false))
+                }
+            } else if let onlyManifest = manifestsInDir.first {
+                let hasNestedManifestInSubdir = allManifests.contains { other in
+                    other.path != onlyManifest.path && isStrictlyInside(candidate: other, directory: dir)
+                }
+                let isDirImport: Bool
+                if dir == packRoot {
+                    isDirImport = (allManifests.count == 1) && !hasNestedManifestInSubdir
+                } else {
+                    isDirImport = !hasNestedManifestInSubdir
+                }
+                candidateSources.append((onlyManifest, dir, isDirImport))
+            }
+        }
+
+        // 6. All-or-nothing pre-flight validation of EVERY plugin in the backup pack BEFORE mutating `pluginsDirectory`.
+        var validatedPlans: [ValidatedPluginPlan] = []
+        var seenPluginIDs = Set<String>()
+        var seenDestFoldersLower = Set<String>()
+
+        for candidate in candidateSources {
+            let plan = try validatePluginPlan(
+                sourceManifestURL: candidate.manifestURL,
+                sourceBaseDir: candidate.baseDir,
+                isDirectoryImport: candidate.isDirectoryImport,
+                pluginsDir: pluginsDirectory,
+                fm: fm
+            )
+            guard seenPluginIDs.insert(plan.pluginID).inserted else {
+                throw PluginBundleImportError.duplicatePluginID(
+                    "Plugin backup archive contains duplicate plugin ID '\(plan.pluginID)'."
+                )
+            }
+            guard seenDestFoldersLower.insert(plan.sanitizedDirName.lowercased()).inserted else {
+                throw PluginBundleImportError.duplicatePluginID(
+                    "Plugin backup archive contains colliding destination folder '\(plan.sanitizedDirName)'."
+                )
+            }
+            validatedPlans.append(plan)
+        }
+
+        // 7. Record any pre-existing manifests inside `pluginsDirectory` by ID so upgrades from
+        //    different subfolder layouts (e.g. `starter-examples/`) clean up stale duplicates cleanly.
+        let pluginsRoot = pluginsDirectory.standardizedFileURL
+        var existingManifestByID: [String: URL] = [:]
+        var rootIsDir: ObjCBool = false
+        if fm.fileExists(atPath: pluginsRoot.path, isDirectory: &rootIsDir), rootIsDir.boolValue {
+            for manifestURL in HierarchyTransitionPluginLoader.discoverManifestURLs(in: pluginsRoot) {
+                if let data = try? Data(contentsOf: manifestURL),
+                   let dict = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
+                   let existingID = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !existingID.isEmpty {
+                    existingManifestByID[existingID] = manifestURL.standardizedFileURL
+                }
+            }
+        }
+
+        // 8. Phase 1 Staging: stage ALL validated plugins into hidden sibling directories before committing ANY.
+        do {
+            try fm.createDirectory(at: pluginsRoot, withIntermediateDirectories: true)
+        } catch {
+            throw PluginBundleImportError.copyFailed("Could not create plugins directory: \(error.localizedDescription)")
+        }
+
+        struct StagedPlan {
+            let plan: ValidatedPluginPlan
+            let stagingDir: URL
+            let copiedRelativePaths: [String]
+            let destManifestRelativeName: String
+            var committed: Bool
+        }
+
+        var stagedPlans: [StagedPlan] = []
+        defer {
+            for entry in stagedPlans where !entry.committed {
+                try? fm.removeItem(at: entry.stagingDir)
+            }
+        }
+
+        for plan in validatedPlans {
+            let stagingDir = pluginsRoot.appendingPathComponent(".tsplugin-stage-\(UUID().uuidString)", isDirectory: true)
+            let staged = try stageValidatedPlugin(plan, into: stagingDir, fm: fm)
+            stagedPlans.append(
+                StagedPlan(
+                    plan: plan,
+                    stagingDir: stagingDir,
+                    copiedRelativePaths: staged.copiedRelativePaths,
+                    destManifestRelativeName: staged.destManifestRelativeName,
+                    committed: false
+                )
+            )
+        }
+
+        // 9. Phase 2 Atomic Commit: install/upgrade each validated plugin atomically into `<pluginsDir>/<sanitized-id>/`.
+        var restoredResults: [PluginBundleImportResult] = []
+        var upgradedCount = 0
+        var installedCount = 0
+
+        for idx in stagedPlans.indices {
+            let plan = stagedPlans[idx].plan
+            let stagingDir = stagedPlans[idx].stagingDir
+            var didOverwrite = fm.fileExists(atPath: plan.destDir.path)
+
+            do {
+                if didOverwrite {
+                    _ = try fm.replaceItemAt(plan.destDir, withItemAt: stagingDir, backupItemName: nil, options: [])
+                    stagedPlans[idx].committed = true
+                } else {
+                    try fm.moveItem(at: stagingDir, to: plan.destDir)
+                    stagedPlans[idx].committed = true
+                }
+            } catch {
+                throw PluginBundleImportError.copyFailed("Failed restoring plugin '\(plan.pluginID)': \(error.localizedDescription)")
+            }
+
+            // If an older copy with the same plugin ID existed at a different path inside `pluginsDirectory`,
+            // remove the stale duplicate safely so reload never reports a duplicate plugin ID.
+            if let oldManifest = existingManifestByID[plan.pluginID],
+               !isStrictlyInside(candidate: oldManifest, directory: plan.destDir),
+               fm.fileExists(atPath: oldManifest.path) {
+                _ = try? PluginBundleUninstaller.uninstallUserPlugin(
+                    manifestURL: oldManifest,
+                    pluginsDirectory: pluginsRoot,
+                    kind: plan.kind,
+                    pluginID: plan.pluginID
+                )
+                didOverwrite = true
+            }
+
+            if didOverwrite {
+                upgradedCount += 1
+            } else {
+                installedCount += 1
+            }
+
+            let finalManifestURL = plan.destDir.appendingPathComponent(stagedPlans[idx].destManifestRelativeName).standardizedFileURL
+            restoredResults.append(
+                PluginBundleImportResult(
+                    kind: plan.kind,
+                    id: plan.pluginID,
+                    displayName: plan.displayName,
+                    destinationDirectory: plan.destDir,
+                    manifestURL: finalManifestURL,
+                    copiedFiles: stagedPlans[idx].copiedRelativePaths.sorted(),
+                    didOverwriteExisting: didOverwrite
+                )
+            )
+        }
+
+        return PluginPackRestoreReport(
+            restoredPlugins: restoredResults,
+            upgradedCount: upgradedCount,
+            installedCount: installedCount
         )
     }
 

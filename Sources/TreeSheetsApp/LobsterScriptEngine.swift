@@ -4043,16 +4043,70 @@ final class AgentSocketServer {
             }
             let sourceURL = URL(fileURLWithPath: trimmedPath).standardizedFileURL
             do {
-                let installed = try workbench.installPlugin(from: sourceURL, emitStatus: true)
+                let report = try workbench.installPluginBundle(from: sourceURL, emitStatus: true)
                 var state = buildStateInspection(inspectedPath: inspectedPath)
-                state["installedPlugin"] = [
-                    "kind": installed.kind.rawValue,
-                    "id": installed.id,
-                    "displayName": installed.displayName,
-                    "destinationDirectory": installed.destinationDirectory.path,
-                    "manifestPath": installed.manifestURL.path,
-                    "copiedFiles": installed.copiedFiles,
-                    "didOverwriteExisting": installed.didOverwriteExisting
+                if let first = report.restoredPlugins.first, report.restoredPlugins.count == 1 {
+                    state["installedPlugin"] = [
+                        "kind": first.kind.rawValue,
+                        "id": first.id,
+                        "displayName": first.displayName,
+                        "destinationDirectory": first.destinationDirectory.path,
+                        "manifestPath": first.manifestURL.path,
+                        "copiedFiles": first.copiedFiles,
+                        "didOverwriteExisting": first.didOverwriteExisting
+                    ] as [String: Any]
+                }
+                state["restoredPluginPack"] = [
+                    "restoredCount": report.restoredPlugins.count,
+                    "installedCount": report.installedCount,
+                    "upgradedCount": report.upgradedCount,
+                    "restoredPlugins": report.restoredPlugins.map { installed -> [String: Any] in
+                        [
+                            "kind": installed.kind.rawValue,
+                            "id": installed.id,
+                            "displayName": installed.displayName,
+                            "destinationDirectory": installed.destinationDirectory.path,
+                            "manifestPath": installed.manifestURL.path,
+                            "copiedFiles": installed.copiedFiles,
+                            "didOverwriteExisting": installed.didOverwriteExisting
+                        ]
+                    }
+                ] as [String: Any]
+                return state
+            } catch {
+                workbench.statusMessage = workbench.localization.tr("Plugin install failed: %s")
+                    .replacingOccurrences(of: "%s", with: error.localizedDescription)
+                workbench.bumpRevision()
+                throw error
+            }
+
+        case "restoreUserPluginsBackup":
+            let rawPath = (args["path"] as? String) ?? (args["from"] as? String) ?? (args["url"] as? String) ?? ""
+            let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing backup archive 'path'.")
+            }
+            let archiveURL = URL(fileURLWithPath: trimmedPath).standardizedFileURL
+            do {
+                guard let report = try workbench.restoreUserPluginsBackup(from: archiveURL, emitStatus: true) else {
+                    throw TreeSheetsError.scriptError("Plugin backup restore cancelled.")
+                }
+                var state = buildStateInspection(inspectedPath: inspectedPath)
+                state["restoredPluginPack"] = [
+                    "restoredCount": report.restoredPlugins.count,
+                    "installedCount": report.installedCount,
+                    "upgradedCount": report.upgradedCount,
+                    "restoredPlugins": report.restoredPlugins.map { installed -> [String: Any] in
+                        [
+                            "kind": installed.kind.rawValue,
+                            "id": installed.id,
+                            "displayName": installed.displayName,
+                            "destinationDirectory": installed.destinationDirectory.path,
+                            "manifestPath": installed.manifestURL.path,
+                            "copiedFiles": installed.copiedFiles,
+                            "didOverwriteExisting": installed.didOverwriteExisting
+                        ]
+                    }
                 ] as [String: Any]
                 return state
             } catch {
@@ -4649,6 +4703,8 @@ final class AgentSocketServer {
                 info["userPluginCount"] = workbench.userPluginCount
                 info["canBackupPlugins"] = workbench.userPluginCount > 0
                 info["backupPluginsLabel"] = workbench.localization.tr("Backup Plugins…")
+                info["restoreBackupLabel"] = workbench.localization.tr("Restore Backup…")
+                info["restoreBackupHint"] = workbench.localization.tr("Restore user plugins from a backup ZIP archive")
                 info["lastPluginBackupArchivePath"] = workbench.lastPluginBackupArchiveURL?.path ?? NSNull()
                 info["newPluginCreatorLabels"] = [
                     "newPluginButton": workbench.localization.tr("New Plugin…"),

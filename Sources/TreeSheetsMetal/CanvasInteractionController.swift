@@ -170,6 +170,7 @@ public final class CanvasInteractionController {
     // MARK: - Constants
 
     public static let zoomAnimationDuration: CFTimeInterval = 0.13
+    public static let maxSavedViewportCount: Int = 256
     private static let logZoomStep: Double = log(1.4)
     private static let edgeStripInset: Double = 8.0
 
@@ -209,7 +210,12 @@ public final class CanvasInteractionController {
     private var overscrollX: Double = 0.0
     private var overscrollY: Double = 0.0
     private var savedViewports: [ViewportStateKey: SavedViewportState] = [:]
+    private var savedViewportOrder: [ViewportStateKey] = []
     private var currentViewportKey: ViewportStateKey
+
+    public var savedViewportCount: Int {
+        savedViewports.count
+    }
 
     private var lastObservedSelection: GridSelection?
     private var lastReconciledSelection: GridSelection?
@@ -353,12 +359,18 @@ public final class CanvasInteractionController {
         if docChanged {
             persistCurrentViewportState()
             cancelActiveDrag(restoreSelection: false)
+            stopCameraAnimationImmediately()
             imeState = nil
             _ = clearHover()
             activeHierarchyTransition = nil
             landingPulse = nil
             lastStableSceneSnapshot = nil
             lastPresentedSceneForChaining = nil
+            wheelTicks = 0.0
+            pinchTicks = 0.0
+            lastWheelStatusMessage = nil
+            foldSelectionHistory.removeAll(keepingCapacity: false)
+            lastClick1ExpandedRangeWithCmdShift = false
         }
 
         let previousViewPath = lastObservedViewPath
@@ -1088,12 +1100,25 @@ public final class CanvasInteractionController {
     }
 
     private func persistViewportState(for key: ViewportStateKey) {
+        let isNew = (savedViewports[key] == nil)
         savedViewports[key] = SavedViewportState(
             scrollX: scrollX,
             scrollY: scrollY,
             overscrollX: overscrollX,
             overscrollY: overscrollY
         )
+        if isNew {
+            savedViewportOrder.append(key)
+        } else if let idx = savedViewportOrder.firstIndex(of: key), idx != savedViewportOrder.count - 1 {
+            savedViewportOrder.remove(at: idx)
+            savedViewportOrder.append(key)
+        }
+        while savedViewports.count > Self.maxSavedViewportCount, !savedViewportOrder.isEmpty {
+            let evictedKey = savedViewportOrder.removeFirst()
+            if evictedKey != key {
+                savedViewports.removeValue(forKey: evictedKey)
+            }
+        }
     }
 
     private func restoreViewportState(for key: ViewportStateKey) {
@@ -1102,6 +1127,10 @@ public final class CanvasInteractionController {
             scrollY = saved.scrollY
             overscrollX = saved.overscrollX
             overscrollY = saved.overscrollY
+            if let idx = savedViewportOrder.firstIndex(of: key), idx != savedViewportOrder.count - 1 {
+                savedViewportOrder.remove(at: idx)
+                savedViewportOrder.append(key)
+            }
         } else {
             scrollX = 0.0
             scrollY = 0.0

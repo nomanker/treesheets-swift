@@ -1213,6 +1213,8 @@ final class WorkbenchState: ObservableObject {
     private(set) var lastExportedPluginArchiveURL: URL? = nil
     /// Records the last full user-plugin pack backup archive URL exported via `exportAllUserPlugins` (for headless test verification).
     private(set) var lastPluginBackupArchiveURL: URL? = nil
+    /// Records the most recent multi-plugin backup pack restore report (for headless test verification).
+    private(set) var lastPluginPackRestoreReport: PluginPackRestoreReport? = nil
     /// Maximum number of recently executed Command Palette (`>`) command IDs tracked in `recentCommandIDs`.
     nonisolated static let maxRecentCommandIDs: Int = 12
 
@@ -2881,14 +2883,19 @@ final class WorkbenchState: ObservableObject {
         return report
     }
 
-    /// Validates and atomically installs a standalone `.tsplugin.json` manifest (+ referenced `.metal` / `.lobster`)
-    /// or plugin bundle folder into `<userDataDirectory>/plugins/<sanitized-id>/`, hot-reloads all plugins,
-    /// clears custom Metal transition pipeline caches, and emits localized status.
+    /// Validates and atomically installs a standalone `.tsplugin.json` manifest (+ referenced `.metal` / `.lobster`),
+    /// plugin bundle folder, or single-plugin `.tsplugin.zip` archive into `<userDataDirectory>/plugins/<sanitized-id>/`,
+    /// hot-reloads all plugins, clears custom Metal transition pipeline caches, and emits localized status.
     @discardableResult
     func installPlugin(from sourceURL: URL, emitStatus: Bool = true) throws -> InstalledPluginResult {
         let result = try PluginBundleImporter.installPlugin(from: sourceURL, into: pluginsDirectoryURL())
         lastInstalledPluginResult = result
-        _ = reloadAllPlugins(emitStatus: false)
+        lastPluginPackRestoreReport = PluginPackRestoreReport(
+            restoredPlugins: [result],
+            upgradedCount: result.didOverwriteExisting ? 1 : 0,
+            installedCount: result.didOverwriteExisting ? 0 : 1
+        )
+        _ = reloadPlugins(emitStatus: false)
         pluginDirectoryWatcher?.refreshBaseline()
         if emitStatus {
             let key = result.didOverwriteExisting ? "Plugin updated: %s" : "Plugin installed: %s"
@@ -2896,6 +2903,72 @@ final class WorkbenchState: ObservableObject {
             bumpRevision()
         }
         return result
+    }
+
+    /// Unified installer supporting BOTH single-plugin bundles (`.tsplugin.zip`, `.tsplugin.json`, folder,
+    /// single-plugin `.zip`) AND multi-plugin backup packs (`treesheets-plugins-backup.zip` or multi-plugin `.zip`).
+    /// Used seamlessly by `INSTALLPLUGIN`, canvas drag-and-drop, and `installPlugin` RPC.
+    @discardableResult
+    func installPluginBundle(from sourceURL: URL, emitStatus: Bool = true) throws -> PluginPackRestoreReport {
+        if PluginBundleImporter.shouldRestoreAsBackupPack(at: sourceURL) {
+            guard let report = try restoreUserPluginsBackup(from: sourceURL, emitStatus: emitStatus) else {
+                throw PluginBundleImportError.invalidArchive("Plugin backup restore cancelled.")
+            }
+            return report
+        }
+        let single = try installPlugin(from: sourceURL, emitStatus: emitStatus)
+        return PluginPackRestoreReport(
+            restoredPlugins: [single],
+            upgradedCount: single.didOverwriteExisting ? 1 : 0,
+            installedCount: single.didOverwriteExisting ? 0 : 1
+        )
+    }
+
+    /// Atomically restores all user plugins from a `.zip` backup pack into `<userDataDirectory>/plugins/`,
+    /// running `reloadPlugins(emitStatus: false)` (including Wave 52's Metal shader validator) and emitting
+    /// localized status (`"Restored %d plugin(s) from backup."` for multi-plugin packs, or the existing
+    /// single-plugin status message for single-plugin archives).
+    @discardableResult
+    func restoreUserPluginsBackup(
+        from archiveURL: URL? = nil,
+        emitStatus: Bool = true
+    ) throws -> PluginPackRestoreReport? {
+        let resolvedURL: URL
+        if let explicitURL = archiveURL {
+            resolvedURL = explicitURL.standardizedFileURL
+        } else {
+            guard !launchConfig.headless else { return nil }
+            let panel = NSOpenPanel()
+            panel.title = localization.tr("Restore Backup…")
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.allowedContentTypes = [.zip]
+            guard panel.runModal() == .OK, let chosen = panel.url else { return nil }
+            resolvedURL = chosen.standardizedFileURL
+        }
+
+        let report = try PluginBundleImporter.restorePluginBackupArchive(
+            from: resolvedURL,
+            into: pluginsDirectoryURL()
+        )
+        lastPluginPackRestoreReport = report
+        if report.restoredPlugins.count == 1 {
+            lastInstalledPluginResult = report.restoredPlugins[0]
+        }
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        if emitStatus {
+            if report.restoredPlugins.count == 1, let single = report.restoredPlugins.first {
+                let key = single.didOverwriteExisting ? "Plugin updated: %s" : "Plugin installed: %s"
+                statusMessage = localization.tr(key).replacingOccurrences(of: "%s", with: single.displayName)
+            } else {
+                let template = localization.tr("Restored %d plugin(s) from backup.")
+                statusMessage = Self.replaceFormatInts(template, [report.restoredPlugins.count])
+            }
+            bumpRevision()
+        }
+        return report
     }
 
     /// Scaffolds a new drop-in plugin (`.transition`, `.script`, or `.theme`) atomically inside
@@ -3031,7 +3104,7 @@ final class WorkbenchState: ObservableObject {
         panel.allowedContentTypes = [.zip, .json, .folder]
         guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
         do {
-            _ = try installPlugin(from: selectedURL, emitStatus: true)
+            _ = try installPluginBundle(from: selectedURL, emitStatus: true)
         } catch {
             statusMessage = localization.tr("Plugin install failed: %s")
                 .replacingOccurrences(of: "%s", with: error.localizedDescription)
@@ -6743,7 +6816,7 @@ final class WorkbenchState: ObservableObject {
         )
         if isDroppedPluginBundle {
             do {
-                _ = try installPlugin(from: url, emitStatus: true)
+                _ = try installPluginBundle(from: url, emitStatus: true)
             } catch {
                 statusMessage = localization.tr("Plugin install failed: %s")
                     .replacingOccurrences(of: "%s", with: error.localizedDescription)

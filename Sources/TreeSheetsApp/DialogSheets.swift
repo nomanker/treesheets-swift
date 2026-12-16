@@ -164,7 +164,7 @@ struct WorkbenchDialogSheetView: View {
     private var minDialogWidth: CGFloat {
         switch dialog {
         case .lobsterScriptRunner: return 680
-        case .pluginManager: return 680
+        case .pluginManager: return 740
         case .quickJump: return 540
         case .customizeShortcuts: return 460
         case .editNote: return 440
@@ -1890,7 +1890,9 @@ struct WorkbenchDialogSheetView: View {
                     errorBanner = ""
                     workbench.runCommand("INSTALLPLUGIN")
                 }
+                .help(localization.tr("Install a plugin bundle (.tsplugin.zip, .tsplugin.json, folder) or backup ZIP"))
                 .accessibilityLabel(localization.tr("Install Plugin…"))
+                .accessibilityHint(localization.tr("Install a plugin bundle (.tsplugin.zip, .tsplugin.json, folder) or backup ZIP"))
                 Button(localization.tr("Reload Plugins")) {
                     errorBanner = ""
                     _ = workbench.reloadAllPlugins(emitStatus: true)
@@ -1908,6 +1910,12 @@ struct WorkbenchDialogSheetView: View {
                 .help(localization.tr("Backup all installed user plugins to a ZIP archive"))
                 .accessibilityLabel(localization.tr("Backup Plugins…"))
                 .accessibilityHint(localization.tr("Backup all installed user plugins to a ZIP archive"))
+                Button(localization.tr("Restore Backup…")) {
+                    restoreUserPluginsBackupFromManager()
+                }
+                .help(localization.tr("Restore user plugins from a backup ZIP archive"))
+                .accessibilityLabel(localization.tr("Restore Backup…"))
+                .accessibilityHint(localization.tr("Restore user plugins from a backup ZIP archive"))
                 Button(localization.tr("Open Plugins Folder…")) {
                     workbench.openPluginsFolder()
                 }
@@ -2536,6 +2544,16 @@ struct WorkbenchDialogSheetView: View {
             _ = try workbench.exportAllUserPlugins(to: nil)
         } catch {
             errorBanner = localization.tr(error.localizedDescription)
+        }
+    }
+
+    private func restoreUserPluginsBackupFromManager() {
+        errorBanner = ""
+        do {
+            _ = try workbench.restoreUserPluginsBackup(from: nil, emitStatus: true)
+        } catch {
+            errorBanner = localization.tr("Plugin install failed: %s")
+                .replacingOccurrences(of: "%s", with: error.localizedDescription)
         }
     }
 
