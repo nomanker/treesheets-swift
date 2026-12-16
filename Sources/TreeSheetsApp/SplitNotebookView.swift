@@ -315,7 +315,7 @@ private struct NotebookPaneView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        if !workbench.launchConfig.headless && workbench.settings.showSpatialDepthHUD {
+                        if !workbench.launchConfig.headless && (workbench.settings.showSpatialDepthHUD || workbench.settings.showSpatialMinimap) {
                             HierarchyOrientationHUD(
                                 workbench: workbench,
                                 localization: workbench.localization,
@@ -419,8 +419,11 @@ private struct NotebookPaneView: View {
                     .padding(.vertical, 3)
                 }
                 .onAppear {
-                    if !group.selected.isEmpty {
-                        scrollProxy.scrollTo("tab-\(group.selected)", anchor: .center)
+                    let selected = group.selected
+                    if !selected.isEmpty {
+                        DispatchQueue.main.async {
+                            scrollProxy.scrollTo("tab-\(selected)", anchor: .center)
+                        }
                     }
                 }
                 .onChange(of: group.selected) { _, nextSelected in
@@ -551,6 +554,10 @@ private struct TabNavButton: View {
 
 // MARK: - TabChipView (`Notebook.tsx` lines 47–88 & `style.css` lines 349–388)
 
+private final class TabChipWidthBox {
+    var width: CGFloat = 100
+}
+
 private struct TabChipView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
@@ -561,7 +568,7 @@ private struct TabChipView: View {
     let isFocusedPane: Bool
     let insertIndicator: TabDropPosition?
 
-    @State private var chipWidth: CGFloat = 100
+    @State private var chipWidthBox = TabChipWidthBox()
     @State private var closeHovered: Bool = false
     @State private var chipHovered: Bool = false
 
@@ -634,8 +641,8 @@ private struct TabChipView: View {
                             x: 0,
                             y: 1
                         )
-                        .onAppear { chipWidth = max(24, geo.size.width) }
-                        .onChange(of: geo.size.width) { _, w in chipWidth = max(24, w) }
+                        .onAppear { chipWidthBox.width = max(24, geo.size.width) }
+                        .onChange(of: geo.size.width) { _, w in chipWidthBox.width = max(24, w) }
                 }
                 TabMiddleClickHandler {
                     workbench.closeTabFromTabBar(doc)
@@ -662,7 +669,7 @@ private struct TabChipView: View {
                 workbench: workbench,
                 groupAnchorID: groupAnchorID,
                 targetTabID: doc.id,
-                chipWidth: chipWidth
+                chipWidthBox: chipWidthBox
             )
         )
         .contextMenu {
@@ -705,10 +712,10 @@ private struct TabChipDropDelegate: DropDelegate {
     let workbench: WorkbenchState
     let groupAnchorID: String
     let targetTabID: String
-    let chipWidth: CGFloat
+    let chipWidthBox: TabChipWidthBox
 
     private func position(for info: DropInfo) -> TabDropPosition {
-        info.location.x < (chipWidth * 0.5) ? .before : .after
+        info.location.x < (chipWidthBox.width * 0.5) ? .before : .after
     }
 
     func validateDrop(info: DropInfo) -> Bool {

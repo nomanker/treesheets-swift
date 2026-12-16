@@ -128,7 +128,9 @@ struct ToolbarView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(localization.tr("View path"))
                     .onAppear {
-                        proxy.scrollTo("crumb-active", anchor: .trailing)
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("crumb-active", anchor: .trailing)
+                        }
                     }
                     .onChange(of: activeViewSignature) { _, _ in
                         withAnimation(.easeOut(duration: 0.12)) {

@@ -2478,6 +2478,18 @@ final class AgentSocketServer {
         case "testShortcutEngine":
             var state = buildStateInspection(inspectedPath: inspectedPath)
             state["defaultShortcuts"] = AppMenuController.defaultShortcuts
+            state["customizableCommands"] = AppMenuController.customizableCommands(
+                localization: workbench.localization,
+                scriptPlugins: workbench.enabledScriptPlugins
+            ).map { entry -> [String: Any] in
+                let shortcut = workbench.effectiveShortcut(for: entry.id)
+                return [
+                    "id": entry.id,
+                    "title": entry.title,
+                    "shortcut": shortcut,
+                    "shortcutDisplay": ShortcutManager.displayString(for: shortcut)
+                ]
+            }
             if let rawCombo = args["combo"] as? String {
                 state["normalizedCombo"] = ShortcutManager.combo(rawCombo)
             }
@@ -2636,6 +2648,7 @@ final class AgentSocketServer {
                 throw TreeSheetsError.invalidDimensions("Failed to synthesize NSEvent.")
             }
 
+            let previousScriptTask = workbench.activeScriptPluginTask
             if useMonitor {
                 if let forwarded = TreeSheetsApplicationDelegate.handleMonitoredKeyDown(
                     keyEvent,
@@ -2646,6 +2659,9 @@ final class AgentSocketServer {
                 }
             } else {
                 canvas.keyDown(with: keyEvent)
+            }
+            if let spawnedTask = workbench.activeScriptPluginTask, spawnedTask != previousScriptTask {
+                await spawnedTask.value
             }
             inspectedPath = nil
 
@@ -3967,6 +3983,15 @@ final class AgentSocketServer {
             state["enabled"] = nextEnabled
             return state
 
+        case "jumpToSiblingInMinimap":
+            let childIdx = (args["childIndex"] as? NSNumber)?.intValue
+                ?? (args["index"] as? NSNumber)?.intValue
+                ?? -1
+            let jumped = workbench.jumpToSiblingCellInParentGrid(childIndex: childIdx)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["jumped"] = jumped
+            return state
+
         case "runScriptPlugin":
             guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
@@ -4101,6 +4126,7 @@ final class AgentSocketServer {
                 info["activeTransitionPluginID"] = workbench.settings.hierarchyTransitionPluginID
                 info["hierarchyTransitionDurationScale"] = durationScale
                 info["showSpatialDepthHUD"] = workbench.settings.showSpatialDepthHUD
+                info["showSpatialMinimap"] = workbench.settings.showSpatialMinimap
                 info["pluginsDirectory"] = workbench.pluginsDirectoryURL().path
                 info["transitionPlugins"] = HierarchyTransitionRegistry.shared.allPlugins.map { plugin -> [String: Any] in
                     let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
@@ -4119,7 +4145,8 @@ final class AgentSocketServer {
                     ]
                 }
                 info["scriptPlugins"] = workbench.loadedScriptPlugins.map { plugin -> [String: Any] in
-                    [
+                    let boundShortcut = workbench.effectiveShortcut(for: "pluginscript:\(plugin.id)")
+                    return [
                         "id": plugin.id,
                         "displayName": plugin.displayName,
                         "description": plugin.descriptionText,
@@ -4128,7 +4155,9 @@ final class AgentSocketServer {
                         "version": plugin.version,
                         "author": plugin.author,
                         "enabled": workbench.isScriptPluginEnabled(plugin.id),
-                        "canRun": workbench.activeDocument != nil && workbench.isScriptPluginEnabled(plugin.id)
+                        "canRun": workbench.activeDocument != nil && workbench.isScriptPluginEnabled(plugin.id),
+                        "shortcut": boundShortcut,
+                        "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
                     ]
                 }
                 let activeThemeID = workbench.activeMatchingThemePluginID
@@ -4147,6 +4176,19 @@ final class AgentSocketServer {
                 }
                 info["disabledScriptPluginIDs"] = workbench.settings.disabledScriptPluginIDs.sorted()
                 info["diagnostics"] = workbench.lastPluginLoadErrors
+            case .customizeShortcuts:
+                info["customizableCommands"] = AppMenuController.customizableCommands(
+                    localization: workbench.localization,
+                    scriptPlugins: workbench.enabledScriptPlugins
+                ).map { entry -> [String: Any] in
+                    let shortcut = workbench.effectiveShortcut(for: entry.id)
+                    return [
+                        "id": entry.id,
+                        "title": entry.title,
+                        "shortcut": shortcut,
+                        "shortcutDisplay": ShortcutManager.displayString(for: shortcut)
+                    ]
+                }
             case .about:
                 let about = workbench.aboutInfo()
                 info["name"] = about.name
@@ -4176,7 +4218,8 @@ final class AgentSocketServer {
         ]
 
         let scriptPluginsInspection: [[String: Any]] = workbench.loadedScriptPlugins.map { plugin in
-            [
+            let boundShortcut = workbench.effectiveShortcut(for: "pluginscript:\(plugin.id)")
+            return [
                 "id": plugin.id,
                 "displayName": plugin.displayName,
                 "description": plugin.descriptionText,
@@ -4186,7 +4229,9 @@ final class AgentSocketServer {
                 "version": plugin.version,
                 "author": plugin.author,
                 "enabled": workbench.isScriptPluginEnabled(plugin.id),
-                "manifestLabel": plugin.manifestLabel
+                "manifestLabel": plugin.manifestLabel,
+                "shortcut": boundShortcut,
+                "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
             ]
         }
         let disabledScriptPluginIDsSorted = workbench.settings.disabledScriptPluginIDs.sorted()
@@ -4258,6 +4303,8 @@ final class AgentSocketServer {
                 "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
                 "showSpatialDepthHUD": workbench.settings.showSpatialDepthHUD,
                 "checkedSHOWDEPTHHUD": workbench.isCommandChecked("SHOWDEPTHHUD"),
+                "showSpatialMinimap": workbench.settings.showSpatialMinimap,
+                "checkedSHOWMINIMAP": workbench.isCommandChecked("SHOWMINIMAP"),
                 "pluginsDirectory": workbench.pluginsDirectoryURL().path,
                 "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
                 "transitionPlugins": transitionPluginsInspection,
@@ -4409,6 +4456,7 @@ final class AgentSocketServer {
             "SHOWTBAR": s.showToolbar,
             "SHOWSBAR": s.showStatusBar,
             "SHOWDEPTHHUD": s.showSpatialDepthHUD,
+            "SHOWMINIMAP": s.showSpatialMinimap,
             "BOTTOMTABS": s.bottomTabs,
             "DEFAULTJPEG": s.defaultJPEG,
             "FLATCOPY": s.flatCopy
@@ -4518,6 +4566,8 @@ final class AgentSocketServer {
             "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
             "showSpatialDepthHUD": workbench.settings.showSpatialDepthHUD,
             "checkedSHOWDEPTHHUD": workbench.isCommandChecked("SHOWDEPTHHUD"),
+            "showSpatialMinimap": workbench.settings.showSpatialMinimap,
+            "checkedSHOWMINIMAP": workbench.isCommandChecked("SHOWMINIMAP"),
             "pluginsDirectory": workbench.pluginsDirectoryURL().path,
             "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
             "transitionPlugins": transitionPluginsInspection,

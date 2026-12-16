@@ -847,6 +847,7 @@ struct WorkbenchTextField: NSViewRepresentable {
         }
 
         func controlTextDidBeginEditing(_ obj: Notification) {
+            guard !isUpdatingProgrammatically else { return }
             parent.onFocusChange?(true)
             if let tf = obj.object as? NSTextField,
                let editor = tf.currentEditor() as? NSTextView {
@@ -871,6 +872,7 @@ struct WorkbenchTextField: NSViewRepresentable {
         }
 
         func controlTextDidEndEditing(_ obj: Notification) {
+            guard !isUpdatingProgrammatically else { return }
             parent.onFocusChange?(false)
         }
 
@@ -951,7 +953,8 @@ struct WorkbenchTextField: NSViewRepresentable {
         tf.isEnabled = !isDisabled
         tf.setAccessibilityLabel(accessibilityLabelText)
         tf.onFocusChanged = { [weak coordinator = context.coordinator] focused in
-            coordinator?.parent.onFocusChange?(focused)
+            guard let coordinator, !coordinator.isUpdatingProgrammatically else { return }
+            coordinator.parent.onFocusChange?(focused)
         }
         return tf
     }
@@ -967,22 +970,39 @@ struct WorkbenchTextField: NSViewRepresentable {
         if !(editor?.hasMarkedText() ?? false), (nsView.stringValue != text || caretRequested) {
             context.coordinator.isUpdatingProgrammatically = true
             nsView.stringValue = text
-            let activeEditor: NSTextView?
-            if caretRequested, nsView.currentEditor() == nil, let win = nsView.window, !isDisabled {
-                win.makeFirstResponder(nsView)
-                activeEditor = nsView.currentEditor() as? NSTextView
-            } else {
-                activeEditor = editor
-            }
-            if let activeEditor {
+            let maxLoc = (text as NSString).length
+            let targetLoc = caretRequested
+                ? max(0, min(maxLoc, applyCaretUTF16 ?? maxLoc))
+                : maxLoc
+            if let activeEditor = editor {
                 if activeEditor.string != text {
                     activeEditor.string = text
                 }
-                let maxLoc = (text as NSString).length
-                let targetLoc = caretRequested
-                    ? max(0, min(maxLoc, applyCaretUTF16 ?? maxLoc))
-                    : maxLoc
                 activeEditor.setSelectedRange(NSRange(location: targetLoc, length: 0))
+            } else if caretRequested, !isDisabled {
+                let requestedCaretToken = applyCaretToken
+                let desiredText = text
+                let coordinator = context.coordinator
+                DispatchQueue.main.async { [weak nsView, weak coordinator] in
+                    guard let tf = nsView,
+                          let coordinator,
+                          coordinator.lastAppliedCaretToken == requestedCaretToken,
+                          !tf.isHidden,
+                          tf.isEnabled,
+                          let win = tf.window else {
+                        return
+                    }
+                    if tf.currentEditor() == nil {
+                        win.makeFirstResponder(tf)
+                    }
+                    if let activeEditor = tf.currentEditor() as? NSTextView {
+                        if activeEditor.string != desiredText {
+                            activeEditor.string = desiredText
+                        }
+                        let clampedLoc = max(0, min((desiredText as NSString).length, targetLoc))
+                        activeEditor.setSelectedRange(NSRange(location: clampedLoc, length: 0))
+                    }
+                }
             }
             if caretRequested {
                 context.coordinator.lastAppliedCaretToken = applyCaretToken
@@ -991,25 +1011,29 @@ struct WorkbenchTextField: NSViewRepresentable {
         }
 
         if shouldRequestFocus && !isDisabled && context.coordinator.lastAppliedFocusToken != focusToken {
-            context.coordinator.lastAppliedFocusToken = focusToken
-            focusAndSelect(nsView)
+            let requestedToken = focusToken
+            context.coordinator.lastAppliedFocusToken = requestedToken
+            focusAndSelect(nsView, coordinator: context.coordinator, requestedToken: requestedToken)
         }
     }
 
-    private func focusAndSelect(_ textField: PlainWorkbenchNSTextField) {
-        if let win = textField.window {
-            if textField.currentEditor() == nil {
-                win.makeFirstResponder(textField)
+    private func focusAndSelect(_ textField: PlainWorkbenchNSTextField, coordinator: Coordinator, requestedToken: Int) {
+        // Always defer `makeFirstResponder` / `selectText` out of SwiftUI's `updateNSView` AttributeGraph pass
+        // so synchronous `becomeFirstResponder` / `controlTextDidEndEditing` callbacks never create a state/layout cycle.
+        DispatchQueue.main.async { [weak textField, weak coordinator] in
+            guard let tf = textField,
+                  let coordinator,
+                  coordinator.lastAppliedFocusToken == requestedToken,
+                  coordinator.parent.shouldRequestFocus,
+                  !tf.isHidden,
+                  tf.isEnabled,
+                  let win = tf.window else {
+                return
             }
-            textField.selectText(nil)
-        } else {
-            DispatchQueue.main.async { [weak textField] in
-                guard let tf = textField, !tf.isHidden, tf.isEnabled, let win = tf.window else { return }
-                if tf.currentEditor() == nil {
-                    win.makeFirstResponder(tf)
-                }
-                tf.selectText(nil)
+            if tf.currentEditor() == nil {
+                win.makeFirstResponder(tf)
             }
+            tf.selectText(nil)
         }
     }
 }

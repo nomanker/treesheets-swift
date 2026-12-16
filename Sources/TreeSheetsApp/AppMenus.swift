@@ -170,7 +170,10 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "HELP_OP_REF": "CTRL+ALT+F1"
     ]
 
-    static func customizableCommands(localization: AppLocalization) -> [(id: String, title: String)] {
+    static func customizableCommands(
+        localization: AppLocalization,
+        scriptPlugins: [ScriptPlugin] = []
+    ) -> [(id: String, title: String)] {
         let pairs: [(String, String)] = [
             ("NEW", "New"),
             ("OPEN", "Open…"),
@@ -228,7 +231,13 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             ("SPLITHORIZONTAL", "Split Pane Right"),
             ("SPLITVERTICAL", "Split Pane Down")
         ]
-        return pairs.map { ($0.0, localization.tr($0.1)) }
+        var result = pairs.map { ($0.0, localization.tr($0.1)) }
+        let pluginFormat = localization.tr("Plugin: %s")
+        for plugin in scriptPlugins {
+            let title = pluginFormat.replacingOccurrences(of: "%s", with: plugin.displayName)
+            result.append(("pluginscript:\(plugin.id)", title))
+        }
+        return result
     }
 
     init(workbench: WorkbenchState, managesMainMenuBar: Bool = true) {
@@ -346,7 +355,11 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                 let shortcut = workbench.effectiveShortcut(for: cmd)
                 if !shortcut.isEmpty {
                     dict["shortcut"] = shortcut
+                    dict["shortcutDisplay"] = ShortcutManager.displayString(for: shortcut)
                 }
+            }
+            if !mi.keyEquivalent.isEmpty {
+                dict["keyEquivalent"] = mi.keyEquivalent
             }
             if let sub = mi.submenu {
                 dict["items"] = serializeMenuItems(sub, controller: controller, workbench: workbench)
@@ -410,7 +423,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
     ]
 
     private static let globalOptionToggleCommands: Set<String> = [
-        "SHOWTBAR", "SHOWSBAR", "SHOWDEPTHHUD", "BOTTOMTABS", "CENTERED", "THINSELC",
+        "SHOWTBAR", "SHOWSBAR", "SHOWDEPTHHUD", "SHOWMINIMAP", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
         "FULLSCREEN", "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
         "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINCLOSE", "MINIMIZEONCLOSE",
@@ -665,7 +678,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "STYLEGRID", "STYLEBUBBLE", "STYLELINE", "GS", "BS", "LS",
         "V_GS", "V_BS", "V_LS", "H_GS", "H_BS", "H_LS",
         "ORIENTATION", "TEXTGRID", "TOGGLECHECK", "HYPERLINK", "EDITNOTE",
-        "SHOWTBAR", "SHOWSBAR", "SHOWDEPTHHUD", "BOTTOMTABS", "CENTERED", "THINSELC",
+        "SHOWTBAR", "SHOWSBAR", "SHOWDEPTHHUD", "SHOWMINIMAP", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
         "FULLSCREEN", "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
         "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINCLOSE", "MINIMIZEONCLOSE",
@@ -1225,6 +1238,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(item("Show Spatial Depth HUD", command: "SHOWDEPTHHUD"))
+        menu.addItem(item("Show Spatial Minimap", command: "SHOWMINIMAP"))
         menu.addItem(.separator())
         menu.addItem(item("Manage Plugins…", command: "MANAGEPLUGINS"))
         menu.addItem(item("Install Plugin…", command: "INSTALLPLUGIN"))
@@ -1356,8 +1370,15 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         if !pluginScripts.isEmpty {
             menu.addItem(.separator())
             for plugin in pluginScripts {
-                let mi = item(plugin.displayName, command: "pluginscript:\(plugin.id)", verbatimTitle: true)
-                mi.toolTip = plugin.descriptionText
+                let cmdID = "pluginscript:\(plugin.id)"
+                let effective = workbench.effectiveShortcut(for: cmdID)
+                let mi = item(plugin.displayName, command: cmdID, verbatimTitle: true)
+                if !effective.isEmpty && !ShortcutManager.shouldBindOnMainMenuItem(for: effective) {
+                    let badge = ShortcutManager.displayString(for: effective)
+                    mi.toolTip = plugin.descriptionText.isEmpty ? badge : "\(plugin.descriptionText) (\(badge))"
+                } else {
+                    mi.toolTip = plugin.descriptionText
+                }
                 menu.addItem(mi)
             }
         }

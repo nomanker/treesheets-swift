@@ -204,26 +204,41 @@ struct FormatInspectorView: View {
                                     applyCaretUTF16: formulaApplyCaretUTF16,
                                     applyCaretToken: formulaApplyCaretToken,
                                     onFocusChange: { isFocused in
-                                        formulaFocused = isFocused
+                                        if formulaFocused != isFocused {
+                                            formulaFocused = isFocused
+                                        }
                                         if isFocused {
                                             if workbench.activeInspectorPicker != nil {
                                                 workbench.activeInspectorPicker = nil
                                             }
                                             formulaAutocomplete.reset(availableNames: computeFormulaAvailableNames())
-                                            formulaCaretUTF16 = (formulaDraft as NSString).length
+                                            let nextLen = (formulaDraft as NSString).length
+                                            if formulaCaretUTF16 != nextLen {
+                                                formulaCaretUTF16 = nextLen
+                                            }
                                             formulaAutocomplete.update(
                                                 text: formulaDraft,
-                                                caretUTF16: formulaCaretUTF16,
+                                                caretUTF16: nextLen,
                                                 isFocused: true,
                                                 isComposing: false,
                                                 resetDismissed: true
                                             )
                                         } else {
-                                            shouldFocusFormula = false
-                                            formulaAutocomplete.suggestions = []
-                                            formulaAutocomplete.selectedIndex = nil
-                                            formulaAutocomplete.dismissed = false
-                                            hoveredCompletionIndex = nil
+                                            if shouldFocusFormula {
+                                                shouldFocusFormula = false
+                                            }
+                                            if !formulaAutocomplete.suggestions.isEmpty {
+                                                formulaAutocomplete.suggestions = []
+                                            }
+                                            if formulaAutocomplete.selectedIndex != nil {
+                                                formulaAutocomplete.selectedIndex = nil
+                                            }
+                                            if formulaAutocomplete.dismissed {
+                                                formulaAutocomplete.dismissed = false
+                                            }
+                                            if hoveredCompletionIndex != nil {
+                                                hoveredCompletionIndex = nil
+                                            }
                                             syncDrafts()
                                         }
                                     },
@@ -461,12 +476,24 @@ struct FormatInspectorView: View {
     }
 
     private func syncDrafts() {
-        formulaDraft = workbench.activeDocument?.one?.text ?? ""
-        formulaCaretUTF16 = (formulaDraft as NSString).length
+        let nextText = workbench.activeDocument?.one?.text ?? ""
+        if formulaDraft != nextText {
+            formulaDraft = nextText
+        }
+        let nextCaret = (nextText as NSString).length
+        if formulaCaretUTF16 != nextCaret {
+            formulaCaretUTF16 = nextCaret
+        }
         if !formulaFocused {
-            formulaAutocomplete.suggestions = []
-            formulaAutocomplete.selectedIndex = nil
-            formulaAutocomplete.dismissed = false
+            if !formulaAutocomplete.suggestions.isEmpty {
+                formulaAutocomplete.suggestions = []
+            }
+            if formulaAutocomplete.selectedIndex != nil {
+                formulaAutocomplete.selectedIndex = nil
+            }
+            if formulaAutocomplete.dismissed {
+                formulaAutocomplete.dismissed = false
+            }
         }
     }
 

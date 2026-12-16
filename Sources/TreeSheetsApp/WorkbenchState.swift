@@ -183,6 +183,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var hierarchyTransitionDurationScale: Double = HierarchyTransitionSpeedPreset.defaultDurationScale
     /// Controls visibility of the interactive Spatial Depth HUD (`HierarchyOrientationHUD`) over the canvas (`SHOWDEPTHHUD`).
     var showSpatialDepthHUD: Bool = true
+    /// Controls visibility of the interactive Spatial Context Minimap card over zoomed canvas panes (`SHOWMINIMAP`).
+    var showSpatialMinimap: Bool = true
     /// Disabled drop-in `"kind": "script"` plugin IDs persisted across sessions without deleting files.
     var disabledScriptPluginIDs: Set<String> = []
     var cellColor: UInt32 = 0xffffff
@@ -258,6 +260,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let v = boolVal("showToolbar", "toolbar") { result.showToolbar = v }
         if let v = boolVal("showStatusBar", "statusbar") { result.showStatusBar = v }
         if let v = boolVal("showSpatialDepthHUD", "SHOWDEPTHHUD") { result.showSpatialDepthHUD = v }
+        if let v = boolVal("showSpatialMinimap", "SHOWMINIMAP") { result.showSpatialMinimap = v }
         if let v = boolVal("bottomTabs") { result.bottomTabs = v }
         if let v = strVal("languagePreference", "lang") { result.languagePreference = v }
         if let v = intVal("defaultColumnWidth", "defaultWidth") { result.defaultColumnWidth = max(1, min(1000, v)) }
@@ -1109,6 +1112,8 @@ final class WorkbenchState: ObservableObject {
     private(set) var lastExportedPluginArchiveURL: URL? = nil
     /// Records the last transition plugin ID previewed via `previewTransitionPlugin(id:)`.
     private(set) var lastPreviewedTransitionPluginID: String? = nil
+    /// Tracks the in-flight async task spawned when a `pluginscript:<id>` command is triggered via menu or keyboard shortcut.
+    private(set) var activeScriptPluginTask: Task<Void, Never>? = nil
 
     var isPluginDirectoryWatcherRunning: Bool {
         pluginDirectoryWatcher?.isRunning ?? false
@@ -1625,7 +1630,14 @@ final class WorkbenchState: ObservableObject {
     /// Resolves a normalized keystroke combo (`ShortcutManager.shortcut(from: event)`) to a workbench command ID (`main.tsx` lines 90–95).
     func resolveCommand(forNormalizedShortcut keyCombo: String) -> String? {
         guard !keyCombo.isEmpty else { return nil }
-        if let customHit = settings.shortcuts.first(where: { !$0.value.isEmpty && ShortcutManager.combo($0.value) == keyCombo })?.key {
+        if let customHit = settings.shortcuts.first(where: { cmdID, bound in
+            guard !bound.isEmpty && ShortcutManager.combo(bound) == keyCombo else { return false }
+            if cmdID.hasPrefix("pluginscript:") {
+                let pluginID = String(cmdID.dropFirst("pluginscript:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return loadedScriptPlugins.contains(where: { $0.id == pluginID }) && isScriptPluginEnabled(pluginID)
+            }
+            return true
+        })?.key {
             return customHit
         }
         let extraDefaults: [String: String] = [
@@ -1646,6 +1658,54 @@ final class WorkbenchState: ObservableObject {
             }
         }
         return nil
+    }
+
+    // MARK: - Spatial Context Minimap Navigation
+
+    /// Jumps from the currently zoomed subgrid (`doc.doc.view.count > 0`) to a sibling cell `childIndex`
+    /// in the enclosing parent grid (`parentPath = Array(doc.doc.view.dropLast())`):
+    /// - If the target sibling owns a subgrid (`grid != nil` with cells), switches `doc.doc.view` directly
+    ///   to `parentPath + [childIndex]` (triggering our 120Hz Metal lateral transition) and selects its first cell.
+    /// - If the target sibling has no subgrid (leaf cell), zooms out to `parentPath` and selects that sibling cell cleanly.
+    /// - Returns `false` (safe no-op) on root Overview (`doc.doc.view.isEmpty`) or out-of-bounds `childIndex`.
+    @discardableResult
+    func jumpToSiblingCellInParentGrid(childIndex: Int, in document: SheetDocument? = nil) -> Bool {
+        guard let doc = document ?? activeDocument else { return false }
+        guard !doc.doc.view.isEmpty else { return false }
+        let parentPath = Array(doc.doc.view.dropLast())
+        guard let parentGrid = doc.doc.cell(at: parentPath)?.grid,
+              parentGrid.cols > 0,
+              childIndex >= 0,
+              childIndex < parentGrid.cells.count else {
+            return false
+        }
+
+        if activeDocument?.id != doc.id {
+            activateDocument(doc, focusCanvas: false)
+        }
+
+        doc.finish()
+        let targetPath = parentPath + [childIndex]
+        let targetCell = parentGrid.cells[childIndex]
+
+        if let subgrid = targetCell.grid, subgrid.cols > 0, subgrid.rows > 0, !subgrid.cells.isEmpty {
+            if doc.doc.view != targetPath {
+                doc.doc.view = targetPath
+                doc.anchor = nil
+                doc.choose(GridSelection(grid: targetPath, x: 0, y: 0, w: 1, h: 1))
+            }
+        } else {
+            doc.doc.view = parentPath
+            doc.anchor = nil
+            let x = childIndex % parentGrid.cols
+            let y = childIndex / parentGrid.cols
+            doc.choose(GridSelection(grid: parentPath, x: x, y: y, w: 1, h: 1))
+        }
+
+        syncLinkedViews(from: doc)
+        bumpRevision(persistSession: true)
+        focusActiveCanvas()
+        return true
     }
 
     // MARK: - Startup, Session & Directories
@@ -5301,6 +5361,7 @@ final class WorkbenchState: ObservableObject {
         case "SHOWTBAR": return p.showToolbar
         case "SHOWSBAR": return p.showStatusBar
         case "SHOWDEPTHHUD": return p.showSpatialDepthHUD
+        case "SHOWMINIMAP": return p.showSpatialMinimap
         case "BOTTOMTABS": return p.bottomTabs
         case "CENTERED": return p.viewOptions.centered
         case "THINSELC": return p.viewOptions.thin
@@ -6004,7 +6065,7 @@ final class WorkbenchState: ObservableObject {
                     localization.tr("Script file not found: %s").replacingOccurrences(of: "%s", with: plugin.scriptFile)
                 )
             }
-            Task { @MainActor in
+            activeScriptPluginTask = Task { @MainActor in
                 do {
                     _ = try await self.runScriptPlugin(id: plugin.id)
                 } catch {
@@ -6950,6 +7011,7 @@ final class WorkbenchState: ObservableObject {
             guard !isFullScreen else { return true }
             settings.showStatusBar.toggle()
         case "SHOWDEPTHHUD": settings.showSpatialDepthHUD.toggle()
+        case "SHOWMINIMAP": settings.showSpatialMinimap.toggle()
         case "BOTTOMTABS": settings.bottomTabs.toggle()
         case "CENTERED":
             // `upstream/src/tsframe.h:1848-1856` (`A_CENTERED`): reset scroll/overscroll anchor across open canvases and refresh.

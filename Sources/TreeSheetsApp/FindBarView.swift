@@ -60,7 +60,9 @@ struct FindBarView: View {
                                 shouldRequestFocus: targetField == .search,
                                 onFocusChange: { isFocused in
                                     if isFocused {
-                                        focusedField = .search
+                                        if focusedField != .search {
+                                            focusedField = .search
+                                        }
                                     } else if focusedField == .search {
                                         focusedField = nil
                                     }
@@ -182,7 +184,9 @@ struct FindBarView: View {
                                     shouldRequestFocus: targetField == .replace,
                                     onFocusChange: { isFocused in
                                         if isFocused {
-                                            focusedField = .replace
+                                            if focusedField != .replace {
+                                                focusedField = .replace
+                                            }
                                         } else if focusedField == .replace {
                                             focusedField = nil
                                         }

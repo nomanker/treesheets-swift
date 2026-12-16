@@ -24,6 +24,8 @@ struct HierarchyOrientationHUD: View {
     @State private var toastCrumbs: [Crumb] = []
     @State private var toastDepth: Int = 0
     @State private var hideTask: Task<Void, Never>? = nil
+    @State private var hoveredMinimapCellIndex: Int? = nil
+    @State private var hoveredParentHeader: Bool = false
 
     private var currentViewPath: CellPath {
         document.doc.view
@@ -71,11 +73,13 @@ struct HierarchyOrientationHUD: View {
     var body: some View {
         let _ = workbench.revisionToken
         let depth = currentViewPath.count
-        let crumbs = buildCrumbs(for: currentViewPath)
+        let showDepthHUD = workbench.settings.showSpatialDepthHUD
+        let showMinimap = !workbench.launchConfig.headless && workbench.settings.showSpatialMinimap && depth > 0
+        let crumbs = (showDepthHUD || showMinimap) ? buildCrumbs(for: currentViewPath) : []
 
         ZStack(alignment: .top) {
             // 1. Persistent unobtrusive top-left depth anchor pill when zoomed into a sub-level (`depth > 0`)
-            if depth > 0 {
+            if showDepthHUD && depth > 0 {
                 HStack {
                     zoomedDepthAnchorPill(depth: depth, crumbs: crumbs)
                     Spacer()
@@ -86,7 +90,7 @@ struct HierarchyOrientationHUD: View {
             }
 
             // 2. Transient top-center spatial trail banner on every hierarchy zoom (never blocks clicks/drags)
-            if toastVisible {
+            if showDepthHUD && toastVisible {
                 spatialTransitionToast
                     .padding(.top, 12)
                     .allowsHitTesting(false)
@@ -96,6 +100,20 @@ struct HierarchyOrientationHUD: View {
                             removal: .opacity
                         )
                     )
+            }
+
+            // 3. Interactive bottom-right Spatial Context Minimap card (`SHOWMINIMAP`, only when zoomed `depth > 0`)
+            if showMinimap {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        spatialContextMinimapCard(depth: depth, crumbs: crumbs)
+                    }
+                }
+                .padding(.trailing, 12)
+                .padding(.bottom, 12)
+                .transition(.scale(scale: 0.94, anchor: .bottomTrailing).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -114,8 +132,9 @@ struct HierarchyOrientationHUD: View {
                 lastDocID = nextDocID
                 lastViewPath = nextPath
             }
-            // Only show transition banner when switching hierarchy levels within the SAME document.
-            guard nextDocID == lastDocID, nextPath != lastViewPath else { return }
+            hoveredMinimapCellIndex = nil
+            // Only show transition banner when Spatial Depth HUD is enabled and switching hierarchy levels within the SAME document.
+            guard workbench.settings.showSpatialDepthHUD, nextDocID == lastDocID, nextPath != lastViewPath else { return }
 
             let dir: HierarchyTransitionDirection
             if nextPath.count > lastViewPath.count && nextPath.starts(with: lastViewPath) {
@@ -285,5 +304,142 @@ struct HierarchyOrientationHUD: View {
                 .strokeBorder(WorkbenchPalette.accent.opacity(0.24), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 3)
+    }
+
+    // MARK: - Interactive Spatial Context Minimap (`SHOWMINIMAP`, ~148×104pt bottom-right card)
+
+    @ViewBuilder
+    private func spatialContextMinimapCard(depth: Int, crumbs: [Crumb]) -> some View {
+        let parentPath = Array(currentViewPath.dropLast())
+        if let currentChildIdx = currentViewPath.last,
+           let parentGrid = document.doc.cell(at: parentPath)?.grid,
+           parentGrid.cols > 0,
+           parentGrid.rows > 0,
+           !parentGrid.cells.isEmpty {
+            let totalCols = parentGrid.cols
+            let totalRows = parentGrid.rows
+            let maxBlocks = 12
+            let visibleCols = min(totalCols, maxBlocks)
+            let visibleRows = min(totalRows, maxBlocks)
+            let curCol = currentChildIdx % totalCols
+            let curRow = currentChildIdx / totalCols
+            let colStart = max(0, min(totalCols - visibleCols, curCol - visibleCols / 2))
+            let rowStart = max(0, min(totalRows - visibleRows, curRow - visibleRows / 2))
+            let parentTitle = (crumbs.count >= 2 ? crumbs[crumbs.count - 2].title : localization.tr("Overview"))
+            let evaluated = document.evaluatedFormulas(variables: workbench.variables(for: document))
+
+            VStack(spacing: 5) {
+                // Clickable parent header bar (`↑ <Parent Title>`) -> zoom back out into enclosing parent grid
+                Button {
+                    jumpToDepth(max(0, depth - 1))
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("↑")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(WorkbenchPalette.accent)
+                        Text(parentTitle)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(WorkbenchPalette.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 2)
+                        Text("\(curRow + 1),\(curCol + 1)")
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(WorkbenchPalette.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(hoveredParentHeader ? WorkbenchPalette.accent.opacity(0.14) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveredParentHeader = hovering
+                }
+                .help("\(localization.tr("Zoom Out")): \(parentTitle)")
+
+                // Miniature enclosing parent grid (`visibleCols × visibleRows`, capped at 12×12)
+                VStack(spacing: 2) {
+                    ForEach(0..<visibleRows, id: \.self) { rOffset in
+                        let r = rowStart + rOffset
+                        HStack(spacing: 2) {
+                            ForEach(0..<visibleCols, id: \.self) { cOffset in
+                                let c = colStart + cOffset
+                                let idx = r * totalCols + c
+                                if idx >= 0 && idx < parentGrid.cells.count {
+                                    let cell = parentGrid.cells[idx]
+                                    let isCurrent = (idx == currentChildIdx)
+                                    let hasSubgrid = (cell.grid != nil && !(cell.grid?.cells.isEmpty ?? true))
+                                    let isHovered = (hoveredMinimapCellIndex == idx)
+                                    let cellPath = parentPath + [idx]
+                                    let rawText = (evaluated[cellPath] ?? cell.text)
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let firstLine = rawText.components(separatedBy: .newlines).first ?? ""
+                                    let fallbackLabel = localization.tr("Cell (%c, %r)")
+                                        .replacingOccurrences(of: "%c", with: "\(c + 1)")
+                                        .replacingOccurrences(of: "%r", with: "\(r + 1)")
+                                    let tooltipText = firstLine.isEmpty ? fallbackLabel : firstLine
+
+                                    Button {
+                                        workbench.jumpToSiblingCellInParentGrid(childIndex: idx, in: document)
+                                    } label: {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 2.5)
+                                                .fill(
+                                                    isCurrent
+                                                        ? WorkbenchPalette.accent
+                                                        : (hasSubgrid
+                                                            ? WorkbenchPalette.accent.opacity(isHovered ? 0.36 : 0.20)
+                                                            : WorkbenchPalette.secondary.opacity(isHovered ? 0.26 : 0.12))
+                                                )
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 2.5)
+                                                        .strokeBorder(
+                                                            isCurrent
+                                                                ? Color.white.opacity(0.65)
+                                                                : (isHovered ? WorkbenchPalette.accent.opacity(0.75) : Color.clear),
+                                                            lineWidth: isCurrent ? 1 : 0.75
+                                                        )
+                                                )
+
+                                            if hasSubgrid && !isCurrent {
+                                                Circle()
+                                                    .fill(WorkbenchPalette.accent.opacity(0.85))
+                                                    .frame(width: 3.5, height: 3.5)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onHover { hovering in
+                                        if hovering {
+                                            hoveredMinimapCellIndex = idx
+                                        } else if hoveredMinimapCellIndex == idx {
+                                            hoveredMinimapCellIndex = nil
+                                        }
+                                    }
+                                    .help(tooltipText)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: 132, height: 68)
+            }
+            .padding(8)
+            .frame(width: 148, height: 104)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(WorkbenchPalette.accent.opacity(0.24), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.11), radius: 8, x: 0, y: 2)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(localization.tr("Show Spatial Minimap"))
+        }
     }
 }

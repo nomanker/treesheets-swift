@@ -742,7 +742,10 @@ struct WorkbenchDialogSheetView: View {
             }
 
         case .customizeShortcuts:
-            let commands = AppMenuController.customizableCommands(localization: localization)
+            let commands = AppMenuController.customizableCommands(
+                localization: localization,
+                scriptPlugins: workbench.enabledScriptPlugins
+            )
             Text(localization.tr("Customize Shortcuts…"))
                 .font(.headline)
 
@@ -1091,7 +1094,7 @@ struct WorkbenchDialogSheetView: View {
                             }
                         }
 
-                        HStack(alignment: .center, spacing: 10) {
+                        HStack(alignment: .center, spacing: 16) {
                             Toggle(
                                 localization.tr("Show Spatial Depth HUD"),
                                 isOn: Binding(
@@ -1099,6 +1102,21 @@ struct WorkbenchDialogSheetView: View {
                                     set: { desired in
                                         if workbench.settings.showSpatialDepthHUD != desired {
                                             workbench.runCommand("SHOWDEPTHHUD")
+                                        }
+                                    }
+                                )
+                            )
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(.caption)
+
+                            Toggle(
+                                localization.tr("Show Spatial Minimap"),
+                                isOn: Binding(
+                                    get: { workbench.settings.showSpatialMinimap },
+                                    set: { desired in
+                                        if workbench.settings.showSpatialMinimap != desired {
+                                            workbench.runCommand("SHOWMINIMAP")
                                         }
                                     }
                                 )
@@ -1247,6 +1265,8 @@ struct WorkbenchDialogSheetView: View {
                                 ForEach(scriptPlugins) { plugin in
                                     let isEnabled = workbench.isScriptPluginEnabled(plugin.id)
                                     let canRun = workbench.activeDocument != nil && isEnabled && !isRunningScript
+                                    let boundShortcut = workbench.effectiveShortcut(for: "pluginscript:\(plugin.id)")
+                                    let shortcutBadge = ShortcutManager.displayString(for: boundShortcut)
 
                                     HStack(alignment: .center, spacing: 10) {
                                         VStack(alignment: .leading, spacing: 3) {
@@ -1256,6 +1276,9 @@ struct WorkbenchDialogSheetView: View {
                                                     .foregroundStyle(isEnabled ? WorkbenchPalette.text : WorkbenchPalette.secondary)
                                                 if !plugin.version.isEmpty {
                                                     pluginBadge("v\(plugin.version)", tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
+                                                }
+                                                if !shortcutBadge.isEmpty {
+                                                    pluginBadge(shortcutBadge, tint: WorkbenchPalette.accent, fill: WorkbenchPalette.tint)
                                                 }
                                                 if !plugin.author.isEmpty {
                                                     Text("\(localization.tr("by")) \(plugin.author)")
