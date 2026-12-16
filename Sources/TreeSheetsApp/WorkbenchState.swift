@@ -1713,17 +1713,20 @@ final class WorkbenchState: ObservableObject {
         }
 
         doc.finish()
+        let previousView = doc.doc.view
         let targetPath = parentPath + [childIndex]
         let targetCell = parentGrid.cells[childIndex]
 
         if let subgrid = targetCell.grid, subgrid.cols > 0, subgrid.rows > 0, !subgrid.cells.isEmpty {
             if doc.doc.view != targetPath {
                 doc.doc.view = targetPath
+                doc.recordViewHistoryTransition(from: previousView)
                 doc.anchor = nil
                 doc.choose(GridSelection(grid: targetPath, x: 0, y: 0, w: 1, h: 1))
             }
         } else {
             doc.doc.view = parentPath
+            doc.recordViewHistoryTransition(from: previousView)
             doc.anchor = nil
             let x = childIndex % parentGrid.cols
             let y = childIndex / parentGrid.cols
@@ -1989,7 +1992,11 @@ final class WorkbenchState: ObservableObject {
             }
         }
 
+        let previousView = targetDoc.doc.view
         targetDoc.doc.view = targetPath
+        if targetPath != previousView {
+            targetDoc.recordViewHistoryTransition(from: previousView)
+        }
 
         let preserveSelection: Bool = {
             guard let sel = targetDoc.doc.selection,
@@ -2014,6 +2021,38 @@ final class WorkbenchState: ObservableObject {
             activeDialog = nil
         }
 
+        syncLinkedViews(from: targetDoc)
+        bumpRevision(persistSession: true)
+        focusActiveCanvas()
+        return true
+    }
+
+    // MARK: - Browser-Style Hierarchy View History (`VIEWBACK` / `VIEWFORWARD`)
+
+    /// Navigates backward through the active (or specified) document's view-history stack (`VIEWBACK` / `⌘[`),
+    /// triggering the 120Hz Metal GPU hierarchy transition and preserving focus on `MetalCanvasView`.
+    @discardableResult
+    func navigateViewBack(in doc: SheetDocument? = nil) -> Bool {
+        guard let targetDoc = doc ?? activeDocument else { return false }
+        guard targetDoc.navigateViewBack() else { return false }
+        if activeDocument?.id != targetDoc.id {
+            activateDocument(targetDoc, focusCanvas: false)
+        }
+        syncLinkedViews(from: targetDoc)
+        bumpRevision(persistSession: true)
+        focusActiveCanvas()
+        return true
+    }
+
+    /// Navigates forward through the active (or specified) document's view-history stack (`VIEWFORWARD` / `⌘]`),
+    /// triggering the 120Hz Metal GPU hierarchy transition and preserving focus on `MetalCanvasView`.
+    @discardableResult
+    func navigateViewForward(in doc: SheetDocument? = nil) -> Bool {
+        guard let targetDoc = doc ?? activeDocument else { return false }
+        guard targetDoc.navigateViewForward() else { return false }
+        if activeDocument?.id != targetDoc.id {
+            activateDocument(targetDoc, focusCanvas: false)
+        }
         syncLinkedViews(from: targetDoc)
         bumpRevision(persistSession: true)
         focusActiveCanvas()
@@ -6732,6 +6771,12 @@ final class WorkbenchState: ObservableObject {
         case "QUICKJUMP":
             doc.finish()
             activeDialog = .quickJump
+            return
+        case "VIEWBACK":
+            _ = navigateViewBack(in: doc)
+            return
+        case "VIEWFORWARD":
+            _ = navigateViewForward(in: doc)
             return
         case "NEXTFILE", "PREVFILE":
             cycleTabs(delta: (id == "NEXTFILE") ? 1 : -1)

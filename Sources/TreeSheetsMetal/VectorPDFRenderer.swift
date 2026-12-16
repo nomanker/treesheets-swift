@@ -527,7 +527,11 @@ public enum TreeSheetsVectorPDFRenderer {
                             label: link.target,
                             evaluated: formulaResults
                         ) {
-                            resolvedDest = pathDestinationName(matched.path)
+                            // `upstream/src/document.h:2039`: only link targets currently inside the exported view.
+                            let candidateDest = pathDestinationName(matched.path)
+                            if registeredDestinations.contains(candidateDest) {
+                                resolvedDest = candidateDest
+                            }
                         }
                         if resolvedDest == nil {
                             if registeredDestinations.contains(link.target) {

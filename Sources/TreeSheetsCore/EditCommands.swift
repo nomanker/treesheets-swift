@@ -143,6 +143,16 @@ public enum TreeSheetsEditCommands {
             _ = d.zoom(dir)
             options.message(dir > 0 ? "Zoomed in." : "Zoomed out.")
             return true
+        case "VIEWBACK":
+            if d.navigateViewBack() {
+                options.message("Navigated back in view history.")
+            }
+            return true
+        case "VIEWFORWARD":
+            if d.navigateViewForward() {
+                options.message("Navigated forward in view history.")
+            }
+            return true
         case "CLRVIEW":
             d.change {
                 func clearViews(in cell: inout Cell) {

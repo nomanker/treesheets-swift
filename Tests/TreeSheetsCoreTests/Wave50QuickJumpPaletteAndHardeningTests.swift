@@ -33,49 +33,7 @@ final class Wave50QuickJumpPaletteAndHardeningTests: XCTestCase {
         }
 
         func sendRaw(_ payload: [String: Any]) throws -> [String: Any] {
-            var addr = sockaddr_un()
-            addr.sun_family = sa_family_t(AF_UNIX)
-            let pathBytes = Array(socketPath.utf8CString)
-            let cap = MemoryLayout.size(ofValue: addr.sun_path)
-            withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-                ptr.withMemoryRebound(to: CChar.self, capacity: cap) { dst in
-                    for (idx, b) in pathBytes.enumerated() where idx < cap {
-                        dst[idx] = b
-                    }
-                }
-            }
-
-            let connectDeadline = Date().addingTimeInterval(0.25)
-            var connectedFD: Int32 = -1
-            var lastConnectErrno: Int32 = 0
-            while true {
-                let attemptFD = socket(AF_UNIX, SOCK_STREAM, 0)
-                guard attemptFD >= 0 else {
-                    throw NSError(domain: "AgentClient", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "socket() failed"])
-                }
-                let rc = withUnsafePointer(to: &addr) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-                        Darwin.connect(attemptFD, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-                    }
-                }
-                if rc == 0 {
-                    connectedFD = attemptFD
-                    break
-                }
-                lastConnectErrno = errno
-                Darwin.close(attemptFD)
-                let isTransient = (lastConnectErrno == ECONNREFUSED || lastConnectErrno == ENOENT || lastConnectErrno == EAGAIN || lastConnectErrno == EINTR)
-                if isTransient && Date() < connectDeadline {
-                    usleep(10_000)
-                    continue
-                }
-                throw NSError(
-                    domain: "AgentClient",
-                    code: Int(lastConnectErrno),
-                    userInfo: [NSLocalizedDescriptionKey: "connect(\(socketPath)) failed (errno \(lastConnectErrno))"]
-                )
-            }
-            let fd = connectedFD
+            let fd = try TestUnixSocketHelper.connectUnixStream(socketPath: socketPath, errorDomain: "AgentClient")
             defer { Darwin.close(fd) }
 
             var lineData = try JSONSerialization.data(withJSONObject: payload)

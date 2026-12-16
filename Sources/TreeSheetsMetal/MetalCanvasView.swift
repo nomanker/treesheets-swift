@@ -1689,6 +1689,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
                 delegate?.canvas(document, didRequestCommand: key == "]" ? "NEXTSIBLING" : "PREVSIBLING", recursive: false)
                 return true
             }
+            if !hasOpt && !hasShift {
+                dispatchOrExecuteEditCommand(key == "]" ? "VIEWFORWARD" : "VIEWBACK")
+                return true
+            }
             return false
 
         case "=", "+":

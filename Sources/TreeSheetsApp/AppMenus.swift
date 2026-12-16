@@ -150,6 +150,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "PREVSIBLING": "CTRL+ALT+[",
         "NEXTSIBLING": "CTRL+ALT+]",
         "QUICKJUMP": "CTRL+SHIFT+O",
+        "VIEWBACK": "CTRL+[",
+        "VIEWFORWARD": "CTRL+]",
         "INCFONTSIZE": "CTRL+.",
         "DECFONTSIZE": "CTRL+,",
         "RESETFONTSIZE": "CTRL+-",
@@ -207,6 +209,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             ("PREVSIBLING", "Previous Sibling Subgrid"),
             ("NEXTSIBLING", "Next Sibling Subgrid"),
             ("QUICKJUMP", "Quick Jump to Subgrid…"),
+            ("VIEWBACK", "Back in View History"),
+            ("VIEWFORWARD", "Forward in View History"),
             ("INCFONTSIZE", "Increase Base Font Size"),
             ("DECFONTSIZE", "Decrease Base Font Size"),
             ("RESETFONTSIZE", "Reset Base Font Size"),
@@ -631,6 +635,10 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return !doc.doc.view.isEmpty && workbench.siblingSubgridIndices(in: doc).count >= 2
         case "QUICKJUMP":
             return true
+        case "VIEWBACK":
+            return doc.canNavigateViewBack
+        case "VIEWFORWARD":
+            return doc.canNavigateViewForward
         case "SEARCHNEXT", "SEARCHPREV", "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL", "FILTERS":
             return !workbench.settings.viewOptions.search.isEmpty
         case "FILTERBYCELLBG", "FILTERBYSTYLE", "FILTERBYTEXT":
@@ -1208,6 +1216,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Previous Sibling Subgrid", command: "PREVSIBLING"))
         menu.addItem(item("Next Sibling Subgrid", command: "NEXTSIBLING"))
         menu.addItem(item("Quick Jump to Subgrid…", command: "QUICKJUMP"))
+        menu.addItem(item("Back in View History", command: "VIEWBACK"))
+        menu.addItem(item("Forward in View History", command: "VIEWFORWARD"))
         menu.addItem(submenuItem("Hierarchy Transition", items: [], dynamicIdentifier: "DYNAMIC_TRANSITIONS"))
         menu.addItem(.separator())
 

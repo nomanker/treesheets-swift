@@ -188,6 +188,11 @@ public final class SheetDocument {
     private var activeChangeFilterRemapped: Bool = false
     public private(set) var lastInsertedPicture: Picture? = nil
 
+    /// Bounded per-document hierarchy view navigation history (`VIEWBACK` / `VIEWFORWARD`).
+    public static let maxViewHistoryCount: Int = 64
+    public private(set) var viewHistoryBack: [CellPath] = []
+    public private(set) var viewHistoryForward: [CellPath] = []
+
     public init(
         doc: Sheet = Sheet.makeEmpty(),
         name: String = "",
@@ -1221,11 +1226,124 @@ public final class SheetDocument {
         }
         guard validDepth < doc.view.count else { return false }
         let stepsOut = validDepth - doc.view.count
-        _ = zoom(stepsOut)
+        _ = zoomInternal(stepsOut, fromRoot: false, recordHistory: false)
         if doc.view.count > validDepth {
             doc.view = Array(doc.view.prefix(validDepth))
         }
         return doc.view != previous
+    }
+
+    private func isValidViewHistoryTarget(_ path: CellPath) -> Bool {
+        guard let cell = doc.cell(at: path),
+              let g = cell.grid,
+              g.cols > 0,
+              g.rows > 0,
+              !g.cells.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    /// Returns `true` iff at least one valid, non-current target exists in `viewHistoryBack` (non-mutating).
+    public var canNavigateViewBack: Bool {
+        viewHistoryBack.contains { $0 != doc.view && isValidViewHistoryTarget($0) }
+    }
+
+    /// Returns `true` iff at least one valid, non-current target exists in `viewHistoryForward` (non-mutating).
+    public var canNavigateViewForward: Bool {
+        viewHistoryForward.contains { $0 != doc.view && isValidViewHistoryTarget($0) }
+    }
+
+    /// Records a normal hierarchy navigation away from `previousView`:
+    /// pushes `previousView` onto `viewHistoryBack` (deduplicating consecutive identical entries and
+    /// capping at `maxViewHistoryCount`) and clears `viewHistoryForward`.
+    public func recordViewHistoryTransition(from previousView: CellPath) {
+        guard previousView != doc.view else { return }
+        if viewHistoryBack.last != previousView {
+            viewHistoryBack.append(previousView)
+            if viewHistoryBack.count > Self.maxViewHistoryCount {
+                viewHistoryBack.removeFirst(viewHistoryBack.count - Self.maxViewHistoryCount)
+            }
+        }
+        viewHistoryForward.removeAll(keepingCapacity: true)
+    }
+
+    private func applyRestoredViewPath(_ targetPath: CellPath) {
+        if doc.root.grid?.folded == true {
+            doc.root.grid?.folded = false
+        }
+        var curPath: CellPath = []
+        for idx in targetPath {
+            curPath.append(idx)
+            if doc.cell(at: curPath)?.grid?.folded == true {
+                doc.root.modifyCell(at: curPath) { cell in
+                    cell.grid?.folded = false
+                }
+            }
+        }
+
+        doc.view = targetPath
+
+        let preserveSelection: Bool = {
+            guard let sel = doc.selection,
+                  sel.grid.starts(with: targetPath),
+                  let selGrid = doc.cell(at: sel.grid)?.grid,
+                  selGrid.cols > 0,
+                  selGrid.rows > 0 else {
+                return false
+            }
+            if sel.isThin {
+                return sel.x >= 0 && sel.x <= selGrid.cols && sel.y >= 0 && sel.y <= selGrid.rows
+            }
+            return sel.x >= 0 && sel.y >= 0 && sel.x + sel.w <= selGrid.cols && sel.y + sel.h <= selGrid.rows
+        }()
+
+        if !preserveSelection {
+            anchor = nil
+            choose(GridSelection(grid: targetPath, x: 0, y: 0, w: 1, h: 1))
+        }
+    }
+
+    /// Navigates backward in per-document view history (`VIEWBACK`), automatically skipping stale/deleted
+    /// or redundant entries. Zero-mutation no-op returning `false` when no valid back entry exists.
+    @discardableResult
+    public func navigateViewBack() -> Bool {
+        guard let validIdx = viewHistoryBack.lastIndex(where: { $0 != doc.view && isValidViewHistoryTarget($0) }) else {
+            return false
+        }
+        finish()
+        let targetPath = viewHistoryBack[validIdx]
+        viewHistoryBack.removeSubrange(validIdx..<viewHistoryBack.count)
+        let previousView = doc.view
+        if viewHistoryForward.last != previousView {
+            viewHistoryForward.append(previousView)
+            if viewHistoryForward.count > Self.maxViewHistoryCount {
+                viewHistoryForward.removeFirst(viewHistoryForward.count - Self.maxViewHistoryCount)
+            }
+        }
+        applyRestoredViewPath(targetPath)
+        return true
+    }
+
+    /// Navigates forward in per-document view history (`VIEWFORWARD`), automatically skipping stale/deleted
+    /// or redundant entries. Zero-mutation no-op returning `false` when no valid forward entry exists.
+    @discardableResult
+    public func navigateViewForward() -> Bool {
+        guard let validIdx = viewHistoryForward.lastIndex(where: { $0 != doc.view && isValidViewHistoryTarget($0) }) else {
+            return false
+        }
+        finish()
+        let targetPath = viewHistoryForward[validIdx]
+        viewHistoryForward.removeSubrange(validIdx..<viewHistoryForward.count)
+        let previousView = doc.view
+        if viewHistoryBack.last != previousView {
+            viewHistoryBack.append(previousView)
+            if viewHistoryBack.count > Self.maxViewHistoryCount {
+                viewHistoryBack.removeFirst(viewHistoryBack.count - Self.maxViewHistoryCount)
+            }
+        }
+        applyRestoredViewPath(targetPath)
+        return true
     }
 
     public func maintainView() {
@@ -1318,6 +1436,11 @@ public final class SheetDocument {
 
     @discardableResult
     public func zoom(_ dir: Int, fromRoot: Bool = false) -> Bool {
+        zoomInternal(dir, fromRoot: fromRoot, recordHistory: true)
+    }
+
+    @discardableResult
+    private func zoomInternal(_ dir: Int, fromRoot: Bool, recordHistory: Bool) -> Bool {
         let previous = doc.view
         let depth = max(0, (fromRoot ? 0 : previous.count) + dir)
         if depth == 0 && previous.isEmpty {
@@ -1353,6 +1476,9 @@ public final class SheetDocument {
             choose(doc.selectionFor(path: foldedExitPath))
         }
         doc.view = nextView
+        if recordHistory {
+            recordViewHistoryTransition(from: previous)
+        }
         anchor = nil
         if let currentOne = one,
            let g = currentOne.grid,
@@ -2410,12 +2536,16 @@ public final class SheetDocument {
         evaluated: [CellPath: String]? = nil
     ) {
         let results = evaluated ?? evaluatedFormulas()
+        let startView = doc.view
         while let currentPath = onePath {
             let tinyMap = visibleTinyMap(options: options, evaluated: results)
             guard tinyMap[currentPath] == true else { break }
             let previousPath = currentPath
-            if !zoom(1) { break }
+            if !zoomInternal(1, fromRoot: false, recordHistory: false) { break }
             if !through && onePath == previousPath { break }
+        }
+        if doc.view != startView {
+            recordViewHistoryTransition(from: startView)
         }
     }
 

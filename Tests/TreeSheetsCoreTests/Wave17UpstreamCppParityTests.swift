@@ -171,31 +171,8 @@ final class Wave17UpstreamCppParityTests: XCTestCase {
         }
 
         func sendRawBytes(_ rawLine: Data) throws -> [String: Any] {
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-            guard fd >= 0 else {
-                throw NSError(domain: "Wave17Agent", code: Int(errno))
-            }
+            let fd = try TestUnixSocketHelper.connectUnixStream(socketPath: socketPath, errorDomain: "Wave17Agent")
             defer { Darwin.close(fd) }
-
-            var addr = sockaddr_un()
-            addr.sun_family = sa_family_t(AF_UNIX)
-            let pathBytes = Array(socketPath.utf8CString)
-            let cap = MemoryLayout.size(ofValue: addr.sun_path)
-            withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-                ptr.withMemoryRebound(to: CChar.self, capacity: cap) { dst in
-                    for (idx, b) in pathBytes.enumerated() where idx < cap {
-                        dst[idx] = b
-                    }
-                }
-            }
-            let rc = withUnsafePointer(to: &addr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-                    Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-            guard rc == 0 else {
-                throw NSError(domain: "Wave17Agent", code: Int(errno))
-            }
 
             var framed = rawLine
             if framed.last != 0x0a { framed.append(0x0a) }
