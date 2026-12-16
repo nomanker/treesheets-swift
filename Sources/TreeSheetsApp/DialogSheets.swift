@@ -92,6 +92,13 @@ struct WorkbenchDialogSheetView: View {
     @State private var prefCustomColor: Color = .white
     @State private var scriptCode: String = ""
     @State private var pluginFilterQuery: String = ""
+    @State private var showNewPluginCreator: Bool = false
+    @State private var newPluginKind: UserPluginKind = .transition
+    @State private var newPluginDisplayName: String = ""
+    @State private var newPluginID: String = ""
+    @State private var newPluginIDEditedManually: Bool = false
+    @State private var newPluginDescription: String = ""
+    @State private var newPluginValidationError: String = ""
     @State private var quickJumpQuery: String = ""
     @State private var quickJumpSelectedIndex: Int = 0
     @State private var errorBanner: String = ""
@@ -303,6 +310,7 @@ struct WorkbenchDialogSheetView: View {
             }
         case .pluginManager:
             pluginFilterQuery = ""
+            resetNewPluginCreator(collapse: true)
         case .quickJump:
             quickJumpQuery = ""
             quickJumpSelectedIndex = 0
@@ -1110,8 +1118,31 @@ struct WorkbenchDialogSheetView: View {
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 8)
-                pluginBadge(summaryCountText, tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
-                    .fixedSize()
+                HStack(spacing: 8) {
+                    Button {
+                        if showNewPluginCreator {
+                            resetNewPluginCreator(collapse: true)
+                        } else {
+                            resetNewPluginCreator(collapse: false)
+                            showNewPluginCreator = true
+                        }
+                    } label: {
+                        Label(
+                            localization.tr("New Plugin…"),
+                            systemImage: showNewPluginCreator ? "chevron.up" : "plus"
+                        )
+                    }
+                    .controlSize(.small)
+                    .accessibilityLabel(localization.tr("New Plugin…"))
+                    .accessibilityHint(localization.tr("Create a new transition, script, or theme plugin"))
+
+                    pluginBadge(summaryCountText, tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
+                        .fixedSize()
+                }
+            }
+
+            if showNewPluginCreator {
+                newPluginCreatorCard
             }
 
             HStack(spacing: 6) {
@@ -1769,6 +1800,177 @@ struct WorkbenchDialogSheetView: View {
                 .keyboardShortcut(.defaultAction)
                 .accessibilityLabel(localization.tr("Close"))
             }
+        }
+    }
+
+    @ViewBuilder
+    private var newPluginCreatorCard: some View {
+        let selectedKindLabel: String = {
+            switch newPluginKind {
+            case .transition: return localization.tr("Transition (.metal)")
+            case .script: return localization.tr("Script (.lobster)")
+            case .theme: return localization.tr("Theme (Colors)")
+            }
+        }()
+        let pluginIDBinding = Binding<String>(
+            get: { newPluginID },
+            set: { next in
+                newPluginID = next
+                let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                newPluginIDEditedManually = !trimmed.isEmpty
+                if !newPluginValidationError.isEmpty {
+                    newPluginValidationError = ""
+                }
+            }
+        )
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(localization.tr("Create New Plugin"))
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                Picker(localization.tr("Plugin Kind"), selection: $newPluginKind) {
+                    Text(localization.tr("Transition (.metal)"))
+                        .tag(UserPluginKind.transition)
+                    Text(localization.tr("Script (.lobster)"))
+                        .tag(UserPluginKind.script)
+                    Text(localization.tr("Theme (Colors)"))
+                        .tag(UserPluginKind.theme)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityLabel(localization.tr("Plugin Kind"))
+                .accessibilityValue(selectedKindLabel)
+                .accessibilityHint(localization.tr("Choose whether to scaffold a transition shader, Lobster script, or color theme"))
+            }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(localization.tr("Display Name"))
+                        .font(.caption)
+                        .foregroundStyle(WorkbenchPalette.secondary)
+                    TextField(localization.tr("e.g. My Pulse Glow"), text: $newPluginDisplayName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                        .accessibilityLabel(localization.tr("Display Name"))
+                        .accessibilityValue(newPluginDisplayName)
+                        .accessibilityHint(localization.tr("Enter a human-readable name for the new plugin"))
+                        .onChange(of: newPluginDisplayName) { _, nextName in
+                            if !newPluginIDEditedManually {
+                                let trimmedName = nextName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                newPluginID = trimmedName.isEmpty
+                                    ? ""
+                                    : PluginScaffolder.sanitizedPluginID(from: trimmedName)
+                            }
+                            if !newPluginValidationError.isEmpty {
+                                newPluginValidationError = ""
+                            }
+                        }
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(localization.tr("Plugin ID"))
+                        .font(.caption)
+                        .foregroundStyle(WorkbenchPalette.secondary)
+                    TextField(localization.tr("e.g. my-pulse-glow"), text: pluginIDBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .accessibilityLabel(localization.tr("Plugin ID"))
+                        .accessibilityValue(newPluginID)
+                        .accessibilityHint(localization.tr("Unique identifier using letters, digits, hyphens, or underscores"))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(localization.tr("Description (optional)"))
+                    .font(.caption)
+                    .foregroundStyle(WorkbenchPalette.secondary)
+                TextField(localization.tr("Short summary shown in Plugins Manager"), text: $newPluginDescription)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12.5))
+                    .accessibilityLabel(localization.tr("Description (optional)"))
+                    .accessibilityValue(newPluginDescription)
+                    .accessibilityHint(localization.tr("Optional short description for this plugin"))
+                    .onSubmit {
+                        submitCreateNewPlugin()
+                    }
+            }
+
+            if !newPluginValidationError.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color.red)
+                    Text(newPluginValidationError)
+                        .font(.caption)
+                        .foregroundStyle(Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(newPluginValidationError)
+            }
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button(localization.tr("Cancel")) {
+                    resetNewPluginCreator(collapse: true)
+                }
+                .controlSize(.small)
+                .accessibilityLabel(localization.tr("Cancel"))
+
+                Button(localization.tr("Create")) {
+                    submitCreateNewPlugin()
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .accessibilityLabel(localization.tr("Create"))
+                .accessibilityHint(localization.tr("Create a new transition, script, or theme plugin"))
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(WorkbenchPalette.chrome)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(WorkbenchPalette.accent.opacity(0.45), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localization.tr("Create New Plugin"))
+    }
+
+    private func resetNewPluginCreator(collapse: Bool) {
+        newPluginKind = .transition
+        newPluginDisplayName = ""
+        newPluginID = ""
+        newPluginIDEditedManually = false
+        newPluginDescription = ""
+        newPluginValidationError = ""
+        if collapse {
+            showNewPluginCreator = false
+        }
+    }
+
+    private func submitCreateNewPlugin() {
+        errorBanner = ""
+        newPluginValidationError = ""
+        let trimmedID = newPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try workbench.createUserPlugin(
+                kind: newPluginKind,
+                displayName: newPluginDisplayName,
+                pluginID: trimmedID.isEmpty ? nil : trimmedID,
+                description: newPluginDescription,
+                activateImmediately: false
+            )
+            pluginFilterQuery = ""
+            resetNewPluginCreator(collapse: true)
+        } catch {
+            newPluginValidationError = localization.tr(error.localizedDescription)
         }
     }
 

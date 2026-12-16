@@ -2219,6 +2219,58 @@ final class WorkbenchState: ObservableObject {
         return result
     }
 
+    /// Scaffolds a new drop-in plugin (`.transition`, `.script`, or `.theme`) atomically inside
+    /// `<userDataDirectory>/plugins/<id>/`, immediately reloads & validates all plugins (including live Metal
+    /// shader compilation diagnostics), optionally activates the new plugin when `activateImmediately == true`
+    /// (preserving `spatialGather` as the #1 default otherwise), updates `statusMessage`, and bumps revision.
+    @discardableResult
+    func createUserPlugin(
+        kind: UserPluginKind,
+        displayName: String,
+        pluginID: String? = nil,
+        description: String = "",
+        author: String = "",
+        activateImmediately: Bool = false
+    ) throws -> PluginScaffoldResult {
+        var existingUserIDs = Set<String>()
+        existingUserIDs.formUnion(HierarchyTransitionRegistry.shared.loadedUserPluginIDs)
+        existingUserIDs.formUnion(loadedScriptPlugins.map(\.id))
+        existingUserIDs.formUnion(loadedThemePlugins.map(\.id))
+
+        let result = try PluginScaffolder.create(
+            kind: kind,
+            displayName: displayName,
+            pluginID: pluginID,
+            description: description,
+            author: author,
+            in: pluginsDirectoryURL(),
+            existingUserPluginIDs: existingUserIDs
+        )
+
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+
+        if activateImmediately {
+            switch kind {
+            case .transition:
+                if HierarchyTransitionRegistry.shared.contains(id: result.id) {
+                    settings.hierarchyTransitionPluginID = result.id
+                    savePreferences()
+                    rebuildMenus?()
+                }
+            case .theme:
+                _ = applyThemePlugin(id: result.id)
+            case .script:
+                break
+            }
+        }
+
+        statusMessage = localization.tr("Plugin created: %s")
+            .replacingOccurrences(of: "%s", with: result.displayName)
+        bumpRevision()
+        return result
+    }
+
     /// Opens an `NSOpenPanel` accepting `.tsplugin.zip` / `.zip` archives, `.tsplugin.json` / `plugin.json` manifests,
     /// and plugin directories (`INSTALLPLUGIN`).
     func promptInstallPlugin() {
@@ -2600,6 +2652,12 @@ final class WorkbenchState: ObservableObject {
             bumpRevision()
         }
         return unified
+    }
+
+    /// Convenience alias for `reloadAllPlugins(emitStatus:)`.
+    @discardableResult
+    func reloadPlugins(emitStatus: Bool = true) -> UnifiedPluginLoadReport {
+        reloadAllPlugins(emitStatus: emitStatus)
     }
 
     /// Backwards-compatible wrapper reloading all drop-in plugins and returning the transition load report.
@@ -4667,6 +4725,14 @@ final class WorkbenchState: ObservableObject {
 
     // MARK: - Import, Export & Native macOS Printing
 
+    /// Returns `NSOpenPanel.allowedContentTypes` for any `IMP*` import command.
+    /// Original C++ (`upstream/src/document.h:2574-2575`) passes `"*.*"` so users can import
+    /// `.md`, `.log`, `.plist`, `.svg`, `.xhtml`, `.dat`, or extensionless files via any `IMP*` command.
+    static func importPanelAllowedContentTypes(for commandID: String) -> [UTType] {
+        _ = commandID
+        return []
+    }
+
     /// Imports one or more exchange files (XML/OPML/CSV/TSV/indented TXT) in order (`upstream/src/document.h:2573-2578`).
     @discardableResult
     func importExchangeFiles(at urls: [URL], commandID: String? = nil) throws -> [SheetDocument] {
@@ -4680,7 +4746,14 @@ final class WorkbenchState: ObservableObject {
 
     @discardableResult
     func importExchangeFile(at url: URL, commandID: String? = nil) throws -> SheetDocument {
-        let data = try Data(contentsOf: url)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            statusMessage = localization.tr("File load error.")
+            bumpRevision()
+            throw error
+        }
         return try importExchangeData(
             data,
             fileExtension: url.pathExtension.lowercased(),
@@ -4697,29 +4770,77 @@ final class WorkbenchState: ObservableObject {
         sourceName: String = ""
     ) throws -> SheetDocument {
         let sheet: Sheet
-        let cmd = commandID ?? ""
-        if cmd == "IMPXML" || cmd == "IMPXMLA" || cmd == "IMPOPML" || fileExtension == "xml" || fileExtension == "opml" {
-            sheet = try TreeSheetsExchange.fromXML(data: data, includeAttributes: cmd == "IMPXMLA")
-        } else if cmd == "IMPTXTI" || (cmd.isEmpty && fileExtension == "txt") {
-            var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
-            s.root.grid = try TreeSheetsExchange.indented(
-                data: data,
-                defaultWidth: settings.defaultColumnWidth,
-                clampDepth: true
-            )
-            sheet = s
-        } else {
-            let sep: Character
-            if cmd == "IMPTXTS" {
-                sep = ";"
-            } else if cmd == "IMPTXTT" || fileExtension == "tsv" {
-                sep = "\t"
-            } else {
-                sep = ","
+        let cmd = (commandID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let ext = fileExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        do {
+            switch cmd {
+            case "IMPXML":
+                sheet = try TreeSheetsExchange.fromXML(data: data, includeAttributes: false)
+            case "IMPXMLA":
+                sheet = try TreeSheetsExchange.fromXML(data: data, includeAttributes: true)
+            case "IMPOPML":
+                sheet = try TreeSheetsExchange.fromXML(data: data, includeAttributes: false)
+            case "IMPTXTI":
+                var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
+                s.root.grid = try TreeSheetsExchange.indented(
+                    data: data,
+                    defaultWidth: settings.defaultColumnWidth,
+                    clampDepth: true
+                )
+                sheet = s
+            case "IMPTXTC":
+                var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
+                s.root.grid = try TreeSheetsExchange.delimited(
+                    data: data,
+                    separator: ",",
+                    defaultWidth: settings.defaultColumnWidth
+                )
+                sheet = s
+            case "IMPTXTS":
+                var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
+                s.root.grid = try TreeSheetsExchange.delimited(
+                    data: data,
+                    separator: ";",
+                    defaultWidth: settings.defaultColumnWidth
+                )
+                sheet = s
+            case "IMPTXTT":
+                var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
+                s.root.grid = try TreeSheetsExchange.delimited(
+                    data: data,
+                    separator: "\t",
+                    defaultWidth: settings.defaultColumnWidth
+                )
+                sheet = s
+            default:
+                // Only infer format from `fileExtension` when `cmd` is empty (generic open / drag-and-drop).
+                if ext == "xml" || ext == "opml" {
+                    sheet = try TreeSheetsExchange.fromXML(data: data, includeAttributes: false)
+                } else if ext == "txt" {
+                    var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
+                    s.root.grid = try TreeSheetsExchange.indented(
+                        data: data,
+                        defaultWidth: settings.defaultColumnWidth,
+                        clampDepth: true
+                    )
+                    sheet = s
+                } else {
+                    let sep: Character = (ext == "tsv") ? "\t" : ","
+                    var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
+                    s.root.grid = try TreeSheetsExchange.delimited(
+                        data: data,
+                        separator: sep,
+                        defaultWidth: settings.defaultColumnWidth
+                    )
+                    sheet = s
+                }
             }
-            var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
-            s.root.grid = try TreeSheetsExchange.delimited(data: data, separator: sep, defaultWidth: settings.defaultColumnWidth)
-            sheet = s
+        } catch {
+            // `upstream/src/system.h:708-709`: never create a corrupt/empty tab; report `"File load error."`.
+            statusMessage = localization.tr("File load error.")
+            bumpRevision()
+            throw error
         }
 
         let imported = SheetDocument(doc: sheet, name: sourceName.isEmpty ? "" : "\(sourceName).cts", fileURL: nil)
@@ -6828,12 +6949,22 @@ final class WorkbenchState: ObservableObject {
         case "IMPXML", "IMPXMLA", "IMPOPML", "IMPTXTC", "IMPTXTS", "IMPTXTT", "IMPTXTI":
             guard !launchConfig.headless else { return }
             let panel = NSOpenPanel()
+            let importPrompt = localization.tr("Please select file(s) to import:")
+            panel.title = importPrompt
+            panel.message = importPrompt
             panel.allowsMultipleSelection = true
             panel.canChooseDirectories = false
-            let exts = (id == "IMPXML" || id == "IMPXMLA" || id == "IMPOPML") ? ["xml", "opml"] : ["csv", "tsv", "txt"]
-            panel.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0) }
+            panel.allowedContentTypes = Self.importPanelAllowedContentTypes(for: id)
+            if let initialDir = openPanelInitialDirectoryURL() {
+                panel.directoryURL = initialDir
+            }
             if panel.runModal() == .OK, !panel.urls.isEmpty {
-                _ = try importExchangeFiles(at: panel.urls, commandID: id)
+                do {
+                    _ = try importExchangeFiles(at: panel.urls, commandID: id)
+                } catch {
+                    statusMessage = localization.tr("File load error.")
+                    bumpRevision()
+                }
             }
             return
         case "EXPHTMLTE", "EXPHTMLTI", "EXPHTMLT", "EXPHTMLB", "EXPHTMLO",

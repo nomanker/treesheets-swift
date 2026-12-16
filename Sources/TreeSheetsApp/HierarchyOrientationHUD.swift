@@ -2,6 +2,121 @@ import SwiftUI
 import TreeSheetsCore
 import TreeSheetsMetal
 
+/// Resolved translucent RGB tint for a non-current minimap tile carrying a custom `0xBBGGRR` cell background.
+struct SpatialMinimapTileTint: Equatable, Sendable {
+    let red: Double
+    let green: Double
+    let blue: Double
+    let opacity: Double
+}
+
+/// Resolved header bar state for the Spatial Context Minimap (`↑ <Parent>` normally, `→ <Hovered Tile>` on hover).
+struct SpatialMinimapHeaderState: Equatable, Sendable {
+    let symbol: String
+    let title: String
+    let coordText: String
+    let isHoverPreview: Bool
+}
+
+/// Pure, testable helpers for Spatial Context Minimap cell-fill tinting (`0xBBGGRR`) and hovered-tile header preview.
+enum SpatialMinimapHelper {
+    /// Returns a subtle RGB tint for non-current cells with a custom background different from `documentBackground`
+    /// and pure white (`0xFFFFFF`), or `nil` when the default tile styling should be used.
+    static func tileTint(
+        cellBackground: UInt32,
+        documentBackground: UInt32,
+        isCurrent: Bool,
+        hasSubgrid: Bool,
+        isHovered: Bool
+    ) -> SpatialMinimapTileTint? {
+        guard !isCurrent else { return nil }
+        let cellBG = cellBackground & 0xFFFFFF
+        let docBG = documentBackground & 0xFFFFFF
+        guard cellBG != docBG && cellBG != 0xFFFFFF else { return nil }
+        let (r, g, b) = TreeSheetsColor.normalizedComponents(cellBG)
+        let opacity: Double
+        if isHovered {
+            opacity = 0.78
+        } else if hasSubgrid {
+            opacity = 0.58
+        } else {
+            opacity = 0.48
+        }
+        return SpatialMinimapTileTint(
+            red: Double(r),
+            green: Double(g),
+            blue: Double(b),
+            opacity: opacity
+        )
+    }
+
+    /// Resolves the single-line title (or localized `Cell (%c, %r)` fallback) for cell `cellIndex` inside `parentGrid`.
+    static func singleLineTitle(
+        forCellIndex cellIndex: Int,
+        in parentGrid: TreeSheetsCore.Grid,
+        parentPath: CellPath,
+        evaluatedFormulas: [CellPath: String],
+        cellFallbackTemplate: String
+    ) -> String {
+        guard parentGrid.cols > 0, cellIndex >= 0, cellIndex < parentGrid.cells.count else {
+            return ""
+        }
+        let col = cellIndex % parentGrid.cols
+        let row = cellIndex / parentGrid.cols
+        let cell = parentGrid.cells[cellIndex]
+        let cellPath = parentPath + [cellIndex]
+        let rawText = (evaluatedFormulas[cellPath] ?? cell.text)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstLine = rawText.components(separatedBy: CharacterSet.newlines).first ?? ""
+        if !firstLine.isEmpty {
+            return firstLine
+        }
+        return cellFallbackTemplate
+            .replacingOccurrences(of: "%c", with: "\(col + 1)")
+            .replacingOccurrences(of: "%r", with: "\(row + 1)")
+    }
+
+    /// Computes the minimap header bar state: shows `→ <Hovered Title>` + `(row,col)` while hovering a sibling tile,
+    /// reverting immediately to `↑ <Parent Title>` + `(currentRow,currentCol)` when no tile is hovered.
+    static func headerState(
+        parentTitle: String,
+        currentRow: Int,
+        currentCol: Int,
+        hoveredCellIndex: Int?,
+        parentGrid: TreeSheetsCore.Grid,
+        parentPath: CellPath,
+        evaluatedFormulas: [CellPath: String],
+        cellFallbackTemplate: String
+    ) -> SpatialMinimapHeaderState {
+        if let hoveredIdx = hoveredCellIndex,
+           parentGrid.cols > 0,
+           hoveredIdx >= 0,
+           hoveredIdx < parentGrid.cells.count {
+            let hoveredRow = hoveredIdx / parentGrid.cols
+            let hoveredCol = hoveredIdx % parentGrid.cols
+            let hoveredTitle = singleLineTitle(
+                forCellIndex: hoveredIdx,
+                in: parentGrid,
+                parentPath: parentPath,
+                evaluatedFormulas: evaluatedFormulas,
+                cellFallbackTemplate: cellFallbackTemplate
+            )
+            return SpatialMinimapHeaderState(
+                symbol: "→",
+                title: hoveredTitle,
+                coordText: "\(hoveredRow + 1),\(hoveredCol + 1)",
+                isHoverPreview: true
+            )
+        }
+        return SpatialMinimapHeaderState(
+            symbol: "↑",
+            title: parentTitle,
+            coordText: "\(currentRow + 1),\(currentCol + 1)",
+            isHoverPreview: false
+        )
+    }
+}
+
 /// Spatial orientation HUD overlaid on each interactive canvas pane so users always feel
 /// *where* they are in the TreeSheets hierarchy during and after 120Hz Metal zoom transitions:
 /// 1. Persistent, compact frosted-glass depth & quick-back pill at top-left whenever `depth > 0`.
@@ -487,23 +602,35 @@ struct HierarchyOrientationHUD: View {
             let rowStart = max(0, min(totalRows - visibleRows, curRow - visibleRows / 2))
             let parentTitle = (crumbs.count >= 2 ? crumbs[crumbs.count - 2].title : localization.tr("Overview"))
             let evaluated = document.evaluatedFormulas(variables: workbench.variables(for: document))
+            let cellFallbackTemplate = localization.tr("Cell (%c, %r)")
+            let header = SpatialMinimapHelper.headerState(
+                parentTitle: parentTitle,
+                currentRow: curRow,
+                currentCol: curCol,
+                hoveredCellIndex: hoveredMinimapCellIndex,
+                parentGrid: parentGrid,
+                parentPath: parentPath,
+                evaluatedFormulas: evaluated,
+                cellFallbackTemplate: cellFallbackTemplate
+            )
+            let docBG = document.doc.root.background
 
             VStack(spacing: 5) {
-                // Clickable parent header bar (`↑ <Parent Title>`) -> zoom back out into enclosing parent grid
+                // Clickable parent header bar (`↑ <Parent Title>` normally; live `→ <Hovered Title>` when hovering a tile)
                 Button {
                     jumpToDepth(max(0, depth - 1))
                 } label: {
                     HStack(spacing: 4) {
-                        Text("↑")
+                        Text(header.symbol)
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(WorkbenchPalette.accent)
-                        Text(parentTitle)
+                        Text(header.title)
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(WorkbenchPalette.text)
+                            .foregroundStyle(header.isHoverPreview ? WorkbenchPalette.accent : WorkbenchPalette.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer(minLength: 2)
-                        Text("\(curRow + 1),\(curCol + 1)")
+                        Text(header.coordText)
                             .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(WorkbenchPalette.secondary)
                     }
@@ -521,7 +648,7 @@ struct HierarchyOrientationHUD: View {
                 }
                 .help("\(localization.tr("Zoom Out")): \(parentTitle)")
                 .accessibilityLabel("\(localization.tr("Zoom Out")): \(parentTitle)")
-                .accessibilityValue("\(curRow + 1),\(curCol + 1)")
+                .accessibilityValue(header.coordText)
                 .accessibilityHint(localization.tr("Return to parent level"))
 
                 // Miniature enclosing parent grid (`visibleCols × visibleRows`, capped at 12×12)
@@ -537,41 +664,69 @@ struct HierarchyOrientationHUD: View {
                                     let isCurrent = (idx == currentChildIdx)
                                     let hasSubgrid = (cell.grid != nil && !(cell.grid?.cells.isEmpty ?? true))
                                     let isHovered = (hoveredMinimapCellIndex == idx)
-                                    let cellPath = parentPath + [idx]
-                                    let rawText = (evaluated[cellPath] ?? cell.text)
-                                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                                    let firstLine = rawText.components(separatedBy: .newlines).first ?? ""
-                                    let fallbackLabel = localization.tr("Cell (%c, %r)")
-                                        .replacingOccurrences(of: "%c", with: "\(c + 1)")
-                                        .replacingOccurrences(of: "%r", with: "\(r + 1)")
-                                    let tooltipText = firstLine.isEmpty ? fallbackLabel : firstLine
+                                    let customTint = SpatialMinimapHelper.tileTint(
+                                        cellBackground: cell.background,
+                                        documentBackground: docBG,
+                                        isCurrent: isCurrent,
+                                        hasSubgrid: hasSubgrid,
+                                        isHovered: isHovered
+                                    )
+                                    let tooltipText = SpatialMinimapHelper.singleLineTitle(
+                                        forCellIndex: idx,
+                                        in: parentGrid,
+                                        parentPath: parentPath,
+                                        evaluatedFormulas: evaluated,
+                                        cellFallbackTemplate: cellFallbackTemplate
+                                    )
+                                    let tileFill: Color = {
+                                        if isCurrent {
+                                            return WorkbenchPalette.accent
+                                        }
+                                        if let tint = customTint {
+                                            return Color(.sRGB, red: tint.red, green: tint.green, blue: tint.blue, opacity: tint.opacity)
+                                        }
+                                        return hasSubgrid
+                                            ? WorkbenchPalette.accent.opacity(isHovered ? 0.36 : 0.20)
+                                            : WorkbenchPalette.secondary.opacity(isHovered ? 0.26 : 0.12)
+                                    }()
+                                    let tileStroke: Color = {
+                                        if isCurrent {
+                                            return Color.white.opacity(0.65)
+                                        }
+                                        if isHovered {
+                                            return WorkbenchPalette.accent.opacity(0.85)
+                                        }
+                                        if let tint = customTint {
+                                            return Color(.sRGB, red: tint.red, green: tint.green, blue: tint.blue, opacity: 0.45)
+                                        }
+                                        return Color.clear
+                                    }()
 
                                     Button {
                                         workbench.jumpToSiblingCellInParentGrid(childIndex: idx, in: document)
                                     } label: {
                                         ZStack {
                                             RoundedRectangle(cornerRadius: 2.5)
-                                                .fill(
-                                                    isCurrent
-                                                        ? WorkbenchPalette.accent
-                                                        : (hasSubgrid
-                                                            ? WorkbenchPalette.accent.opacity(isHovered ? 0.36 : 0.20)
-                                                            : WorkbenchPalette.secondary.opacity(isHovered ? 0.26 : 0.12))
-                                                )
+                                                .fill(tileFill)
                                                 .overlay(
                                                     RoundedRectangle(cornerRadius: 2.5)
                                                         .strokeBorder(
-                                                            isCurrent
-                                                                ? Color.white.opacity(0.65)
-                                                                : (isHovered ? WorkbenchPalette.accent.opacity(0.75) : Color.clear),
+                                                            tileStroke,
                                                             lineWidth: isCurrent ? 1 : 0.75
                                                         )
                                                 )
 
                                             if hasSubgrid && !isCurrent {
                                                 Circle()
-                                                    .fill(WorkbenchPalette.accent.opacity(0.85))
+                                                    .fill(WorkbenchPalette.accent.opacity(0.90))
                                                     .frame(width: 3.5, height: 3.5)
+                                                    .overlay(
+                                                        Circle()
+                                                            .stroke(
+                                                                customTint != nil ? Color.white.opacity(0.75) : Color.clear,
+                                                                lineWidth: 0.6
+                                                            )
+                                                    )
                                             }
                                         }
                                         .frame(maxWidth: .infinity, maxHeight: .infinity)

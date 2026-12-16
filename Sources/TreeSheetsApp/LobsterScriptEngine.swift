@@ -3804,6 +3804,168 @@ final class AgentSocketServer {
             state["starterSkippedFiles"] = report.skippedFiles
             return state
 
+        case "createUserPlugin":
+            guard let rawKind = (args["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let kind = UserPluginKind(rawValue: rawKind) else {
+                throw TreeSheetsError.invalidDimensions("Missing or invalid plugin 'kind' ('transition'|'script'|'theme').")
+            }
+            let displayName = (args["displayName"] as? String) ?? ""
+            let pluginIDArg: String?
+            if let explicitID = args["pluginID"] as? String {
+                pluginIDArg = explicitID
+            } else if let explicitID = args["id"] as? String {
+                pluginIDArg = explicitID
+            } else {
+                pluginIDArg = nil
+            }
+            let description = (args["description"] as? String) ?? ""
+            let author = (args["author"] as? String) ?? ""
+            let activateImmediately = (args["activateImmediately"] as? Bool) ?? false
+
+            let created = try workbench.createUserPlugin(
+                kind: kind,
+                displayName: displayName,
+                pluginID: pluginIDArg,
+                description: description,
+                author: author,
+                activateImmediately: activateImmediately
+            )
+
+            var directShaderValidationError: Any = NSNull()
+            if created.kind == .transition,
+               let shaderURL = created.assetURL,
+               let shaderSource = try? String(contentsOf: shaderURL, encoding: .utf8) {
+                if let err = TreeSheetsMetalShaders.validateCustomTransitionShader(
+                    source: shaderSource,
+                    entryPoint: HierarchyTransitionPluginLoader.scaffoldTransitionFragmentFunctionName
+                ) {
+                    directShaderValidationError = err
+                }
+            }
+
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["createdPlugin"] = [
+                "kind": created.kind.rawValue,
+                "id": created.id,
+                "displayName": created.displayName,
+                "directoryPath": created.directoryURL.path,
+                "manifestPath": created.manifestURL.path,
+                "assetPath": created.assetURL?.path ?? NSNull(),
+                "createdFiles": created.createdFiles,
+                "directShaderValidationError": directShaderValidationError
+            ] as [String: Any]
+            return state
+
+        case "sanitizedPluginID":
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            if let inputs = args["inputs"] as? [String] {
+                state["sanitizedIDs"] = inputs.map { PluginScaffolder.sanitizedPluginID(from: $0) }
+            }
+            if let single = args["displayName"] as? String {
+                state["sanitizedID"] = PluginScaffolder.sanitizedPluginID(from: single)
+            }
+            return state
+
+        case "importPanelAllowedContentTypes":
+            let commands = (args["commands"] as? [String])
+                ?? [(args["commandID"] as? String) ?? "IMPXML"]
+            var typesByCommand: [String: [String]] = [:]
+            for cmd in commands {
+                typesByCommand[cmd] = WorkbenchState.importPanelAllowedContentTypes(for: cmd).map(\.identifier)
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["allowedContentTypesByCommand"] = typesByCommand
+            state["importPrompt"] = workbench.localization.tr("Please select file(s) to import:")
+            return state
+
+        case "inspectSpatialMinimap":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let viewPath = doc.doc.view
+            guard let currentChildIdx = viewPath.last else {
+                throw TreeSheetsError.invalidDimensions("Spatial minimap requires zoomed view (depth > 0).")
+            }
+            let parentPath = Array(viewPath.dropLast())
+            guard let parentGrid = doc.doc.cell(at: parentPath)?.grid,
+                  parentGrid.cols > 0,
+                  parentGrid.rows > 0 else {
+                throw TreeSheetsError.invalidDimensions("Parent grid unavailable.")
+            }
+            let hoveredIdx = (args["hoveredCellIndex"] as? NSNumber)?.intValue
+            let evaluated = doc.evaluatedFormulas(variables: workbench.variables(for: doc))
+            let cellFallbackTemplate = workbench.localization.tr("Cell (%c, %r)")
+            let parentTitle: String = {
+                if parentPath.isEmpty {
+                    return workbench.localization.tr("Overview")
+                }
+                let rawText = (evaluated[parentPath] ?? doc.doc.cell(at: parentPath)?.text ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let firstLine = rawText.components(separatedBy: .newlines).first ?? ""
+                return firstLine.isEmpty ? workbench.localization.tr("Overview") : firstLine
+            }()
+            let curCol = currentChildIdx % parentGrid.cols
+            let curRow = currentChildIdx / parentGrid.cols
+            let header = SpatialMinimapHelper.headerState(
+                parentTitle: parentTitle,
+                currentRow: curRow,
+                currentCol: curCol,
+                hoveredCellIndex: hoveredIdx,
+                parentGrid: parentGrid,
+                parentPath: parentPath,
+                evaluatedFormulas: evaluated,
+                cellFallbackTemplate: cellFallbackTemplate
+            )
+            let docBG = doc.doc.root.background
+            let tiles: [[String: Any]] = parentGrid.cells.enumerated().map { idx, cell in
+                let isCurrent = (idx == currentChildIdx)
+                let hasSubgrid = (cell.grid != nil && !(cell.grid?.cells.isEmpty ?? true))
+                let isHovered = (hoveredIdx == idx)
+                let tint = SpatialMinimapHelper.tileTint(
+                    cellBackground: cell.background,
+                    documentBackground: docBG,
+                    isCurrent: isCurrent,
+                    hasSubgrid: hasSubgrid,
+                    isHovered: isHovered
+                )
+                let tintDict: Any = tint.map {
+                    [
+                        "red": $0.red,
+                        "green": $0.green,
+                        "blue": $0.blue,
+                        "opacity": $0.opacity
+                    ] as [String: Any]
+                } ?? NSNull()
+                let title = SpatialMinimapHelper.singleLineTitle(
+                    forCellIndex: idx,
+                    in: parentGrid,
+                    parentPath: parentPath,
+                    evaluatedFormulas: evaluated,
+                    cellFallbackTemplate: cellFallbackTemplate
+                )
+                return [
+                    "index": idx,
+                    "title": title,
+                    "isCurrent": isCurrent,
+                    "hasSubgrid": hasSubgrid,
+                    "isHovered": isHovered,
+                    "background": Int(cell.background & 0xFFFFFF),
+                    "tint": tintDict
+                ]
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["spatialMinimap"] = [
+                "documentBackground": Int(docBG & 0xFFFFFF),
+                "header": [
+                    "symbol": header.symbol,
+                    "title": header.title,
+                    "coordText": header.coordText,
+                    "isHoverPreview": header.isHoverPreview
+                ] as [String: Any],
+                "tiles": tiles
+            ] as [String: Any]
+            return state
+
         case "installPlugin":
             let rawPath = (args["path"] as? String) ?? (args["from"] as? String) ?? (args["url"] as? String) ?? ""
             let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4245,6 +4407,18 @@ final class AgentSocketServer {
                 info["pluginDiagnostics"] = workbench.lastPluginLoadErrors
                 info["pluginShaderErrors"] = workbench.pluginShaderErrorsByID
                 info["shaderErrorBadge"] = workbench.localization.tr("Shader Error")
+                info["newPluginCreatorLabels"] = [
+                    "newPluginButton": workbench.localization.tr("New Plugin…"),
+                    "createNewPluginTitle": workbench.localization.tr("Create New Plugin"),
+                    "pluginKindLabel": workbench.localization.tr("Plugin Kind"),
+                    "transitionKindLabel": workbench.localization.tr("Transition (.metal)"),
+                    "scriptKindLabel": workbench.localization.tr("Script (.lobster)"),
+                    "themeKindLabel": workbench.localization.tr("Theme (Colors)"),
+                    "displayNameLabel": workbench.localization.tr("Display Name"),
+                    "pluginIDLabel": workbench.localization.tr("Plugin ID"),
+                    "descriptionLabel": workbench.localization.tr("Description (optional)"),
+                    "createButton": workbench.localization.tr("Create")
+                ]
             case .quickJump:
                 let entries = workbench.activeDocument.map {
                     workbench.quickJumpEntries(for: $0, query: "")

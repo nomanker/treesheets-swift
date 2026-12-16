@@ -806,11 +806,15 @@ enum UnifiedPluginManager {
 
 // MARK: - 1-Click Plugin Bundle Importer (`INSTALLPLUGIN` & Drag-and-Drop)
 
-enum PluginKind: String, Sendable, Equatable {
+enum PluginKind: String, CaseIterable, Identifiable, Sendable, Equatable {
     case transition
     case script
     case theme
+
+    var id: String { rawValue }
 }
+
+typealias UserPluginKind = PluginKind
 
 struct InstalledPluginResult: Sendable, Equatable {
     let kind: PluginKind
@@ -3005,5 +3009,383 @@ final class PluginDirectoryWatcher: @unchecked Sendable {
 
         walk(rootStd, relPrefix: "", depth: 0)
         return DirectorySnapshot(fingerprint: fingerprints, watchDirectories: dirs, watchFiles: files)
+    }
+}
+
+// MARK: - TreeSheetsPluginKit 1-Click Plugin Scaffolder (`PluginScaffolder`)
+
+struct PluginScaffoldResult: Sendable, Equatable {
+    let kind: UserPluginKind
+    let id: String
+    let displayName: String
+    let directoryURL: URL
+    let manifestURL: URL
+    let assetURL: URL?
+    let createdFiles: [String]
+}
+
+enum PluginScaffoldError: LocalizedError, Equatable {
+    case emptyDisplayName(String)
+    case invalidPluginID(String)
+    case reservedBuiltInID(String)
+    case duplicatePluginID(String)
+    case pathTraversalRejected(String)
+    case writeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyDisplayName(let msg),
+             .invalidPluginID(let msg),
+             .reservedBuiltInID(let msg),
+             .duplicatePluginID(let msg),
+             .pathTraversalRejected(let msg),
+             .writeFailed(let msg):
+            return msg
+        }
+    }
+}
+
+/// Atomically scaffolds a ready-to-run drop-in plugin bundle (`.transition`, `.script`, or `.theme`)
+/// inside `<userDataDirectory>/plugins/<id>/` with strict pre-flight validation and zero partial writes on failure.
+enum PluginScaffolder {
+    static let maxPluginIDLength = 48
+    static let fallbackSanitizedID = "custom-plugin"
+
+    /// Converts a human display name into a clean lowercase `[a-z0-9_-]` plugin ID
+    /// (e.g., `"My Pulse Glow"` -> `"my-pulse-glow"`), falling back to `"custom-plugin"` when empty/non-ASCII.
+    static func sanitizedPluginID(from displayName: String) -> String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = ""
+        var lastWasHyphen = false
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x41 && v <= 0x5A) { // A-Z -> a-z
+                if let lower = UnicodeScalar(v + 32) {
+                    result.unicodeScalars.append(lower)
+                    lastWasHyphen = false
+                }
+            } else if (v >= 0x61 && v <= 0x7A) || (v >= 0x30 && v <= 0x39) { // a-z, 0-9
+                result.unicodeScalars.append(scalar)
+                lastWasHyphen = false
+            } else if scalar == "_" {
+                if !result.isEmpty {
+                    result.append("_")
+                    lastWasHyphen = false
+                }
+            } else if scalar == "-" || CharacterSet.whitespacesAndNewlines.contains(scalar) || !CharacterSet.alphanumerics.contains(scalar) {
+                if !result.isEmpty && !lastWasHyphen {
+                    result.append("-")
+                    lastWasHyphen = true
+                }
+            } else {
+                // Non-ASCII alphanumeric (e.g., CJK): separate tokens if needed without emitting invalid ID bytes.
+                if !result.isEmpty && !lastWasHyphen {
+                    result.append("-")
+                    lastWasHyphen = true
+                }
+            }
+        }
+        var cleaned = result.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+        if cleaned.count > maxPluginIDLength {
+            cleaned = String(cleaned.prefix(maxPluginIDLength))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+        }
+        return cleaned.isEmpty ? fallbackSanitizedID : cleaned
+    }
+
+    /// Validates `rawID` strictly against `[A-Za-z0-9_-]{1,48}`, path traversal, built-in IDs, and existing user IDs.
+    static func validatePluginID(
+        _ rawID: String,
+        existingUserPluginIDs: Set<String>
+    ) throws -> String {
+        let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw PluginScaffoldError.invalidPluginID("Plugin ID must not be empty.")
+        }
+        if trimmed == "." || trimmed == ".."
+            || trimmed.contains("..")
+            || trimmed.contains("/")
+            || trimmed.contains("\\")
+            || trimmed.contains(".")
+            || trimmed.contains("\0") {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Path traversal rejected: plugin ID '\(trimmed)' must only use letters, digits, '-' and '_'."
+            )
+        }
+        guard trimmed.count <= maxPluginIDLength else {
+            throw PluginScaffoldError.invalidPluginID(
+                "Plugin ID '\(trimmed)' must be between 1 and \(maxPluginIDLength) characters."
+            )
+        }
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            let isASCIIAlpha = (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+            let isASCIIDigit = (v >= 0x30 && v <= 0x39)
+            let isAllowedPunct = (scalar == "-" || scalar == "_")
+            guard isASCIIAlpha || isASCIIDigit || isAllowedPunct else {
+                throw PluginScaffoldError.invalidPluginID(
+                    "Plugin ID '\(trimmed)' may only contain ASCII letters, digits, '-' and '_'."
+                )
+            }
+        }
+
+        let builtInTransitionIDs = HierarchyTransitionRegistry.builtInIDs
+        let builtInThemeIDs = Set(ThemePlugin.builtInThemes.map(\.id))
+        if builtInTransitionIDs.contains(trimmed) || builtInThemeIDs.contains(trimmed) {
+            throw PluginScaffoldError.reservedBuiltInID(
+                "Plugin ID '\(trimmed)' is reserved for a built-in plugin."
+            )
+        }
+        if existingUserPluginIDs.contains(trimmed) {
+            throw PluginScaffoldError.duplicatePluginID(
+                "A plugin with ID '\(trimmed)' already exists."
+            )
+        }
+        return trimmed
+    }
+
+    /// Scaffolds a working `.transition`, `.script`, or `.theme` plugin atomically inside `<pluginsDirectory>/<id>/`.
+    @discardableResult
+    static func create(
+        kind: UserPluginKind,
+        displayName rawDisplayName: String,
+        pluginID rawPluginID: String? = nil,
+        description rawDescription: String = "",
+        author rawAuthor: String = "",
+        in pluginsDirectory: URL,
+        existingUserPluginIDs: Set<String> = []
+    ) throws -> PluginScaffoldResult {
+        let displayName = rawDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !displayName.isEmpty else {
+            throw PluginScaffoldError.emptyDisplayName("Plugin display name must not be empty.")
+        }
+
+        let candidateID: String
+        if let explicit = rawPluginID {
+            candidateID = explicit
+        } else {
+            candidateID = sanitizedPluginID(from: displayName)
+        }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+
+        // Merge caller-supplied IDs with any manifests already on disk in `pluginsDirectory` across all 3 kinds.
+        var allExistingIDs = existingUserPluginIDs
+        var rootIsDir: ObjCBool = false
+        if fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue {
+            for manifestURL in HierarchyTransitionPluginLoader.discoverManifestURLs(in: pluginsRootStd) {
+                if let data = try? Data(contentsOf: manifestURL),
+                   let dict = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
+                   let existingID = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !existingID.isEmpty {
+                    allExistingIDs.insert(existingID)
+                }
+            }
+        }
+
+        let validatedID = try validatePluginID(candidateID, existingUserPluginIDs: allExistingIDs)
+
+        // Verify lexical containment strictly inside `<pluginsDirectory>/`.
+        let destDirStd = pluginsRootStd.appendingPathComponent(validatedID, isDirectory: true).standardizedFileURL
+        guard isStrictlyInside(candidate: destDirStd, directory: pluginsRootStd) else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Path traversal rejected: destination folder escapes plugins directory."
+            )
+        }
+
+        // Refuse overwriting an existing directory with the same name.
+        if fm.fileExists(atPath: destDirStd.path) {
+            throw PluginScaffoldError.duplicatePluginID(
+                "Plugin folder '\(validatedID)' already exists."
+            )
+        }
+
+        // Ensure `<pluginsDirectory>/` exists only after all pre-flight validation has succeeded.
+        do {
+            try fm.createDirectory(at: pluginsRootStd, withIntermediateDirectories: true)
+        } catch {
+            throw PluginScaffoldError.writeFailed(
+                "Could not create plugins directory: \(error.localizedDescription)"
+            )
+        }
+
+        // Double-check symlink-resolved containment inside resolved `<pluginsDirectory>/`.
+        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
+        let destDirReal = pluginsRootReal.appendingPathComponent(validatedID, isDirectory: true).standardizedFileURL
+        guard isStrictlyInside(candidate: destDirReal, directory: pluginsRootReal) else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Path traversal rejected: resolved destination escapes plugins directory."
+            )
+        }
+
+        let descriptionText = rawDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let authorText = rawAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAuthor = authorText.isEmpty ? "User" : authorText
+
+        let manifestFileName = "\(validatedID).tsplugin.json"
+        let manifestData: Data
+        let assetFileName: String?
+        let assetContents: String?
+
+        switch kind {
+        case .transition:
+            let shaderName = "\(validatedID).metal"
+            let resolvedDesc = descriptionText.isEmpty
+                ? "Custom Metal hierarchy transition based on Spatial Gather & Disperse."
+                : descriptionText
+            let manifest = TransitionPluginManifest(
+                kind: "transition",
+                id: validatedID,
+                displayName: displayName,
+                description: resolvedDesc,
+                duration: 0.40,
+                basePreset: SpatialGatherTransitionPlugin.pluginID,
+                shaderFile: shaderName,
+                fragmentFunction: HierarchyTransitionPluginLoader.scaffoldTransitionFragmentFunctionName
+            )
+            manifestData = try encodeManifest(manifest)
+            assetFileName = shaderName
+            assetContents = HierarchyTransitionPluginLoader.scaffoldTransitionShaderMSL + "\n"
+
+        case .script:
+            let scriptName = "\(validatedID).lobster"
+            let resolvedDesc = descriptionText.isEmpty
+                ? "Custom Lobster command script walking the active sheet and summarizing its cells."
+                : descriptionText
+            let manifest = ScriptPluginManifest(
+                kind: "script",
+                id: validatedID,
+                displayName: displayName,
+                description: resolvedDesc,
+                scriptFile: scriptName,
+                version: "1.0.0",
+                author: resolvedAuthor
+            )
+            manifestData = try encodeManifest(manifest)
+            assetFileName = scriptName
+            assetContents = makeScaffoldScriptCode(displayName: displayName) + "\n"
+
+        case .theme:
+            let resolvedDesc = descriptionText.isEmpty
+                ? "Custom color palette theme for TreeSheets."
+                : descriptionText
+            let manifest = ThemePluginManifest(
+                kind: "theme",
+                id: validatedID,
+                displayName: displayName,
+                description: resolvedDesc,
+                version: "1.0.0",
+                author: resolvedAuthor,
+                colors: ThemePluginColorsManifest(
+                    cursorColor: "#2563eb",
+                    hoverShadowColor: "#94a3b8",
+                    searchColor: "#d97706",
+                    linkColor: "#0284c7",
+                    operationColor: "#e0f2fe",
+                    varAssignColor: "#fef3c7",
+                    varReadColor: "#ede9fe",
+                    viewColor: "#dcfce7",
+                    customColor: "#7c3aed"
+                )
+            )
+            manifestData = try encodeManifest(manifest)
+            assetFileName = nil
+            assetContents = nil
+        }
+
+        // Write into a hidden sibling staging folder, then move atomically into place so partial folders never exist.
+        let stagingDir = pluginsRootStd.appendingPathComponent(".tsplugin-scaffold-\(UUID().uuidString)", isDirectory: true)
+        var didMove = false
+        defer {
+            if !didMove {
+                try? fm.removeItem(at: stagingDir)
+            }
+        }
+
+        var createdRelativeFiles: [String] = []
+        do {
+            try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            let stagedManifestURL = stagingDir.appendingPathComponent(manifestFileName)
+            try manifestData.write(to: stagedManifestURL, options: .atomic)
+            createdRelativeFiles.append(manifestFileName)
+
+            if let assetName = assetFileName, let assetBody = assetContents {
+                let stagedAssetURL = stagingDir.appendingPathComponent(assetName)
+                try Data(assetBody.utf8).write(to: stagedAssetURL, options: .atomic)
+                createdRelativeFiles.append(assetName)
+            }
+
+            try fm.moveItem(at: stagingDir, to: destDirStd)
+            didMove = true
+        } catch {
+            throw PluginScaffoldError.writeFailed(
+                "Failed creating plugin '\(validatedID)': \(error.localizedDescription)"
+            )
+        }
+
+        let finalManifestURL = destDirStd.appendingPathComponent(manifestFileName).standardizedFileURL
+        let finalAssetURL = assetFileName.map { destDirStd.appendingPathComponent($0).standardizedFileURL }
+
+        return PluginScaffoldResult(
+            kind: kind,
+            id: validatedID,
+            displayName: displayName,
+            directoryURL: destDirStd,
+            manifestURL: finalManifestURL,
+            assetURL: finalAssetURL,
+            createdFiles: createdRelativeFiles.sorted()
+        )
+    }
+
+    private static func encodeManifest<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        do {
+            var encoded = try encoder.encode(value)
+            encoded.append(0x0A)
+            return encoded
+        } catch {
+            throw PluginScaffoldError.writeFailed(
+                "Could not encode plugin manifest: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private static func makeScaffoldScriptCode(displayName: String) -> String {
+        let safeLabel = displayName
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        return """
+        // TreeSheetsPluginKit Custom Script — \(safeLabel)
+        // Edit this file and click "Reload Plugins" inside TreeSheets to run your updates immediately.
+
+        import std
+
+        var total_cells = 0
+        var non_empty_cells = 0
+
+        def walk_sheet() -> void:
+            total_cells++
+            let text = ts.get_text()
+            if text.length > 0:
+                non_empty_cells++
+            for(ts.num_children()) i:
+                ts.goto_child(i)
+                walk_sheet()
+                ts.goto_parent()
+
+        ts.goto_root()
+        walk_sheet()
+        ts.set_status_message("\(safeLabel): {non_empty_cells} non-empty of {total_cells} cell(s)")
+        """
+    }
+
+    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
+        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        let candPath = candidate.path
+        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
     }
 }
