@@ -4406,6 +4406,225 @@ enum PluginScaffolder {
         """
     }
 
+    /// Atomically updates all 9 `#RRGGBB` color entries in a user theme plugin's `.tsplugin.json` manifest
+    /// while preserving all existing metadata and rejecting built-in themes or symlink/path escapes.
+    @discardableResult
+    static func updateUserThemeColors(
+        pluginID: String,
+        colors: ColorPreferencesDraft,
+        pluginsDirectory: URL,
+        themePlugins: [ThemePlugin]
+    ) throws -> ThemePlugin {
+        try ThemePluginEditor.updateUserThemeColors(
+            pluginID: pluginID,
+            colors: colors,
+            pluginsDirectory: pluginsDirectory,
+            themePlugins: themePlugins
+        )
+    }
+
+    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
+        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        let candPath = candidate.path
+        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
+    }
+}
+
+// MARK: - Atomic User Theme Color Editor (`ThemePluginEditor`)
+
+enum ThemePluginEditError: LocalizedError, Equatable {
+    case builtInThemeProtected(String)
+    case themeNotFound(String)
+    case symlinkOrEscapeRejected(String)
+    case invalidManifest(String)
+    case writeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .builtInThemeProtected(let msg),
+             .themeNotFound(let msg),
+             .symlinkOrEscapeRejected(let msg),
+             .invalidManifest(let msg),
+             .writeFailed(let msg):
+            return msg
+        }
+    }
+}
+
+/// Safely and atomically updates the 9-color `"colors"` object of a user `"kind": "theme"` plugin
+/// manifest strictly inside `<userDataDirectory>/plugins/`, preserving all other manifest fields.
+enum ThemePluginEditor {
+    @discardableResult
+    static func updateUserThemeColors(
+        pluginID rawPluginID: String,
+        colors: ColorPreferencesDraft,
+        pluginsDirectory: URL,
+        themePlugins: [ThemePlugin]
+    ) throws -> ThemePlugin {
+        let trimmedID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw ThemePluginEditError.themeNotFound("Theme plugin ID must not be empty.")
+        }
+
+        if ThemePlugin.builtInThemeIDs.contains(trimmedID) {
+            throw ThemePluginEditError.builtInThemeProtected(
+                "Built-in theme '\(trimmedID)' cannot be modified directly. Duplicate it to customize."
+            )
+        }
+
+        guard let theme = themePlugins.first(where: { $0.id == trimmedID }) else {
+            throw ThemePluginEditError.themeNotFound("Theme plugin '\(trimmedID)' not found.")
+        }
+        guard !theme.isBuiltIn else {
+            throw ThemePluginEditError.builtInThemeProtected(
+                "Built-in theme '\(trimmedID)' cannot be modified directly. Duplicate it to customize."
+            )
+        }
+        guard let rawManifestURL = theme.manifestURL else {
+            throw ThemePluginEditError.themeNotFound("Theme plugin '\(trimmedID)' has no editable manifest file.")
+        }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var rootIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            throw ThemePluginEditError.symlinkOrEscapeRejected(
+                "Plugins directory does not exist: \(pluginsRootStd.path)"
+            )
+        }
+
+        let manifestStd = rawManifestURL.standardizedFileURL
+        guard isStrictlyInside(candidate: manifestStd, directory: pluginsRootStd) else {
+            throw ThemePluginEditError.symlinkOrEscapeRejected(
+                "Refusing to edit theme manifest outside plugins directory."
+            )
+        }
+
+        // Reject symbolic links on the manifest itself OR any intermediate folder inside `pluginsDirectory`.
+        let rootPrefix = pluginsRootStd.path.hasSuffix("/") ? pluginsRootStd.path : pluginsRootStd.path + "/"
+        let relativePath = String(manifestStd.path.dropFirst(rootPrefix.count))
+        let relativeComponents = relativePath.split(separator: "/").map(String.init)
+        guard !relativeComponents.isEmpty else {
+            throw ThemePluginEditError.symlinkOrEscapeRejected(
+                "Refusing to edit invalid theme manifest path."
+            )
+        }
+        var walkURL = pluginsRootStd
+        for component in relativeComponents {
+            walkURL = walkURL.appendingPathComponent(component)
+            if isSymbolicLink(atPath: walkURL.path, fm: fm) {
+                throw ThemePluginEditError.symlinkOrEscapeRejected(
+                    "Refusing to edit symlinked theme manifest or directory '\(component)'."
+                )
+            }
+        }
+
+        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
+        let manifestReal = manifestStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: manifestReal, directory: pluginsRootReal) else {
+            throw ThemePluginEditError.symlinkOrEscapeRejected(
+                "Refusing to edit theme manifest whose resolved path escapes plugins directory."
+            )
+        }
+
+        var manifestIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir), !manifestIsDir.boolValue else {
+            throw ThemePluginEditError.themeNotFound(
+                "Theme manifest file does not exist: \(manifestStd.lastPathComponent)"
+            )
+        }
+
+        let existingData: Data
+        do {
+            existingData = try Data(contentsOf: manifestStd)
+        } catch {
+            throw ThemePluginEditError.invalidManifest(
+                "Could not read theme manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        let parsedObject: Any
+        do {
+            parsedObject = try JSONSerialization.jsonObject(with: existingData, options: [])
+        } catch {
+            throw ThemePluginEditError.invalidManifest(
+                "Malformed JSON in theme manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        guard var manifestDict = parsedObject as? [String: Any] else {
+            throw ThemePluginEditError.invalidManifest(
+                "Malformed theme manifest '\(manifestStd.lastPathComponent)': expected a JSON object."
+            )
+        }
+
+        let rawKind = (manifestDict["kind"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard rawKind == "theme" else {
+            throw ThemePluginEditError.invalidManifest(
+                "Manifest '\(manifestStd.lastPathComponent)' is not a theme plugin."
+            )
+        }
+
+        manifestDict["colors"] = [
+            "cursorColor": TreeSheetsColor.cssHex(colors.cursorColor),
+            "hoverShadowColor": TreeSheetsColor.cssHex(colors.hoverShadowColor),
+            "searchColor": TreeSheetsColor.cssHex(colors.searchColor),
+            "linkColor": TreeSheetsColor.cssHex(colors.linkColor),
+            "operationColor": TreeSheetsColor.cssHex(colors.operationColor),
+            "varAssignColor": TreeSheetsColor.cssHex(colors.varAssignColor),
+            "varReadColor": TreeSheetsColor.cssHex(colors.varReadColor),
+            "viewColor": TreeSheetsColor.cssHex(colors.viewColor),
+            "customColor": TreeSheetsColor.cssHex(colors.customColor)
+        ]
+
+        var encodedData: Data
+        do {
+            encodedData = try JSONSerialization.data(
+                withJSONObject: manifestDict,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            encodedData.append(0x0A)
+        } catch {
+            throw ThemePluginEditError.writeFailed(
+                "Could not encode updated theme manifest: \(error.localizedDescription)"
+            )
+        }
+
+        do {
+            try encodedData.write(to: manifestStd, options: .atomic)
+        } catch {
+            throw ThemePluginEditError.writeFailed(
+                "Could not write updated theme manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        return ThemePlugin(
+            id: theme.id,
+            displayName: theme.displayName,
+            descriptionText: theme.descriptionText,
+            colors: colors,
+            isBuiltIn: false,
+            version: theme.version,
+            author: theme.author,
+            manifestLabel: theme.manifestLabel,
+            manifestURL: manifestStd
+        )
+    }
+
+    private static func isSymbolicLink(atPath path: String, fm: FileManager) -> Bool {
+        if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil {
+            return true
+        }
+        if let attrs = try? fm.attributesOfItem(atPath: path),
+           let type = attrs[.type] as? FileAttributeType,
+           type == .typeSymbolicLink {
+            return true
+        }
+        return false
+    }
+
     private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
         let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
         let candPath = candidate.path

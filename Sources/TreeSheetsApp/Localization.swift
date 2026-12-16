@@ -1295,7 +1295,18 @@ final class AppLocalization: ObservableObject {
         "Can only move this cell from a Nx1 or 1xN grid.": "只能从 Nx1 或 1xN 网格中移动此单元格。",
         "No image in this cell.": "此单元格中没有图像。",
         "Uses": "使用",
-        "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):": "部分图标基于 Microsoft 的 vscode-icons（CC BY 4.0）："
+        "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):": "部分图标基于 Microsoft 的 vscode-icons（CC BY 4.0）：",
+        "Customize Colors": "自定义颜色",
+        "Customize Colors for %s": "自定义 %s 的颜色",
+        "Edit all 9 colors of this user theme inline": "在此内联编辑该用户主题的全部 9 种颜色",
+        "Save & Apply": "保存并应用",
+        "Restore saved colors for this theme": "恢复该主题已保存的颜色",
+        "Save updated colors to this theme manifest and apply live": "将更新后的颜色保存到该主题清单并立即应用",
+        "Updated theme colors for %s.": "已更新主题“%s”的颜色。",
+        "Built-in themes cannot be edited directly. Duplicate the theme first.": "内置主题无法直接编辑，请先复制后再自定义。",
+        "Assign Shortcut…": "分配快捷键…",
+        "Assign Shortcut for %s": "为 %s 分配快捷键",
+        "Open Customize Shortcuts pre-selected to this plugin": "打开自定义快捷键并预选此插件"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -2069,7 +2080,18 @@ final class AppLocalization: ObservableObject {
         "Can only move this cell from a Nx1 or 1xN grid.": "只能從 Nx1 或 1xN 網格中移動此儲存格。",
         "No image in this cell.": "此儲存格中沒有圖片。",
         "Uses": "使用",
-        "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):": "部分圖示基於 Microsoft 的 vscode-icons（CC BY 4.0）："
+        "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):": "部分圖示基於 Microsoft 的 vscode-icons（CC BY 4.0）：",
+        "Customize Colors": "自訂顏色",
+        "Customize Colors for %s": "自訂 %s 的顏色",
+        "Edit all 9 colors of this user theme inline": "在此內嵌編輯此使用者主題的全部 9 種顏色",
+        "Save & Apply": "儲存並套用",
+        "Restore saved colors for this theme": "還原此主題已儲存的顏色",
+        "Save updated colors to this theme manifest and apply live": "將更新後的顏色儲存至此主題清單並立即套用",
+        "Updated theme colors for %s.": "已更新主題「%s」的顏色。",
+        "Built-in themes cannot be edited directly. Duplicate the theme first.": "內建主題無法直接編輯，請先複製後再自訂。",
+        "Assign Shortcut…": "指派快捷鍵…",
+        "Assign Shortcut for %s": "為 %s 指派快捷鍵",
+        "Open Customize Shortcuts pre-selected to this plugin": "開啟自訂快捷鍵並預選此外掛"
     ]
 }
 

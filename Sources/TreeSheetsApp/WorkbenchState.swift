@@ -583,7 +583,7 @@ enum WorkbenchDialog: Identifiable {
     case customColorPrompt(currentColor: UInt32, applyTarget: ColorTarget? = nil, recursive: Bool = false)
     case fontPrompt(isFixedFont: Bool)
     case languagePrompt(currentPreference: String)
-    case customizeShortcuts
+    case customizeShortcuts(initialCommandID: String? = nil)
     case removeFromList(kind: RemoveListItemKind, items: [String])
     case saveTemplateNamePrompt(suggestedName: String)
     case openExamplePicker
@@ -612,7 +612,11 @@ enum WorkbenchDialog: Identifiable {
         case .customColorPrompt: return "customColorPrompt"
         case .fontPrompt(let fixed): return "fontPrompt:\(fixed)"
         case .languagePrompt: return "languagePrompt"
-        case .customizeShortcuts: return "customizeShortcuts"
+        case .customizeShortcuts(let initialCommandID):
+            if let cmd = initialCommandID?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+                return "customizeShortcuts:\(cmd)"
+            }
+            return "customizeShortcuts"
         case .removeFromList(let kind, _): return "removeFromList:\(kind.rawValue)"
         case .saveTemplateNamePrompt: return "saveTemplateNamePrompt"
         case .openExamplePicker: return "openExamplePicker"
@@ -1746,6 +1750,15 @@ final class WorkbenchState: ObservableObject {
         bumpRevision()
     }
 
+    /// Opens the shortcut customization dialog (`CUSTKEY`), optionally pre-selected to a specific
+    /// command or plugin command ID (e.g., `"transition:<id>"`, `"pluginscript:<id>"`, `"theme:<id>"`).
+    func openCustomizeShortcuts(forCommandID commandID: String? = nil) {
+        let normalized = commandID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String? = (normalized?.isEmpty == false) ? normalized : nil
+        activeDialog = .customizeShortcuts(initialCommandID: resolved)
+        bumpRevision()
+    }
+
     /// Cancels the shortcut customization dialog (`upstream/src/document.h:3005`):
     /// closes the modal and emits localized `"Keybinding cancelled."`.
     func cancelCustomizeShortcuts() {
@@ -2861,6 +2874,39 @@ final class WorkbenchState: ObservableObject {
         statusMessage = localization.tr("Theme applied: %s").replacingOccurrences(of: "%s", with: title)
         bumpRevision()
         return true
+    }
+
+    /// Atomically updates all 9 colors of a drop-in user theme plugin manifest inside
+    /// `<userDataDirectory>/plugins/`, hot-reloads plugins cleanly (updating the watcher baseline),
+    /// optionally applies the updated theme live across all canvases, and emits localized status.
+    @discardableResult
+    func updateUserThemePluginColors(
+        pluginID: String,
+        colors: ColorPreferencesDraft,
+        applyImmediately: Bool = true
+    ) throws -> ThemePlugin {
+        let trimmed = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ThemePlugin.builtInThemeIDs.contains(trimmed) {
+            let localizedErr = localization.tr("Built-in themes cannot be edited directly. Duplicate the theme first.")
+            throw ThemePluginEditError.builtInThemeProtected(localizedErr)
+        }
+        let updated = try ThemePluginEditor.updateUserThemeColors(
+            pluginID: trimmed,
+            colors: colors,
+            pluginsDirectory: pluginsDirectoryURL(),
+            themePlugins: allThemePlugins
+        )
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        if applyImmediately {
+            _ = applyThemePlugin(id: updated.id)
+        }
+        let reloaded = loadedThemePlugins.first(where: { $0.id == updated.id }) ?? updated
+        statusMessage = localization
+            .tr("Updated theme colors for %s.")
+            .replacingOccurrences(of: "%s", with: reloaded.displayName)
+        bumpRevision()
+        return reloaded
     }
 
     /// Resets all 9 color preferences to Classic TreeSheets (`upstream/src/system.h:104-114`) defaults and refreshes canvases.
@@ -4436,6 +4482,7 @@ final class WorkbenchState: ObservableObject {
             let reloadedSheet = try TreeSheetsCTS.readCTS(reloadedData)
             doc.finish(cancel: true)
             doc.doc = reloadedSheet
+            doc.clearUndoRedoHistory()
             doc.protection = updatedProtection
             if doc.doc.view.isEmpty && !previousView.isEmpty && doc.doc.cell(at: previousView)?.grid != nil {
                 doc.doc.view = previousView
@@ -4445,6 +4492,9 @@ final class WorkbenchState: ObservableObject {
             doc.saved = doc.saveVersion
             doc.markWritten(doc.saveVersion, recovery: false)
             syncLinkedViews(from: doc)
+            for sib in siblingsInCluster(of: doc.id) where sib.id != doc.id {
+                sib.clearUndoRedoHistory()
+            }
             discardRecoveryCopy(for: doc)
             statusMessage = localization.tr("File has been re-loaded because of modifications of another program / computer")
             bumpRevision()
@@ -5095,6 +5145,7 @@ final class WorkbenchState: ObservableObject {
             let previousView = existing.doc.view
             existing.finish(cancel: true)
             existing.doc = sheet
+            existing.clearUndoRedoHistory()
             if existing.doc.view.isEmpty && !previousView.isEmpty && existing.doc.cell(at: previousView)?.grid != nil {
                 existing.doc.view = previousView
             }
@@ -5105,6 +5156,9 @@ final class WorkbenchState: ObservableObject {
             existing.saved = existing.saveVersion
             existing.markWritten(existing.saveVersion, recovery: false)
             syncLinkedViews(from: existing)
+            for sib in siblingsInCluster(of: existing.id) where sib.id != existing.id {
+                sib.clearUndoRedoHistory()
+            }
             discardRecoveryCopy(for: existing)
             encryptedDialogErrorMessage = ""
             activeDialog = nil
@@ -5352,7 +5406,11 @@ final class WorkbenchState: ObservableObject {
                 let fm = FileManager.default
                 try? fm.removeItem(at: siblingRecoveryFileURL(for: previousFileURL))
                 try? fm.removeItem(at: siblingRecoveryFileURL(for: Self.canonicalFileURL(previousFileURL)))
+                pendingConflictPaths.remove(previousFileURL.standardizedFileURL.path)
+                pendingConflictPaths.remove(Self.canonicalFileURL(previousFileURL).path)
             }
+            pendingConflictPaths.remove(destination.standardizedFileURL.path)
+            pendingConflictPaths.remove(Self.canonicalFileURL(destination).path)
             doc.fileURL = destination
             doc.name = destination.lastPathComponent
             doc.diskDigest = Self.sha256Hex(bytes)
@@ -7704,7 +7762,7 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "CUSTKEY":
-            activeDialog = .customizeShortcuts
+            activeDialog = .customizeShortcuts()
             return
         case "COMMANDPALETTE":
             activeDocument?.finish()

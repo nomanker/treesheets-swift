@@ -1947,8 +1947,9 @@ final class AgentSocketServer {
                 throw TreeSheetsError.scriptError("No document open.")
             }
             let explicitURL = (args["path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            let isSaveAs = (args["saveAs"] as? Bool) ?? false
             if explicitURL != nil { inspectedPath = nil }
-            guard workbench.saveDocument(doc, saveAs: false, explicitURL: explicitURL) else {
+            guard workbench.saveDocument(doc, saveAs: isSaveAs, explicitURL: explicitURL) else {
                 throw TreeSheetsError.corruptedFile("Save failed.")
             }
 
@@ -3793,6 +3794,98 @@ final class AgentSocketServer {
             state["appliedTheme"] = applied
             return state
 
+        case "updateUserThemeColors":
+            let themeID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !themeID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing theme plugin 'id'.")
+            }
+            let applyImmediately = (args["applyImmediately"] as? Bool) ?? true
+            let colorSource = (args["colors"] as? [String: Any]) ?? args
+            var draft = workbench.allThemePlugins.first(where: { $0.id == themeID })?.colors ?? .defaults
+
+            func parseColorArg(_ key: String) throws -> UInt32? {
+                guard let raw = colorSource[key] else { return nil }
+                if let hex = raw as? String {
+                    let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let parsed = TreeSheetsColor.fromCSSHex(trimmed) else {
+                        throw TreeSheetsError.invalidDimensions("Invalid CSS hex color '\(hex)' for '\(key)'.")
+                    }
+                    return parsed
+                }
+                if let num = raw as? NSNumber {
+                    return num.uint32Value & 0xffffff
+                }
+                throw TreeSheetsError.invalidDimensions("Invalid color value for '\(key)'.")
+            }
+
+            if let v = try parseColorArg("cursorColor") { draft.cursorColor = v }
+            if let v = try parseColorArg("hoverShadowColor") { draft.hoverShadowColor = v }
+            if let v = try parseColorArg("searchColor") { draft.searchColor = v }
+            if let v = try parseColorArg("linkColor") { draft.linkColor = v }
+            if let v = try parseColorArg("operationColor") { draft.operationColor = v }
+            if let v = try parseColorArg("varAssignColor") { draft.varAssignColor = v }
+            if let v = try parseColorArg("varReadColor") { draft.varReadColor = v }
+            if let v = try parseColorArg("viewColor") { draft.viewColor = v }
+            if let v = try parseColorArg("customColor") { draft.customColor = v }
+
+            let updated = try workbench.updateUserThemePluginColors(
+                pluginID: themeID,
+                colors: draft,
+                applyImmediately: applyImmediately
+            )
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["updatedTheme"] = [
+                "id": updated.id,
+                "displayName": updated.displayName,
+                "manifestURL": updated.manifestURL?.path ?? NSNull(),
+                "colorsHex": [
+                    "cursorColor": TreeSheetsColor.cssHex(updated.colors.cursorColor),
+                    "hoverShadowColor": TreeSheetsColor.cssHex(updated.colors.hoverShadowColor),
+                    "searchColor": TreeSheetsColor.cssHex(updated.colors.searchColor),
+                    "linkColor": TreeSheetsColor.cssHex(updated.colors.linkColor),
+                    "operationColor": TreeSheetsColor.cssHex(updated.colors.operationColor),
+                    "varAssignColor": TreeSheetsColor.cssHex(updated.colors.varAssignColor),
+                    "varReadColor": TreeSheetsColor.cssHex(updated.colors.varReadColor),
+                    "viewColor": TreeSheetsColor.cssHex(updated.colors.viewColor),
+                    "customColor": TreeSheetsColor.cssHex(updated.colors.customColor)
+                ]
+            ] as [String: Any]
+            return state
+
+        case "openCustomizeShortcutsForPlugin":
+            let resolvedCommandID: String?
+            if let explicitCmd = (args["commandID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !explicitCmd.isEmpty {
+                if explicitCmd.hasPrefix("pluginscript:") {
+                    let scriptID = String(explicitCmd.dropFirst("pluginscript:".count))
+                    if !workbench.isScriptPluginEnabled(scriptID) {
+                        throw TreeSheetsError.invalidDimensions("Script plugin '\(scriptID)' is disabled.")
+                    }
+                }
+                resolvedCommandID = explicitCmd
+            } else if let rawKind = (args["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                      let rawID = ((args["id"] as? String) ?? (args["pluginID"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawID.isEmpty {
+                switch rawKind {
+                case "transition":
+                    resolvedCommandID = "transition:\(rawID)"
+                case "script":
+                    guard workbench.isScriptPluginEnabled(rawID) else {
+                        throw TreeSheetsError.invalidDimensions("Script plugin '\(rawID)' is disabled.")
+                    }
+                    resolvedCommandID = "pluginscript:\(rawID)"
+                case "theme":
+                    resolvedCommandID = "theme:\(rawID)"
+                default:
+                    throw TreeSheetsError.invalidDimensions("Unsupported plugin kind '\(rawKind)'.")
+                }
+            } else {
+                resolvedCommandID = nil
+            }
+            workbench.openCustomizeShortcuts(forCommandID: resolvedCommandID)
+            return buildStateInspection(inspectedPath: inspectedPath)
+
         case "resetThemeColors":
             workbench.resetThemeColorsToClassic()
             return buildStateInspection(inspectedPath: inspectedPath)
@@ -4669,14 +4762,29 @@ final class AgentSocketServer {
                         "displayName": theme.isBuiltIn ? workbench.localization.tr(theme.displayName) : theme.displayName,
                         "description": theme.isBuiltIn ? workbench.localization.tr(theme.descriptionText) : theme.descriptionText,
                         "isBuiltIn": theme.isBuiltIn,
+                        "canCustomizeColors": !theme.isBuiltIn,
                         "manifestURL": theme.manifestURL?.path ?? NSNull(),
                         "version": theme.version,
                         "author": theme.author,
                         "active": activeThemeID == theme.id,
                         "shortcut": boundShortcut,
-                        "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
+                        "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut),
+                        "colorsHex": [
+                            "cursorColor": TreeSheetsColor.cssHex(theme.colors.cursorColor),
+                            "hoverShadowColor": TreeSheetsColor.cssHex(theme.colors.hoverShadowColor),
+                            "searchColor": TreeSheetsColor.cssHex(theme.colors.searchColor),
+                            "linkColor": TreeSheetsColor.cssHex(theme.colors.linkColor),
+                            "operationColor": TreeSheetsColor.cssHex(theme.colors.operationColor),
+                            "varAssignColor": TreeSheetsColor.cssHex(theme.colors.varAssignColor),
+                            "varReadColor": TreeSheetsColor.cssHex(theme.colors.varReadColor),
+                            "viewColor": TreeSheetsColor.cssHex(theme.colors.viewColor),
+                            "customColor": TreeSheetsColor.cssHex(theme.colors.customColor)
+                        ]
                     ]
                 }
+                info["customizeColorsLabel"] = workbench.localization.tr("Customize Colors")
+                info["saveAndApplyLabel"] = workbench.localization.tr("Save & Apply")
+                info["assignShortcutLabel"] = workbench.localization.tr("Assign Shortcut…")
                 info["disabledScriptPluginIDs"] = workbench.settings.disabledScriptPluginIDs.sorted()
                 info["diagnostics"] = workbench.lastPluginLoadErrors
                 info["pluginDiagnostics"] = workbench.lastPluginLoadErrors
@@ -4739,13 +4847,24 @@ final class AgentSocketServer {
                 info["entryCount"] = entries.count
                 info["entries"] = Self.serializeQuickJumpEntries(entries)
                 info["recentCommandIDs"] = workbench.recentCommandIDs
-            case .customizeShortcuts:
-                info["customizableCommands"] = AppMenuController.customizableCommands(
+            case .customizeShortcuts(let initialCommandID):
+                let commands = AppMenuController.customizableCommands(
                     localization: workbench.localization,
                     scriptPlugins: workbench.enabledScriptPlugins,
                     transitionPlugins: HierarchyTransitionRegistry.shared.allPlugins,
                     themePlugins: workbench.allThemePlugins
-                ).map { entry -> [String: Any] in
+                )
+                let requested = initialCommandID?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedCommandID: String
+                if let requested, !requested.isEmpty, commands.contains(where: { $0.id == requested }) {
+                    resolvedCommandID = requested
+                } else {
+                    resolvedCommandID = "NEW"
+                }
+                info["initialCommandID"] = initialCommandID ?? NSNull()
+                info["selectedCommandID"] = resolvedCommandID
+                info["selectedShortcut"] = workbench.effectiveShortcut(for: resolvedCommandID)
+                info["customizableCommands"] = commands.map { entry -> [String: Any] in
                     let shortcut = workbench.effectiveShortcut(for: entry.id)
                     return [
                         "id": entry.id,

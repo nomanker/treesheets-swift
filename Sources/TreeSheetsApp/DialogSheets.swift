@@ -100,6 +100,17 @@ struct WorkbenchDialogSheetView: View {
     @State private var newPluginIDEditedManually: Bool = false
     @State private var newPluginDescription: String = ""
     @State private var newPluginValidationError: String = ""
+    @State private var editingThemePluginID: String? = nil
+    @State private var themeEditCursorColor: Color = .green
+    @State private var themeEditHoverShadowColor: Color = .gray
+    @State private var themeEditSearchColor: Color = .red
+    @State private var themeEditLinkColor: Color = .blue
+    @State private var themeEditOperationColor: Color = .red
+    @State private var themeEditVarAssignColor: Color = .blue
+    @State private var themeEditVarReadColor: Color = .blue
+    @State private var themeEditViewColor: Color = .green
+    @State private var themeEditCustomColor: Color = .white
+    @State private var themeEditError: String = ""
     @State private var quickJumpQuery: String = ""
     @State private var quickJumpSelectedIndex: Int = 0
     @State private var errorBanner: String = ""
@@ -288,9 +299,22 @@ struct WorkbenchDialogSheetView: View {
                 let resolved = AppLocalization.resolveCatalogCode(preference: currentPreference)
                 selectedListValue = currentPreference.isEmpty ? "" : (options.contains(resolved) ? resolved : "en")
             }
-        case .customizeShortcuts:
-            shortcutCommandID = "NEW"
-            shortcutKeyInput = workbench.effectiveShortcut(for: "NEW")
+        case .customizeShortcuts(let initialCommandID):
+            let commands = AppMenuController.customizableCommands(
+                localization: localization,
+                scriptPlugins: workbench.enabledScriptPlugins,
+                transitionPlugins: HierarchyTransitionRegistry.shared.allPlugins,
+                themePlugins: workbench.allThemePlugins
+            )
+            let requested = initialCommandID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetCmd: String
+            if let requested, !requested.isEmpty, commands.contains(where: { $0.id == requested }) {
+                targetCmd = requested
+            } else {
+                targetCmd = "NEW"
+            }
+            shortcutCommandID = targetCmd
+            shortcutKeyInput = workbench.effectiveShortcut(for: targetCmd)
         case .removeFromList(_, let items):
             selectedListValue = items.first ?? ""
         case .saveTemplateNamePrompt(let suggestedName):
@@ -312,6 +336,8 @@ struct WorkbenchDialogSheetView: View {
         case .pluginManager:
             pluginFilterQuery = ""
             pluginFilterCategory = .all
+            editingThemePluginID = nil
+            themeEditError = ""
             resetNewPluginCreator(collapse: true)
         case .quickJump(let initialQuery):
             quickJumpQuery = initialQuery
@@ -1359,7 +1385,12 @@ struct WorkbenchDialogSheetView: View {
                                                 fill: isBuiltIn ? WorkbenchPalette.subtle : WorkbenchPalette.tint
                                             )
                                             if !shortcutBadge.isEmpty {
-                                                pluginBadge(shortcutBadge, tint: WorkbenchPalette.accent, fill: WorkbenchPalette.tint)
+                                                pluginShortcutBadgeButton(
+                                                    shortcutBadge,
+                                                    commandID: "transition:\(plugin.id)",
+                                                    pluginTitle: title,
+                                                    isEnabled: true
+                                                )
                                             }
                                             if plugin.customFragmentShaderSource != nil {
                                                 pluginBadge(
@@ -1414,6 +1445,11 @@ struct WorkbenchDialogSheetView: View {
                                             )
                                             .accessibilityHint(localization.tr("Preview"))
                                         }
+                                        assignPluginShortcutButton(
+                                            commandID: "transition:\(plugin.id)",
+                                            pluginTitle: title,
+                                            isEnabled: true
+                                        )
                                         if isBuiltIn {
                                             Button {
                                                 duplicateBuiltInPluginFromManager(kind: .transition, sourceID: plugin.id)
@@ -1565,7 +1601,12 @@ struct WorkbenchDialogSheetView: View {
                                                     pluginBadge("v\(plugin.version)", tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
                                                 }
                                                 if !shortcutBadge.isEmpty {
-                                                    pluginBadge(shortcutBadge, tint: WorkbenchPalette.accent, fill: WorkbenchPalette.tint)
+                                                    pluginShortcutBadgeButton(
+                                                        shortcutBadge,
+                                                        commandID: "pluginscript:\(plugin.id)",
+                                                        pluginTitle: plugin.displayName,
+                                                        isEnabled: isEnabled
+                                                    )
                                                 }
                                                 if !plugin.author.isEmpty {
                                                     Text("\(localization.tr("by")) \(plugin.author)")
@@ -1605,6 +1646,12 @@ struct WorkbenchDialogSheetView: View {
                                             localization.tr("Run %s").replacingOccurrences(of: "%s", with: plugin.displayName)
                                         )
                                         .accessibilityHint(localization.tr("Run"))
+
+                                        assignPluginShortcutButton(
+                                            commandID: "pluginscript:\(plugin.id)",
+                                            pluginTitle: plugin.displayName,
+                                            isEnabled: isEnabled
+                                        )
 
                                         Button {
                                             editPluginSourceFromManager(kind: .script, id: plugin.id)
@@ -1693,133 +1740,170 @@ struct WorkbenchDialogSheetView: View {
                                 let boundShortcut = workbench.effectiveShortcut(for: "theme:\(theme.id)")
                                 let shortcutBadge = ShortcutManager.displayString(for: boundShortcut)
 
-                                HStack(alignment: .center, spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 6) {
-                                            Text(title)
-                                                .font(.system(size: 13, weight: .medium))
-                                            pluginBadge(
-                                                theme.isBuiltIn ? localization.tr("Built-in") : localization.tr("User"),
-                                                tint: theme.isBuiltIn ? WorkbenchPalette.secondary : WorkbenchPalette.accent,
-                                                fill: theme.isBuiltIn ? WorkbenchPalette.subtle : WorkbenchPalette.tint
-                                            )
-                                            if !theme.version.isEmpty {
-                                                pluginBadge("v\(theme.version)", tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
-                                            }
-                                            if !shortcutBadge.isEmpty {
-                                                pluginBadge(shortcutBadge, tint: WorkbenchPalette.accent, fill: WorkbenchPalette.tint)
-                                            }
-                                            if !theme.author.isEmpty {
-                                                Text("\(localization.tr("by")) \(theme.author)")
-                                                    .font(.caption)
-                                                    .foregroundStyle(WorkbenchPalette.secondary)
-                                            }
-                                            HStack(spacing: 4) {
-                                                ForEach(Array(theme.previewSwatches.enumerated()), id: \.offset) { _, swatchColor in
-                                                    Circle()
-                                                        .fill(FormatInspectorView.swiftUIColor(from: swatchColor))
-                                                        .frame(width: 10, height: 10)
-                                                        .overlay(
-                                                            Circle()
-                                                                .stroke(Color.primary.opacity(0.22), lineWidth: 0.75)
-                                                        )
+                                let isEditingColors = (!theme.isBuiltIn && editingThemePluginID == theme.id)
+
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(alignment: .center, spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Text(title)
+                                                    .font(.system(size: 13, weight: .medium))
+                                                pluginBadge(
+                                                    theme.isBuiltIn ? localization.tr("Built-in") : localization.tr("User"),
+                                                    tint: theme.isBuiltIn ? WorkbenchPalette.secondary : WorkbenchPalette.accent,
+                                                    fill: theme.isBuiltIn ? WorkbenchPalette.subtle : WorkbenchPalette.tint
+                                                )
+                                                if !theme.version.isEmpty {
+                                                    pluginBadge("v\(theme.version)", tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
                                                 }
+                                                if !shortcutBadge.isEmpty {
+                                                    pluginShortcutBadgeButton(
+                                                        shortcutBadge,
+                                                        commandID: "theme:\(theme.id)",
+                                                        pluginTitle: title,
+                                                        isEnabled: true
+                                                    )
+                                                }
+                                                if !theme.author.isEmpty {
+                                                    Text("\(localization.tr("by")) \(theme.author)")
+                                                        .font(.caption)
+                                                        .foregroundStyle(WorkbenchPalette.secondary)
+                                                }
+                                                HStack(spacing: 4) {
+                                                    ForEach(Array(theme.previewSwatches.enumerated()), id: \.offset) { _, swatchColor in
+                                                        Circle()
+                                                            .fill(FormatInspectorView.swiftUIColor(from: swatchColor))
+                                                            .frame(width: 10, height: 10)
+                                                            .overlay(
+                                                                Circle()
+                                                                    .stroke(Color.primary.opacity(0.22), lineWidth: 0.75)
+                                                            )
+                                                    }
+                                                }
+                                                .padding(.leading, 2)
                                             }
-                                            .padding(.leading, 2)
+                                            Text(desc)
+                                                .font(.caption)
+                                                .foregroundStyle(WorkbenchPalette.secondary)
+                                                .fixedSize(horizontal: false, vertical: true)
                                         }
-                                        Text(desc)
-                                            .font(.caption)
-                                            .foregroundStyle(WorkbenchPalette.secondary)
-                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 8)
+                                        HStack(spacing: 6) {
+                                            assignPluginShortcutButton(
+                                                commandID: "theme:\(theme.id)",
+                                                pluginTitle: title,
+                                                isEnabled: true
+                                            )
+                                            if theme.isBuiltIn {
+                                                Button {
+                                                    duplicateBuiltInPluginFromManager(kind: .theme, sourceID: theme.id)
+                                                } label: {
+                                                    Image(systemName: "doc.on.doc")
+                                                }
+                                                .controlSize(.small)
+                                                .help(localization.tr("Duplicate & Customize…"))
+                                                .accessibilityLabel(
+                                                    localization.tr("Duplicate & Customize %s").replacingOccurrences(of: "%s", with: title)
+                                                )
+                                                .accessibilityHint(localization.tr("Duplicate & Customize…"))
+                                            }
+                                            if !theme.isBuiltIn {
+                                                Button {
+                                                    if editingThemePluginID == theme.id {
+                                                        editingThemePluginID = nil
+                                                        themeEditError = ""
+                                                    } else {
+                                                        loadInlineThemeEditorColors(theme.colors)
+                                                        themeEditError = ""
+                                                        editingThemePluginID = theme.id
+                                                    }
+                                                } label: {
+                                                    Image(systemName: "paintpalette")
+                                                }
+                                                .controlSize(.small)
+                                                .help(localization.tr("Customize Colors"))
+                                                .accessibilityLabel(
+                                                    localization.tr("Customize Colors for %s").replacingOccurrences(of: "%s", with: title)
+                                                )
+                                                .accessibilityHint(localization.tr("Edit all 9 colors of this user theme inline"))
+
+                                                Button {
+                                                    editPluginSourceFromManager(kind: .theme, id: theme.id)
+                                                } label: {
+                                                    Image(systemName: "square.and.pencil")
+                                                }
+                                                .controlSize(.small)
+                                                .help(localization.tr("Edit File"))
+                                                .accessibilityLabel(
+                                                    localization.tr("Edit %s").replacingOccurrences(of: "%s", with: title)
+                                                )
+                                                .accessibilityHint(localization.tr("Edit File"))
+
+                                                Button {
+                                                    exportPluginFromManager(kind: "theme", id: theme.id)
+                                                } label: {
+                                                    Image(systemName: "square.and.arrow.up")
+                                                }
+                                                .controlSize(.small)
+                                                .help(localization.tr("Export Plugin"))
+                                                .accessibilityLabel(
+                                                    localization.tr("Export %s").replacingOccurrences(of: "%s", with: title)
+                                                )
+                                                .accessibilityHint(localization.tr("Export Plugin"))
+
+                                                Button {
+                                                    _ = workbench.revealUserPluginInFinder(kind: "theme", id: theme.id)
+                                                } label: {
+                                                    Image(systemName: "folder")
+                                                }
+                                                .controlSize(.small)
+                                                .help(localization.tr("Reveal in Finder"))
+                                                .accessibilityLabel(
+                                                    localization.tr("Reveal %s in Finder").replacingOccurrences(of: "%s", with: title)
+                                                )
+                                                .accessibilityHint(localization.tr("Reveal in Finder"))
+
+                                                Button(role: .destructive) {
+                                                    uninstallPluginFromManager(kind: "theme", id: theme.id)
+                                                } label: {
+                                                    Image(systemName: "trash")
+                                                        .foregroundStyle(Color.red)
+                                                }
+                                                .controlSize(.small)
+                                                .help(localization.tr("Uninstall"))
+                                                .accessibilityLabel(
+                                                    localization.tr("Uninstall %s").replacingOccurrences(of: "%s", with: title)
+                                                )
+                                                .accessibilityHint(localization.tr("Uninstall"))
+                                            }
+                                            if isActive {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .foregroundStyle(WorkbenchPalette.accent)
+                                                    Text(localization.tr("Active"))
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundStyle(WorkbenchPalette.accent)
+                                                }
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(WorkbenchPalette.tint, in: Capsule())
+                                                .accessibilityElement(children: .combine)
+                                                .accessibilityLabel("\(title): \(localization.tr("Active"))")
+                                            } else {
+                                                Button(localization.tr("Apply")) {
+                                                    workbench.runCommand("theme:\(theme.id)")
+                                                }
+                                                .controlSize(.small)
+                                                .accessibilityLabel(
+                                                    localization.tr("Apply %s").replacingOccurrences(of: "%s", with: title)
+                                                )
+                                                .accessibilityHint(localization.tr("Apply"))
+                                            }
+                                        }
                                     }
-                                    Spacer(minLength: 8)
-                                    HStack(spacing: 6) {
-                                        if theme.isBuiltIn {
-                                            Button {
-                                                duplicateBuiltInPluginFromManager(kind: .theme, sourceID: theme.id)
-                                            } label: {
-                                                Image(systemName: "doc.on.doc")
-                                            }
-                                            .controlSize(.small)
-                                            .help(localization.tr("Duplicate & Customize…"))
-                                            .accessibilityLabel(
-                                                localization.tr("Duplicate & Customize %s").replacingOccurrences(of: "%s", with: title)
-                                            )
-                                            .accessibilityHint(localization.tr("Duplicate & Customize…"))
-                                        }
-                                        if !theme.isBuiltIn {
-                                            Button {
-                                                editPluginSourceFromManager(kind: .theme, id: theme.id)
-                                            } label: {
-                                                Image(systemName: "square.and.pencil")
-                                            }
-                                            .controlSize(.small)
-                                            .help(localization.tr("Edit File"))
-                                            .accessibilityLabel(
-                                                localization.tr("Edit %s").replacingOccurrences(of: "%s", with: title)
-                                            )
-                                            .accessibilityHint(localization.tr("Edit File"))
 
-                                            Button {
-                                                exportPluginFromManager(kind: "theme", id: theme.id)
-                                            } label: {
-                                                Image(systemName: "square.and.arrow.up")
-                                            }
-                                            .controlSize(.small)
-                                            .help(localization.tr("Export Plugin"))
-                                            .accessibilityLabel(
-                                                localization.tr("Export %s").replacingOccurrences(of: "%s", with: title)
-                                            )
-                                            .accessibilityHint(localization.tr("Export Plugin"))
-
-                                            Button {
-                                                _ = workbench.revealUserPluginInFinder(kind: "theme", id: theme.id)
-                                            } label: {
-                                                Image(systemName: "folder")
-                                            }
-                                            .controlSize(.small)
-                                            .help(localization.tr("Reveal in Finder"))
-                                            .accessibilityLabel(
-                                                localization.tr("Reveal %s in Finder").replacingOccurrences(of: "%s", with: title)
-                                            )
-                                            .accessibilityHint(localization.tr("Reveal in Finder"))
-
-                                            Button(role: .destructive) {
-                                                uninstallPluginFromManager(kind: "theme", id: theme.id)
-                                            } label: {
-                                                Image(systemName: "trash")
-                                                    .foregroundStyle(Color.red)
-                                            }
-                                            .controlSize(.small)
-                                            .help(localization.tr("Uninstall"))
-                                            .accessibilityLabel(
-                                                localization.tr("Uninstall %s").replacingOccurrences(of: "%s", with: title)
-                                            )
-                                            .accessibilityHint(localization.tr("Uninstall"))
-                                        }
-                                        if isActive {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .foregroundStyle(WorkbenchPalette.accent)
-                                                Text(localization.tr("Active"))
-                                                    .font(.system(size: 12, weight: .semibold))
-                                                    .foregroundStyle(WorkbenchPalette.accent)
-                                            }
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(WorkbenchPalette.tint, in: Capsule())
-                                            .accessibilityElement(children: .combine)
-                                            .accessibilityLabel("\(title): \(localization.tr("Active"))")
-                                        } else {
-                                            Button(localization.tr("Apply")) {
-                                                workbench.runCommand("theme:\(theme.id)")
-                                            }
-                                            .controlSize(.small)
-                                            .accessibilityLabel(
-                                                localization.tr("Apply %s").replacingOccurrences(of: "%s", with: title)
-                                            )
-                                            .accessibilityHint(localization.tr("Apply"))
-                                        }
+                                    if isEditingColors {
+                                        inlineUserThemeColorEditorCard(for: theme)
                                     }
                                 }
                                 .padding(10)
@@ -2515,6 +2599,177 @@ struct WorkbenchDialogSheetView: View {
             .background(fill, in: Capsule())
     }
 
+    @ViewBuilder
+    private func pluginShortcutBadgeButton(
+        _ shortcutBadge: String,
+        commandID: String,
+        pluginTitle: String,
+        isEnabled: Bool
+    ) -> some View {
+        Button {
+            workbench.openCustomizeShortcuts(forCommandID: commandID)
+        } label: {
+            pluginBadge(shortcutBadge, tint: WorkbenchPalette.accent, fill: WorkbenchPalette.tint)
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .help(localization.tr("Assign Shortcut…"))
+        .accessibilityLabel(
+            localization.tr("Assign Shortcut for %s").replacingOccurrences(of: "%s", with: pluginTitle)
+        )
+        .accessibilityValue(shortcutBadge)
+        .accessibilityHint(localization.tr("Open Customize Shortcuts pre-selected to this plugin"))
+    }
+
+    @ViewBuilder
+    private func assignPluginShortcutButton(
+        commandID: String,
+        pluginTitle: String,
+        isEnabled: Bool
+    ) -> some View {
+        Button {
+            workbench.openCustomizeShortcuts(forCommandID: commandID)
+        } label: {
+            Image(systemName: "keyboard")
+        }
+        .controlSize(.small)
+        .disabled(!isEnabled)
+        .help(localization.tr("Assign Shortcut…"))
+        .accessibilityLabel(
+            localization.tr("Assign Shortcut for %s").replacingOccurrences(of: "%s", with: pluginTitle)
+        )
+        .accessibilityHint(localization.tr("Open Customize Shortcuts pre-selected to this plugin"))
+    }
+
+    @ViewBuilder
+    private func inlineUserThemeColorEditorCard(for theme: ThemePlugin) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack(spacing: 6) {
+                Image(systemName: "paintpalette.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(WorkbenchPalette.accent)
+                Text(localization.tr("Customize Colors"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                inlineThemeColorRow(localization.tr("Cursor"), selection: $themeEditCursorColor)
+                inlineThemeColorRow(localization.tr("Hover shadow"), selection: $themeEditHoverShadowColor)
+                inlineThemeColorRow(localization.tr("Search results"), selection: $themeEditSearchColor)
+                inlineThemeColorRow(localization.tr("Links"), selection: $themeEditLinkColor)
+                inlineThemeColorRow(localization.tr("Operations"), selection: $themeEditOperationColor)
+                inlineThemeColorRow(localization.tr("Variable assignments"), selection: $themeEditVarAssignColor)
+                inlineThemeColorRow(localization.tr("Variable reads"), selection: $themeEditVarReadColor)
+                inlineThemeColorRow(localization.tr("Views"), selection: $themeEditViewColor)
+                inlineThemeColorRow(localization.tr("Custom dropdown color"), selection: $themeEditCustomColor)
+            }
+
+            if !themeEditError.isEmpty {
+                Text(themeEditError)
+                    .font(.caption)
+                    .foregroundStyle(Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button(localization.tr("Reset")) {
+                    loadInlineThemeEditorColors(theme.colors)
+                    themeEditError = ""
+                }
+                .controlSize(.small)
+                .accessibilityLabel(localization.tr("Reset"))
+                .accessibilityHint(localization.tr("Restore saved colors for this theme"))
+
+                Spacer(minLength: 8)
+
+                Button(localization.tr("Cancel")) {
+                    editingThemePluginID = nil
+                    themeEditError = ""
+                }
+                .controlSize(.small)
+                .accessibilityLabel(localization.tr("Cancel"))
+
+                Button(localization.tr("Save & Apply")) {
+                    saveInlineUserThemeColors(for: theme)
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .accessibilityLabel(localization.tr("Save & Apply"))
+                .accessibilityHint(localization.tr("Save updated colors to this theme manifest and apply live"))
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(WorkbenchPalette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(WorkbenchPalette.line.opacity(0.85), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func inlineThemeColorRow(_ label: String, selection: Binding<Color>) -> some View {
+        let hexString = TreeSheetsColor.cssHex(FormatInspectorView.nativeColor(from: selection.wrappedValue))
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: 12))
+            Spacer(minLength: 8)
+            Text(hexString)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(WorkbenchPalette.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(WorkbenchPalette.subtle, in: RoundedRectangle(cornerRadius: 4))
+            ColorPicker("", selection: selection, supportsOpacity: false)
+                .labelsHidden()
+                .accessibilityLabel(label)
+                .accessibilityValue(hexString)
+        }
+    }
+
+    private func loadInlineThemeEditorColors(_ draft: ColorPreferencesDraft) {
+        themeEditCursorColor = FormatInspectorView.swiftUIColor(from: draft.cursorColor)
+        themeEditHoverShadowColor = FormatInspectorView.swiftUIColor(from: draft.hoverShadowColor)
+        themeEditSearchColor = FormatInspectorView.swiftUIColor(from: draft.searchColor)
+        themeEditLinkColor = FormatInspectorView.swiftUIColor(from: draft.linkColor)
+        themeEditOperationColor = FormatInspectorView.swiftUIColor(from: draft.operationColor)
+        themeEditVarAssignColor = FormatInspectorView.swiftUIColor(from: draft.varAssignColor)
+        themeEditVarReadColor = FormatInspectorView.swiftUIColor(from: draft.varReadColor)
+        themeEditViewColor = FormatInspectorView.swiftUIColor(from: draft.viewColor)
+        themeEditCustomColor = FormatInspectorView.swiftUIColor(from: draft.customColor)
+    }
+
+    private func saveInlineUserThemeColors(for theme: ThemePlugin) {
+        themeEditError = ""
+        errorBanner = ""
+        let draft = ColorPreferencesDraft(
+            cursorColor: FormatInspectorView.nativeColor(from: themeEditCursorColor),
+            hoverShadowColor: FormatInspectorView.nativeColor(from: themeEditHoverShadowColor),
+            searchColor: FormatInspectorView.nativeColor(from: themeEditSearchColor),
+            linkColor: FormatInspectorView.nativeColor(from: themeEditLinkColor),
+            operationColor: FormatInspectorView.nativeColor(from: themeEditOperationColor),
+            varAssignColor: FormatInspectorView.nativeColor(from: themeEditVarAssignColor),
+            varReadColor: FormatInspectorView.nativeColor(from: themeEditVarReadColor),
+            viewColor: FormatInspectorView.nativeColor(from: themeEditViewColor),
+            customColor: FormatInspectorView.nativeColor(from: themeEditCustomColor)
+        )
+        do {
+            _ = try workbench.updateUserThemePluginColors(
+                pluginID: theme.id,
+                colors: draft,
+                applyImmediately: true
+            )
+            editingThemePluginID = nil
+        } catch {
+            themeEditError = error.localizedDescription
+        }
+    }
+
     private func runScriptPluginFromManager(pluginID: String) {
         errorBanner = ""
         isRunningScript = true
@@ -2561,6 +2816,10 @@ struct WorkbenchDialogSheetView: View {
         errorBanner = ""
         do {
             _ = try workbench.uninstallUserPlugin(kind: kind, id: id)
+            if kind == "theme" && editingThemePluginID == id {
+                editingThemePluginID = nil
+                themeEditError = ""
+            }
         } catch {
             errorBanner = error.localizedDescription
         }

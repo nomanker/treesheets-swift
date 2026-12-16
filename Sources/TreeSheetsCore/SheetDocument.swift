@@ -338,6 +338,13 @@ public final class SheetDocument {
     public var canUndo: Bool { !past.isEmpty }
     public var canRedo: Bool { !future.isEmpty }
 
+    /// Clears undo (`past`) and redo (`future`) history cleanly (e.g., when reloading a document from disk).
+    public func clearUndoRedoHistory() {
+        past = []
+        future = []
+        lastResize = nil
+    }
+
     public func requireSelection() throws -> GridSelection {
         guard let s = doc.selection else {
             throw TreeSheetsError.missingSelection
