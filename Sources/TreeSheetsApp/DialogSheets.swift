@@ -1526,6 +1526,18 @@ struct WorkbenchDialogSheetView: View {
                                             .accessibilityHint(localization.tr("Edit File"))
 
                                             Button {
+                                                duplicateUserPluginFromManager(kind: .transition, sourceID: plugin.id)
+                                            } label: {
+                                                Image(systemName: "doc.on.doc")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Duplicate"))
+                                            .accessibilityLabel(
+                                                localization.tr("Duplicate %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Create an editable copy of this plugin"))
+
+                                            Button {
                                                 exportPluginFromManager(kind: "transition", id: plugin.id)
                                             } label: {
                                                 Image(systemName: "square.and.arrow.up")
@@ -1742,6 +1754,18 @@ struct WorkbenchDialogSheetView: View {
                                         .accessibilityHint(localization.tr("Edit File"))
 
                                         Button {
+                                            duplicateUserPluginFromManager(kind: .script, sourceID: plugin.id)
+                                        } label: {
+                                            Image(systemName: "doc.on.doc")
+                                        }
+                                        .controlSize(.small)
+                                        .help(localization.tr("Duplicate"))
+                                        .accessibilityLabel(
+                                            localization.tr("Duplicate %s").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                        )
+                                        .accessibilityHint(localization.tr("Create an editable copy of this plugin"))
+
+                                        Button {
                                             exportPluginFromManager(kind: "script", id: plugin.id)
                                         } label: {
                                             Image(systemName: "square.and.arrow.up")
@@ -1918,6 +1942,18 @@ struct WorkbenchDialogSheetView: View {
                                                     localization.tr("Edit %s").replacingOccurrences(of: "%s", with: title)
                                                 )
                                                 .accessibilityHint(localization.tr("Edit File"))
+
+                                                Button {
+                                                    duplicateUserPluginFromManager(kind: .theme, sourceID: theme.id)
+                                                } label: {
+                                                    Image(systemName: "doc.on.doc")
+                                                }
+                                                .controlSize(.small)
+                                                .help(localization.tr("Duplicate"))
+                                                .accessibilityLabel(
+                                                    localization.tr("Duplicate %s").replacingOccurrences(of: "%s", with: title)
+                                                )
+                                                .accessibilityHint(localization.tr("Create an editable copy of this plugin"))
 
                                                 Button {
                                                     exportPluginFromManager(kind: "theme", id: theme.id)
@@ -3470,6 +3506,15 @@ struct WorkbenchDialogSheetView: View {
         errorBanner = ""
         do {
             _ = try workbench.duplicateBuiltInPlugin(kind: kind, sourceID: sourceID)
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    private func duplicateUserPluginFromManager(kind: UserPluginKind, sourceID: String) {
+        errorBanner = ""
+        do {
+            _ = try workbench.duplicateUserPlugin(kind: kind, sourceID: sourceID)
         } catch {
             errorBanner = error.localizedDescription
         }

@@ -4234,6 +4234,421 @@ enum PluginScaffolder {
         )
     }
 
+    /// Atomically clones ANY user drop-in plugin across all 3 kinds (`.transition`, `.script`, `.theme`)
+    /// into a unique editable copy (`<baseID>-copy`, `<baseID>-copy-2`, ...) inside `<pluginsDirectory>/<newID>/`:
+    /// - Rejects built-in plugin IDs cleanly (use `duplicateBuiltInTheme` / `duplicateBuiltInTransition` instead).
+    /// - Strictly validates lexical + component-walk symlink + symlink-resolved containment for the source manifest
+    ///   and companion `.metal` shader or `.lobster` script inside `pluginsDirectory`.
+    /// - Preserves ALL manifest fields (`kind`, `description`, `author`, `version`, `duration`, `basePreset`,
+    ///   `respectsReduceMotion`, `fragmentFunction`, `colors`, and any custom keys) while rewriting `"id"`,
+    ///   `"displayName"`, and `"shaderFile"` / `"scriptFile"` so editing the clone never mutates the original.
+    @discardableResult
+    static func duplicateUserPlugin(
+        pluginID rawPluginID: String,
+        kind: UserPluginKind,
+        pluginsDirectory: URL,
+        transitionRegistry: HierarchyTransitionRegistry = .shared,
+        scriptPlugins: [ScriptPlugin] = [],
+        themePlugins: [ThemePlugin] = []
+    ) throws -> PluginScaffoldResult {
+        let trimmedID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw PluginScaffoldError.invalidPluginID("Plugin ID must not be empty.")
+        }
+
+        // Reject built-in IDs cleanly.
+        switch kind {
+        case .transition:
+            if HierarchyTransitionRegistry.builtInPluginIDs.contains(trimmedID) {
+                throw PluginScaffoldError.reservedBuiltInID(
+                    "Built-in transition plugin '\(trimmedID)' cannot be duplicated as a user plugin."
+                )
+            }
+        case .theme:
+            if ThemePlugin.builtInThemeIDs.contains(trimmedID) {
+                throw PluginScaffoldError.reservedBuiltInID(
+                    "Built-in theme plugin '\(trimmedID)' cannot be duplicated as a user plugin."
+                )
+            }
+        case .script:
+            break
+        }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var rootIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Plugins directory does not exist: \(pluginsRootStd.path)"
+            )
+        }
+
+        // Resolve source manifest URL from the active registries / plugin arrays.
+        let sourceManifestRawURL: URL
+        switch kind {
+        case .transition:
+            guard let manifestURL = transitionRegistry.userPluginManifestURL(for: trimmedID) else {
+                throw PluginScaffoldError.invalidPluginID("User transition plugin '\(trimmedID)' not found.")
+            }
+            sourceManifestRawURL = manifestURL
+        case .script:
+            guard let sourceScript = scriptPlugins.first(where: { $0.id == trimmedID }) else {
+                throw PluginScaffoldError.invalidPluginID("User script plugin '\(trimmedID)' not found.")
+            }
+            sourceManifestRawURL = sourceScript.manifestURL
+        case .theme:
+            guard let sourceTheme = themePlugins.first(where: { $0.id == trimmedID }) else {
+                throw PluginScaffoldError.invalidPluginID("User theme plugin '\(trimmedID)' not found.")
+            }
+            guard !sourceTheme.isBuiltIn else {
+                throw PluginScaffoldError.reservedBuiltInID(
+                    "Built-in theme plugin '\(trimmedID)' cannot be duplicated as a user plugin."
+                )
+            }
+            guard let manifestURL = sourceTheme.manifestURL else {
+                throw PluginScaffoldError.invalidPluginID("User theme plugin '\(trimmedID)' has no manifest file.")
+            }
+            sourceManifestRawURL = manifestURL
+        }
+
+        let manifestStd = sourceManifestRawURL.standardizedFileURL
+        try validateSourcePathContainedWithoutSymlinks(
+            candidateStd: manifestStd,
+            pluginsRootStd: pluginsRootStd,
+            kindLabel: "plugin manifest",
+            fm: fm
+        )
+
+        var manifestIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir), !manifestIsDir.boolValue else {
+            throw PluginScaffoldError.invalidPluginID(
+                "Plugin manifest file does not exist: \(manifestStd.lastPathComponent)"
+            )
+        }
+
+        let rawManifestData: Data
+        do {
+            rawManifestData = try Data(contentsOf: manifestStd)
+        } catch {
+            throw PluginScaffoldError.writeFailed(
+                "Could not read plugin manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        let parsedObject: Any
+        do {
+            parsedObject = try JSONSerialization.jsonObject(with: rawManifestData, options: [])
+        } catch {
+            throw PluginScaffoldError.invalidPluginID(
+                "Malformed JSON in plugin manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+        guard var manifestDict = parsedObject as? [String: Any] else {
+            throw PluginScaffoldError.invalidPluginID(
+                "Malformed plugin manifest '\(manifestStd.lastPathComponent)': expected a JSON object."
+            )
+        }
+
+        // Verify manifest kind matches requested kind.
+        let manifestKind: UserPluginKind
+        if let rawKindStr = manifestDict["kind"] as? String {
+            let norm = rawKindStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if norm.isEmpty || norm == "transition" {
+                manifestKind = .transition
+            } else if norm == "script" {
+                manifestKind = .script
+            } else if norm == "theme" {
+                manifestKind = .theme
+            } else {
+                throw PluginScaffoldError.invalidPluginID(
+                    "Unsupported plugin kind '\(rawKindStr)' in '\(manifestStd.lastPathComponent)'."
+                )
+            }
+        } else if manifestDict["kind"] == nil || (manifestDict["kind"] is NSNull) {
+            manifestKind = .transition
+        } else {
+            throw PluginScaffoldError.invalidPluginID(
+                "Invalid plugin 'kind' in '\(manifestStd.lastPathComponent)'."
+            )
+        }
+        guard manifestKind == kind else {
+            throw PluginScaffoldError.invalidPluginID(
+                "Plugin '\(trimmedID)' manifest kind '\(manifestKind.rawValue)' does not match '\(kind.rawValue)'."
+            )
+        }
+
+        // Collect all existing IDs across all 3 kinds + disk + built-ins to guarantee a collision-free clone ID.
+        var existingIDs = Set<String>()
+        existingIDs.formUnion(transitionRegistry.loadedUserPluginIDs)
+        existingIDs.formUnion(scriptPlugins.map(\.id))
+        existingIDs.formUnion(themePlugins.map(\.id))
+        existingIDs.insert(trimmedID)
+
+        let rawBaseID = ((manifestDict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { $0.isEmpty ? nil : $0 } ?? trimmedID
+        let sanitizedBase = sanitizeBaseIDForCopy(rawBaseID)
+        let (uniqueID, copyIndex) = nextUniqueCopyID(
+            baseID: sanitizedBase,
+            pluginsDirectory: pluginsRootStd,
+            existingUserIDs: existingIDs
+        )
+
+        let originalDisplayName = ((manifestDict["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { $0.isEmpty ? nil : $0 } ?? rawBaseID
+        let newDisplayName = copyIndex == 1
+            ? "\(originalDisplayName) (Copy)"
+            : "\(originalDisplayName) (Copy \(copyIndex))"
+
+        let pluginDirStd = manifestStd.deletingLastPathComponent().standardizedFileURL
+        let pluginDirReal = pluginDirStd.resolvingSymlinksInPath().standardizedFileURL
+
+        // Validate and read companion asset verbatim when applicable (`.metal` for transition, `.lobster` for script).
+        var copiedAssetFileName: String? = nil
+        var copiedAssetData: Data? = nil
+
+        switch kind {
+        case .transition:
+            if let rawShader = manifestDict["shaderFile"] as? String {
+                let shaderRel = rawShader.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !shaderRel.isEmpty {
+                    let shaderStd = try resolveValidatedCompanionAsset(
+                        relativePath: shaderRel,
+                        fieldName: "shaderFile",
+                        pluginDirStd: pluginDirStd,
+                        pluginDirReal: pluginDirReal,
+                        pluginsRootStd: pluginsRootStd,
+                        fm: fm
+                    )
+                    do {
+                        copiedAssetData = try Data(contentsOf: shaderStd)
+                    } catch {
+                        throw PluginScaffoldError.writeFailed(
+                            "Could not read transition shader file '\(shaderRel)': \(error.localizedDescription)"
+                        )
+                    }
+                    let cleanShaderFileName = "\(uniqueID).metal"
+                    copiedAssetFileName = cleanShaderFileName
+                    manifestDict["shaderFile"] = cleanShaderFileName
+                }
+            } else if manifestDict["shaderFile"] != nil && !(manifestDict["shaderFile"] is NSNull) {
+                throw PluginScaffoldError.invalidPluginID(
+                    "Transition plugin '\(trimmedID)' has an invalid 'shaderFile' field."
+                )
+            }
+
+        case .script:
+            guard let rawScript = manifestDict["scriptFile"] as? String else {
+                throw PluginScaffoldError.invalidPluginID(
+                    "Script plugin '\(trimmedID)' does not declare a .lobster 'scriptFile'."
+                )
+            }
+            let scriptRel = rawScript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !scriptRel.isEmpty, scriptRel.lowercased().hasSuffix(".lobster") else {
+                throw PluginScaffoldError.invalidPluginID(
+                    "Script plugin '\(trimmedID)' scriptFile '\(scriptRel)' must be a .lobster file."
+                )
+            }
+            let scriptStd = try resolveValidatedCompanionAsset(
+                relativePath: scriptRel,
+                fieldName: "scriptFile",
+                pluginDirStd: pluginDirStd,
+                pluginDirReal: pluginDirReal,
+                pluginsRootStd: pluginsRootStd,
+                fm: fm
+            )
+            do {
+                copiedAssetData = try Data(contentsOf: scriptStd)
+            } catch {
+                throw PluginScaffoldError.writeFailed(
+                    "Could not read script file '\(scriptRel)': \(error.localizedDescription)"
+                )
+            }
+            let cleanScriptFileName = "\(uniqueID).lobster"
+            copiedAssetFileName = cleanScriptFileName
+            manifestDict["scriptFile"] = cleanScriptFileName
+
+        case .theme:
+            break
+        }
+
+        // Rewrite only `"id"` and `"displayName"` (plus `"shaderFile"` / `"scriptFile"` above),
+        // preserving every other manifest key (`kind`, `description`, `author`, `version`, `duration`,
+        // `basePreset`, `respectsReduceMotion`, `fragmentFunction`, `colors`, extra custom keys).
+        manifestDict["id"] = uniqueID
+        manifestDict["displayName"] = newDisplayName
+
+        var encodedManifest: Data
+        do {
+            encodedManifest = try JSONSerialization.data(
+                withJSONObject: manifestDict,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            encodedManifest.append(0x0A)
+        } catch {
+            throw PluginScaffoldError.writeFailed(
+                "Could not encode duplicated plugin manifest: \(error.localizedDescription)"
+            )
+        }
+
+        return try writeStagedBundle(
+            kind: kind,
+            validatedID: uniqueID,
+            displayName: newDisplayName,
+            manifestFileName: "\(uniqueID).tsplugin.json",
+            manifestData: encodedManifest,
+            assetFileName: copiedAssetFileName,
+            assetData: copiedAssetData,
+            in: pluginsRootStd
+        )
+    }
+
+    private static func sanitizeBaseIDForCopy(_ rawID: String) -> String {
+        let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleaned = ""
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            let isASCIIAlpha = (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+            let isASCIIDigit = (v >= 0x30 && v <= 0x39)
+            let isAllowedPunct = (scalar == "-" || scalar == "_")
+            if isASCIIAlpha || isASCIIDigit || isAllowedPunct {
+                cleaned.unicodeScalars.append(scalar)
+            } else {
+                cleaned.append("-")
+            }
+        }
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+        return cleaned.isEmpty ? fallbackSanitizedID : cleaned
+    }
+
+    private static func nextUniqueCopyID(
+        baseID: String,
+        pluginsDirectory: URL,
+        existingUserIDs: Set<String>
+    ) -> (id: String, copyIndex: Int) {
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var taken = existingUserIDs
+        taken.formUnion(collectDiskPluginIDs(in: pluginsRootStd))
+        taken.formUnion(HierarchyTransitionRegistry.builtInPluginIDs)
+        taken.formUnion(ThemePlugin.builtInThemeIDs)
+        let takenLower = Set(taken.map { $0.lowercased() })
+
+        let cleanBase = String(baseID.prefix(max(1, maxPluginIDLength - 10)))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+        let effectiveBase = cleanBase.isEmpty ? fallbackSanitizedID : cleanBase
+        var copyIndex = 1
+        while true {
+            let suffix = copyIndex == 1 ? "-copy" : "-copy-\(copyIndex)"
+            let maxBaseLen = max(1, maxPluginIDLength - suffix.count)
+            let trimmedBase = String(effectiveBase.prefix(maxBaseLen))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+            let candidate = "\(trimmedBase.isEmpty ? fallbackSanitizedID : trimmedBase)\(suffix)"
+            let destPath = pluginsRootStd.appendingPathComponent(candidate, isDirectory: true).path
+            if !taken.contains(candidate)
+                && !takenLower.contains(candidate.lowercased())
+                && !fm.fileExists(atPath: destPath) {
+                return (candidate, copyIndex)
+            }
+            copyIndex += 1
+        }
+    }
+
+    private static func resolveValidatedCompanionAsset(
+        relativePath: String,
+        fieldName: String,
+        pluginDirStd: URL,
+        pluginDirReal: URL,
+        pluginsRootStd: URL,
+        fm: FileManager
+    ) throws -> URL {
+        if (relativePath as NSString).isAbsolutePath
+            || relativePath.hasPrefix("/")
+            || relativePath.hasPrefix("~")
+            || relativePath.contains("\\")
+            || relativePath.contains("\0") {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Path traversal rejected: \(fieldName) '\(relativePath)' must be relative to the plugin directory."
+            )
+        }
+        let assetStd = pluginDirStd.appendingPathComponent(relativePath).standardizedFileURL
+        guard isStrictlyInside(candidate: assetStd, directory: pluginDirStd) else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Path traversal rejected: \(fieldName) '\(relativePath)' escapes plugin directory."
+            )
+        }
+        try validateSourcePathContainedWithoutSymlinks(
+            candidateStd: assetStd,
+            pluginsRootStd: pluginsRootStd,
+            kindLabel: fieldName,
+            fm: fm
+        )
+        let assetReal = assetStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: assetReal, directory: pluginDirReal) else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Path traversal rejected: resolved \(fieldName) '\(relativePath)' escapes plugin directory."
+            )
+        }
+        var assetIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: assetStd.path, isDirectory: &assetIsDir), !assetIsDir.boolValue else {
+            throw PluginScaffoldError.writeFailed(
+                "Referenced \(fieldName) '\(relativePath)' does not exist."
+            )
+        }
+        return assetStd
+    }
+
+    private static func validateSourcePathContainedWithoutSymlinks(
+        candidateStd: URL,
+        pluginsRootStd: URL,
+        kindLabel: String,
+        fm: FileManager
+    ) throws {
+        guard isStrictlyInside(candidate: candidateStd, directory: pluginsRootStd) else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Refusing to duplicate \(kindLabel) outside plugins directory."
+            )
+        }
+
+        let rootPrefix = pluginsRootStd.path.hasSuffix("/") ? pluginsRootStd.path : pluginsRootStd.path + "/"
+        let relativePath = String(candidateStd.path.dropFirst(rootPrefix.count))
+        let relativeComponents = relativePath.split(separator: "/").map(String.init)
+        guard !relativeComponents.isEmpty else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Refusing to duplicate invalid \(kindLabel) path."
+            )
+        }
+
+        var walkURL = pluginsRootStd
+        for component in relativeComponents {
+            walkURL = walkURL.appendingPathComponent(component)
+            if isSymbolicLink(atPath: walkURL.path, fm: fm) {
+                throw PluginScaffoldError.pathTraversalRejected(
+                    "Refusing to duplicate symlinked \(kindLabel) or directory '\(component)'."
+                )
+            }
+        }
+
+        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
+        let candidateReal = candidateStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: candidateReal, directory: pluginsRootReal) else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Refusing to duplicate \(kindLabel) whose resolved path escapes plugins directory."
+            )
+        }
+    }
+
+    private static func isSymbolicLink(atPath path: String, fm: FileManager) -> Bool {
+        if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil {
+            return true
+        }
+        if let attrs = try? fm.attributesOfItem(atPath: path),
+           let type = attrs[.type] as? FileAttributeType,
+           type == .typeSymbolicLink {
+            return true
+        }
+        return false
+    }
+
     private static func collectDiskPluginIDs(in pluginsDirectory: URL) -> Set<String> {
         let fm = FileManager.default
         let pluginsRootStd = pluginsDirectory.standardizedFileURL
@@ -4288,6 +4703,28 @@ enum PluginScaffolder {
         assetContents: String?,
         in pluginsDirectory: URL
     ) throws -> PluginScaffoldResult {
+        try writeStagedBundle(
+            kind: kind,
+            validatedID: validatedID,
+            displayName: displayName,
+            manifestFileName: manifestFileName,
+            manifestData: manifestData,
+            assetFileName: assetFileName,
+            assetData: assetContents.map { Data($0.utf8) },
+            in: pluginsDirectory
+        )
+    }
+
+    private static func writeStagedBundle(
+        kind: UserPluginKind,
+        validatedID: String,
+        displayName: String,
+        manifestFileName: String,
+        manifestData: Data,
+        assetFileName: String?,
+        assetData: Data?,
+        in pluginsDirectory: URL
+    ) throws -> PluginScaffoldResult {
         let fm = FileManager.default
         let pluginsRootStd = pluginsDirectory.standardizedFileURL
         let destDirStd = pluginsRootStd.appendingPathComponent(validatedID, isDirectory: true).standardizedFileURL
@@ -4333,9 +4770,9 @@ enum PluginScaffolder {
             try manifestData.write(to: stagedManifestURL, options: .atomic)
             createdRelativeFiles.append(manifestFileName)
 
-            if let assetName = assetFileName, let assetBody = assetContents {
+            if let assetName = assetFileName, let assetBytes = assetData {
                 let stagedAssetURL = stagingDir.appendingPathComponent(assetName)
-                try Data(assetBody.utf8).write(to: stagedAssetURL, options: .atomic)
+                try assetBytes.write(to: stagedAssetURL, options: .atomic)
                 createdRelativeFiles.append(assetName)
             }
 

@@ -1341,7 +1341,12 @@ final class AppLocalization: ObservableObject {
         "Save updated Lobster script source to disk": "将更新后的 Lobster 脚本源码保存到磁盘",
         "Save & Run": "保存并运行",
         "Save updated Lobster script source and run it on the active sheet": "保存更新后的 Lobster 脚本源码并立即在当前工作表上运行",
-        "Saved script source for %s.": "已保存脚本“%s”的源码。"
+        "Saved script source for %s.": "已保存脚本“%s”的源码。",
+        "Duplicate": "复制",
+        "Duplicate Plugin": "复制插件",
+        "Duplicate %s": "复制 %s",
+        "Create an editable copy of this plugin": "创建此插件的可编辑副本",
+        "Duplicated plugin as %s.": "已将插件复制为 %s。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -2161,7 +2166,12 @@ final class AppLocalization: ObservableObject {
         "Save updated Lobster script source to disk": "將更新後的 Lobster 腳本原始碼儲存至磁碟",
         "Save & Run": "儲存並執行",
         "Save updated Lobster script source and run it on the active sheet": "儲存更新後的 Lobster 腳本原始碼並立即在目前工作表上執行",
-        "Saved script source for %s.": "已儲存腳本「%s」的原始碼。"
+        "Saved script source for %s.": "已儲存腳本「%s」的原始碼。",
+        "Duplicate": "複製",
+        "Duplicate Plugin": "複製外掛",
+        "Duplicate %s": "複製 %s",
+        "Create an editable copy of this plugin": "建立此外掛的可編輯複本",
+        "Duplicated plugin as %s.": "已將外掛複製為 %s。"
     ]
 }
 

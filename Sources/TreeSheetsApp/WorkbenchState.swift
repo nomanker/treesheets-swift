@@ -29,30 +29,39 @@ struct LaunchConfiguration: Sendable {
     var preLaunchOpenURLs: [URL] = []
 
     /// Computes the portable data directory relative to the executable or `.app` bundle (`upstream/src/tsapp.h:52, 99, 108`, `system.h:116-118`).
-    static func defaultPortableDirectory(executableURL: URL?) -> URL {
-        let fm = FileManager.default
-        let resolvedExec = (executableURL ?? Bundle.main.executableURL ?? CommandLine.arguments.first.map { URL(fileURLWithPath: $0) })?
+    /// When `executableURL` is `nil`, falls back deterministically to `currentDirectoryURL` (or `FileManager.default.currentDirectoryPath`).
+    static func defaultPortableDirectory(
+        executableURL: URL?,
+        currentDirectoryURL: URL? = nil
+    ) -> URL {
+        let fallbackCWD = (currentDirectoryURL ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true))
             .standardizedFileURL
-        guard let execURL = resolvedExec else {
-            return URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
+        guard let execURL = executableURL?.standardizedFileURL,
+              !execURL.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return fallbackCWD
                 .appendingPathComponent("TreeSheetsPortable", isDirectory: true)
+                .standardizedFileURL
         }
-        let execDir = execURL.deletingLastPathComponent()
-        let contentsDir = execDir.deletingLastPathComponent()
-        let bundleDir = contentsDir.deletingLastPathComponent()
+        let execDir = execURL.deletingLastPathComponent().standardizedFileURL
+        let contentsDir = execDir.deletingLastPathComponent().standardizedFileURL
+        let bundleDir = contentsDir.deletingLastPathComponent().standardizedFileURL
         if execDir.lastPathComponent == "MacOS",
            contentsDir.lastPathComponent == "Contents",
            bundleDir.pathExtension.lowercased() == "app" {
             // Keep portable data alongside the signed `.app` bundle rather than inside it.
             return bundleDir.deletingLastPathComponent()
                 .appendingPathComponent("TreeSheetsPortable", isDirectory: true)
+                .standardizedFileURL
         }
-        return execDir.appendingPathComponent("TreeSheetsPortable", isDirectory: true)
+        return execDir
+            .appendingPathComponent("TreeSheetsPortable", isDirectory: true)
+            .standardizedFileURL
     }
 
     static func parse(
         arguments: [String] = Array(CommandLine.arguments.dropFirst()),
-        executableURL: URL? = Bundle.main.executableURL ?? CommandLine.arguments.first.map { URL(fileURLWithPath: $0) }
+        executableURL: URL? = Bundle.main.executableURL ?? CommandLine.arguments.first.map { URL(fileURLWithPath: $0) },
+        currentDirectoryURL: URL? = nil
     ) -> LaunchConfiguration {
         let defaultAppSupport = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
@@ -96,14 +105,14 @@ struct LaunchConfiguration: Sendable {
             } else if arg.hasPrefix("--user-data-dir=") {
                 let raw = String(arg.dropFirst("--user-data-dir=".count))
                 if !raw.isEmpty {
-                    config.userDataDirectory = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+                    config.userDataDirectory = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
                     explicitUserDataDir = true
                 }
             } else if arg == "--user-data-dir", i + 1 < arguments.count {
                 i += 1
                 let raw = arguments[i]
                 if !raw.isEmpty {
-                    config.userDataDirectory = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+                    config.userDataDirectory = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
                     explicitUserDataDir = true
                 }
             } else if arg.hasPrefix("--agent-endpoint=") {
@@ -143,7 +152,10 @@ struct LaunchConfiguration: Sendable {
             i += 1
         }
         if config.portable && !explicitUserDataDir {
-            config.userDataDirectory = defaultPortableDirectory(executableURL: executableURL)
+            config.userDataDirectory = defaultPortableDirectory(
+                executableURL: executableURL,
+                currentDirectoryURL: currentDirectoryURL
+            )
         }
         return config
     }
@@ -3329,6 +3341,28 @@ final class WorkbenchState: ObservableObject {
         _ = reloadPlugins(emitStatus: false)
         pluginDirectoryWatcher?.refreshBaseline()
         statusMessage = localization.tr("Duplicated plugin: %s")
+            .replacingOccurrences(of: "%s", with: result.displayName)
+        bumpRevision()
+        return result
+    }
+
+    /// Atomically clones any user drop-in plugin (`.transition`, `.script`, or `.theme`) into a unique
+    /// editable copy (`<baseID>-copy`, `<baseID>-copy-2`, ...) inside `<userDataDirectory>/plugins/`,
+    /// reloads all plugins (running Metal shader validation & refreshing `pluginDirectoryWatcher`),
+    /// preserves the `spatialGather` #1 default, emits localized `"Duplicated plugin as %s."`, and bumps revision.
+    @discardableResult
+    func duplicateUserPlugin(kind: UserPluginKind, sourceID: String) throws -> PluginScaffoldResult {
+        let result = try PluginScaffolder.duplicateUserPlugin(
+            pluginID: sourceID,
+            kind: kind,
+            pluginsDirectory: pluginsDirectoryURL(),
+            transitionRegistry: HierarchyTransitionRegistry.shared,
+            scriptPlugins: loadedScriptPlugins,
+            themePlugins: allThemePlugins
+        )
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        statusMessage = localization.tr("Duplicated plugin as %s.")
             .replacingOccurrences(of: "%s", with: result.displayName)
         bumpRevision()
         return result

@@ -4232,6 +4232,83 @@ final class AgentSocketServer {
             ] as [String: Any]
             return state
 
+        case "duplicateUserPlugin":
+            guard let rawKind = (args["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let kind = UserPluginKind(rawValue: rawKind) else {
+                throw TreeSheetsError.invalidDimensions("Missing or invalid plugin 'kind' ('transition'|'script'|'theme').")
+            }
+            let sourceID = ((args["sourceID"] as? String) ?? (args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sourceID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing user plugin 'sourceID'.")
+            }
+            let duplicated = try workbench.duplicateUserPlugin(kind: kind, sourceID: sourceID)
+            var directShaderValidationError: Any = NSNull()
+            if duplicated.kind == .transition,
+               let shaderURL = duplicated.assetURL,
+               let shaderSource = try? String(contentsOf: shaderURL, encoding: .utf8) {
+                let plugin = HierarchyTransitionRegistry.shared.plugin(for: duplicated.id)
+                if let err = TreeSheetsMetalShaders.validateCustomTransitionShader(
+                    source: shaderSource,
+                    entryPoint: plugin.customFragmentFunctionName
+                ) {
+                    directShaderValidationError = err
+                }
+            }
+            let primaryEditableURL = workbench.primaryEditableFileURL(for: duplicated.id, kind: duplicated.kind)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["duplicatedPlugin"] = [
+                "kind": duplicated.kind.rawValue,
+                "id": duplicated.id,
+                "displayName": duplicated.displayName,
+                "directoryPath": duplicated.directoryURL.path,
+                "manifestPath": duplicated.manifestURL.path,
+                "assetPath": duplicated.assetURL?.path ?? NSNull(),
+                "createdFiles": duplicated.createdFiles,
+                "primaryEditableFilePath": primaryEditableURL?.path ?? NSNull(),
+                "directShaderValidationError": directShaderValidationError
+            ] as [String: Any]
+            return state
+
+        case "inspectLaunchConfiguration":
+            let cliArgs = (args["arguments"] as? [String]) ?? []
+            let execURL: URL?
+            if let execPath = args["executablePath"] as? String, !execPath.isEmpty {
+                execURL = URL(fileURLWithPath: execPath)
+            } else if args["executablePath"] is NSNull {
+                execURL = nil
+            } else {
+                execURL = Bundle.main.executableURL ?? CommandLine.arguments.first.map { URL(fileURLWithPath: $0) }
+            }
+            let cwdURL: URL?
+            if let cwdPath = args["currentDirectoryPath"] as? String, !cwdPath.isEmpty {
+                cwdURL = URL(fileURLWithPath: cwdPath, isDirectory: true)
+            } else {
+                cwdURL = nil
+            }
+            let parsed = LaunchConfiguration.parse(
+                arguments: cliArgs,
+                executableURL: execURL,
+                currentDirectoryURL: cwdURL
+            )
+            let defaultPortable = LaunchConfiguration.defaultPortableDirectory(
+                executableURL: execURL,
+                currentDirectoryURL: cwdURL
+            )
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["parsedLaunchConfiguration"] = [
+                "portable": parsed.portable,
+                "isolated": parsed.isolated,
+                "minimized": parsed.minimized,
+                "headless": parsed.headless,
+                "showVersion": parsed.showVersion,
+                "showHelp": parsed.showHelp,
+                "dumpBuiltins": parsed.dumpBuiltins,
+                "userDataDirectory": parsed.userDataDirectory.path,
+                "defaultPortableDirectory": defaultPortable.path
+            ] as [String: Any]
+            return state
+
         case "resolvePluginSourceFile":
             guard let rawKind = (args["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                   let kind = UserPluginKind(rawValue: rawKind) else {
@@ -4978,6 +5055,7 @@ final class AgentSocketServer {
                         "respectsReduceMotion": plugin.respectsReduceMotionByFallingBackToCrossfade,
                         "isBuiltIn": isBuiltIn,
                         "canCustomizeTransition": !isBuiltIn,
+                        "canDuplicate": !isBuiltIn,
                         "canEditMetalShader": !isBuiltIn && plugin.customFragmentShaderSource != nil,
                         "hasCustomMetal": plugin.customFragmentShaderSource != nil,
                         "shaderError": workbench.pluginShaderErrorsByID[plugin.id] ?? NSNull(),
@@ -5001,6 +5079,7 @@ final class AgentSocketServer {
                         "enabled": workbench.isScriptPluginEnabled(plugin.id),
                         "canRun": workbench.activeDocument != nil && workbench.isScriptPluginEnabled(plugin.id),
                         "canCustomizeScript": true,
+                        "canDuplicate": true,
                         "canEditScriptSource": true,
                         "shortcut": boundShortcut,
                         "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
@@ -5016,6 +5095,7 @@ final class AgentSocketServer {
                         "description": theme.isBuiltIn ? workbench.localization.tr(theme.descriptionText) : theme.descriptionText,
                         "isBuiltIn": theme.isBuiltIn,
                         "canCustomizeColors": !theme.isBuiltIn,
+                        "canDuplicate": !theme.isBuiltIn,
                         "manifestURL": theme.manifestURL?.path ?? NSNull(),
                         "version": theme.version,
                         "author": theme.author,
@@ -5044,6 +5124,8 @@ final class AgentSocketServer {
                 info["editLobsterScriptLabel"] = workbench.localization.tr("Edit Lobster Script")
                 info["saveScriptLabel"] = workbench.localization.tr("Save Script")
                 info["saveAndRunLabel"] = workbench.localization.tr("Save & Run")
+                info["duplicateUserPluginLabel"] = workbench.localization.tr("Duplicate")
+                info["duplicateUserPluginHint"] = workbench.localization.tr("Create an editable copy of this plugin")
                 info["descriptionLabel"] = workbench.localization.tr("Description")
                 info["authorLabel"] = workbench.localization.tr("Author")
                 info["versionLabel"] = workbench.localization.tr("Version")
