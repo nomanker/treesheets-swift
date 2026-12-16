@@ -57,6 +57,9 @@ public struct CanvasHostConfiguration: Equatable {
     public var revisionToken: Int
     /// Active `HierarchyTransitionPlugin` identifier (default: `"spatialGather"`).
     public var hierarchyTransitionPluginID: String
+    /// Duration scale multiplier applied to `plugin.defaultDuration` (clamped safely to `0.4...2.5`;
+    /// `0.65` = Fast, `1.0` = Smooth default, `1.45` = Cinematic).
+    public var hierarchyTransitionDurationScale: Double
     /// Whether interactive 120Hz hierarchy transition animations are active (disable for deterministic snapshot rendering).
     public var animationsEnabled: Bool
 
@@ -71,6 +74,7 @@ public struct CanvasHostConfiguration: Equatable {
         isFocusedPane: Bool = true,
         revisionToken: Int = 0,
         hierarchyTransitionPluginID: String = SpatialGatherTransitionPlugin.pluginID,
+        hierarchyTransitionDurationScale: Double = HierarchyTransitionSpeedPreset.defaultDurationScale,
         animationsEnabled: Bool = true
     ) {
         self.viewOptions = viewOptions
@@ -83,6 +87,7 @@ public struct CanvasHostConfiguration: Equatable {
         self.isFocusedPane = isFocusedPane
         self.revisionToken = revisionToken
         self.hierarchyTransitionPluginID = hierarchyTransitionPluginID
+        self.hierarchyTransitionDurationScale = HierarchyTransitionSpeedPreset.clampDurationScale(hierarchyTransitionDurationScale)
         self.animationsEnabled = animationsEnabled
     }
 }

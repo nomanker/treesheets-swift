@@ -13,6 +13,54 @@ public enum HierarchyTransitionDirection: String, Codable, Sendable, Equatable {
     case lateral
 }
 
+/// Configurable duration multiplier presets for 120Hz hierarchy transitions.
+/// Semantics: `effectiveDuration = plugin.defaultDuration * durationScale`,
+/// where values `< 1.0` run faster (shorter duration) and values `> 1.0` run slower (cinematic).
+public enum HierarchyTransitionSpeedPreset: String, CaseIterable, Sendable, Equatable {
+    case fast
+    case smooth
+    case cinematic
+
+    public static let minDurationScale: Double = 0.4
+    public static let maxDurationScale: Double = 2.5
+    public static let defaultDurationScale: Double = 1.0
+
+    public var durationScale: Double {
+        switch self {
+        case .fast: return 0.65
+        case .smooth: return 1.0
+        case .cinematic: return 1.45
+        }
+    }
+
+    public var labelKey: String {
+        switch self {
+        case .fast: return "Fast"
+        case .smooth: return "Smooth"
+        case .cinematic: return "Cinematic"
+        }
+    }
+
+    public static func clampDurationScale(_ raw: Double) -> Double {
+        guard raw.isFinite else { return defaultDurationScale }
+        return max(minDurationScale, min(maxDurationScale, raw))
+    }
+
+    public static func nearest(to scale: Double) -> HierarchyTransitionSpeedPreset {
+        let clamped = clampDurationScale(scale)
+        var best: HierarchyTransitionSpeedPreset = .smooth
+        var bestDistance = abs(clamped - best.durationScale)
+        for preset in Self.allCases {
+            let d = abs(clamped - preset.durationScale)
+            if d < bestDistance {
+                best = preset
+                bestDistance = d
+            }
+        }
+        return best
+    }
+}
+
 /// Parameters driving the 120Hz Metal GPU split-surroundings ("Spatial Gather & Disperse") shader:
 /// surrounding sibling cells physically push outward & softly blur on Zoom In, and glide inward
 /// from all four sides to embrace the exited cell on Zoom Out.
@@ -1100,15 +1148,64 @@ public struct TransitionPluginManifest: Codable, Sendable, Equatable {
 /// Scans a user `plugins/` directory for drop-in `*.tsplugin.json` (and `<subfolder>/manifest.tsplugin.json`
 /// or `<subfolder>/plugin.json`) transition plugin manifests and loads them safely into `HierarchyTransitionRegistry`.
 public enum HierarchyTransitionPluginLoader {
+    /// Fragment function entry point for the starter custom Metal ripple shader sample.
+    public static let starterRippleFragmentFunctionName: String = "ts_starter_ripple_fragment"
+
+    /// Working custom Metal fragment shader bundled by `Install Starter Samples` (`starter-ripple-transition/ripple.metal`).
+    public static let starterRippleShaderMSL: String = #"""
+    // TreeSheetsPluginKit Starter Shader — Concentric Water Ripple Transition
+    // Edit this file and click "Reload Plugins" inside TreeSheets to see changes live!
+    fragment float4 ts_starter_ripple_fragment(
+        TransitionVaryings in [[stage_in]],
+        constant TransitionCompositeUniforms &u [[buffer(0)]],
+        texture2d<float> outgoingTex [[texture(0)]],
+        texture2d<float> incomingTex [[texture(1)]]
+    ) {
+        constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+        float2 vp = max(float2(1.0), u.viewportAndFlags.xy);
+        float4 backdrop = float4(u.backdropColor.rgb, 1.0);
+
+        float t = clamp(u.timing.x, 0.0, 1.0);
+        float e = clamp(u.timing.y, 0.0, 1.0);
+        float2 center = u.focusRingRect.xy + 0.5 * u.focusRingRect.zw;
+        float2 delta = in.viewPos - center;
+        float dist = length(delta);
+        float maxR = max(length(vp), 1.0);
+        float2 dir = (dist > 0.001) ? (delta / dist) : float2(0.0, 0.0);
+
+        float waveEnvelope = sin(3.14159265 * t);
+        float waveFront = mix(0.0, maxR * 0.95, e);
+        float band = exp(-pow((dist - waveFront) / max(28.0, 0.09 * maxR), 2.0));
+        float ripplePhase = sin((dist - waveFront) * 0.085);
+        float displacement = ripplePhase * band * waveEnvelope * 18.0;
+        float2 displacedPos = in.viewPos + dir * displacement;
+
+        float4 outLayer = sampleTransformedLayer(outgoingTex, s, displacedPos, vp, u.outgoingTransform, 0.0);
+        float4 inLayer = sampleTransformedLayer(incomingTex, s, displacedPos, vp, u.incomingTransform, 0.0);
+        float3 outRGB = outLayer.rgb + backdrop.rgb * (1.0 - outLayer.a);
+        float3 inRGB = inLayer.rgb + backdrop.rgb * (1.0 - inLayer.a);
+
+        float feather = max(24.0, 0.07 * maxR);
+        float revealMask = 1.0 - smoothstep(waveFront - feather, waveFront + feather, dist);
+        float blend = clamp(mix(revealMask, e, 0.35), 0.0, 1.0);
+        float3 composited = mix(outRGB, inRGB, blend);
+
+        float crest = max(0.0, ripplePhase) * band * waveEnvelope * 0.28;
+        composited = mix(composited, u.focusRingColor.rgb, clamp(crest, 0.0, 0.45));
+
+        return float4(clamp(composited, 0.0, 1.0), 1.0);
+    }
+    """#
+
     /// Concise template written to `<userDataDirectory>/plugins/README.txt` when opened by the user.
     public static let readmeTemplate: String = """
-    TreeSheetsPluginKit — Drop-In Plugins (Transitions & Lobster Scripts)
-    =====================================================================
+    TreeSheetsPluginKit — Drop-In Plugins (Transitions, Lobster Scripts & Themes)
+    =============================================================================
 
     Place plugin manifests directly in this folder (`*.tsplugin.json`)
     or inside a subfolder (`<plugin-folder>/manifest.tsplugin.json` or `plugin.json`).
     Then choose `View > Hierarchy Transition > Manage Plugins…` (or `Script > Manage Plugins…`)
-    and click `Reload Plugins` inside TreeSheets.
+    and click `Reload Plugins` (or `Install Starter Samples`) inside TreeSheets.
 
     1) Hierarchy Transition Plugin (`"kind": "transition"`, default when omitted)
     -----------------------------------------------------------------------------
@@ -1149,8 +1246,34 @@ public enum HierarchyTransitionPluginLoader {
     }
     ```
 
+    3) Color Palette Theme Plugin (`"kind": "theme"`)
+    -------------------------------------------------
+    Example manifest (`solarized_paper.tsplugin.json`):
+    ```json
+    {
+      "kind": "theme",
+      "id": "solarizedPaper",
+      "displayName": "Solarized Paper",
+      "description": "Warm eye-friendly palette for long writing sessions",
+      "version": "1.0.0",
+      "author": "Community",
+      "colors": {
+        "cursorColor": "#1d4ed8",
+        "hoverShadowColor": "#93a1a1",
+        "searchColor": "#dc322f",
+        "linkColor": "#268bd2",
+        "operationColor": "#eee8d5",
+        "varAssignColor": "#f4ecd8",
+        "varReadColor": "#e3f2fd",
+        "viewColor": "#e8f5e9",
+        "customColor": "#b58900"
+      }
+    }
+    ```
+    Any omitted color key inside `"colors"` preserves the Classic TreeSheets default.
+
     Notes:
-      - Built-in transition plugin IDs cannot be overwritten by user plugins.
+      - Built-in transition and theme plugin IDs cannot be overwritten by user plugins.
       - `shaderFile` and `scriptFile` must reside strictly inside the same plugin directory
         (lexical and symlink path traversal are rejected).
       - Custom `.metal` files receive `TransitionVaryings`, `TransitionCompositeUniforms`,
@@ -1158,57 +1281,63 @@ public enum HierarchyTransitionPluginLoader {
         is omitted.
       - Enabled `"kind": "script"` plugins appear automatically in the `Script` menu and can
         be toggled on/off or executed from `Manage Plugins…`.
+      - `"kind": "theme"` plugins use standard `#RRGGBB` CSS hex colors and can be applied
+        in one click from `Manage Plugins…` without altering saved defaults until clicked.
     """
 
-    /// Discovers manifest URLs deterministically inside `directory`:
+    /// Discovers manifest URLs deterministically inside `directory` up to 3 subfolder levels deep:
     /// - Top-level `*.tsplugin.json`
-    /// - Direct child subfolder `manifest.tsplugin.json`, `plugin.json`, or `*.tsplugin.json`
+    /// - Nested subfolders (e.g. `<plugin>/manifest.tsplugin.json`, `<group>/<plugin>/manifest.tsplugin.json`,
+    ///   `plugin.json`, or `*.tsplugin.json`), rejecting symlinked directories escaping `directory`.
     public static func discoverManifestURLs(in directory: URL) -> [URL] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
             return []
         }
-        guard let entries = try? fm.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
 
-        let sortedEntries = entries.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        let rootReal = directory.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
         var manifests: [URL] = []
+        var visitedDirs = Set<String>([rootReal.path])
 
-        for entry in sortedEntries {
-            var childIsDir: ObjCBool = false
-            guard fm.fileExists(atPath: entry.path, isDirectory: &childIsDir) else { continue }
-            if childIsDir.boolValue {
-                guard let subEntries = try? fm.contentsOfDirectory(
-                    at: entry,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-                    options: [.skipsHiddenFiles]
-                ) else {
-                    continue
-                }
-                let sortedSub = subEntries.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-                for sub in sortedSub {
-                    var subIsDir: ObjCBool = false
-                    guard fm.fileExists(atPath: sub.path, isDirectory: &subIsDir), !subIsDir.boolValue else {
+        func scan(_ currentDir: URL, depth: Int) {
+            guard let entries = try? fm.contentsOfDirectory(
+                at: currentDir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return
+            }
+
+            let sortedEntries = entries.sorted {
+                $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+            }
+
+            for entry in sortedEntries {
+                var childIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: entry.path, isDirectory: &childIsDir) else { continue }
+                if childIsDir.boolValue {
+                    guard depth < 3 else { continue }
+                    let childReal = entry.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+                    guard isStrictlyInside(candidate: childReal, directory: rootReal),
+                          visitedDirs.insert(childReal.path).inserted else {
                         continue
                     }
-                    let lower = sub.lastPathComponent.lowercased()
-                    if lower == "manifest.tsplugin.json" || lower == "plugin.json" || lower.hasSuffix(".tsplugin.json") {
-                        manifests.append(sub.standardizedFileURL)
+                    scan(entry, depth: depth + 1)
+                } else {
+                    let lower = entry.lastPathComponent.lowercased()
+                    if depth == 0 {
+                        if lower.hasSuffix(".tsplugin.json") {
+                            manifests.append(entry.standardizedFileURL)
+                        }
+                    } else if lower == "manifest.tsplugin.json" || lower == "plugin.json" || lower.hasSuffix(".tsplugin.json") {
+                        manifests.append(entry.standardizedFileURL)
                     }
-                }
-            } else {
-                let lower = entry.lastPathComponent.lowercased()
-                if lower.hasSuffix(".tsplugin.json") {
-                    manifests.append(entry.standardizedFileURL)
                 }
             }
         }
+
+        scan(directory, depth: 0)
         return manifests
     }
 
@@ -1255,16 +1384,16 @@ public enum HierarchyTransitionPluginLoader {
             }
             if let rawKind = rawDict["kind"] as? String {
                 let normalizedKind = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if normalizedKind == "script" {
-                    // Cleanly ignore drop-in Lobster script plugins; handled by `ScriptPluginLoader`.
+                if normalizedKind == "script" || normalizedKind == "theme" {
+                    // Cleanly ignore drop-in Lobster script & color-palette theme plugins; handled by their dedicated loaders.
                     continue
                 }
                 if !normalizedKind.isEmpty && normalizedKind != "transition" {
-                    errors.append("\(label): unsupported plugin kind '\(rawKind)' (expected 'transition' or 'script').")
+                    errors.append("\(label): unsupported plugin kind '\(rawKind)' (expected 'transition', 'script', or 'theme').")
                     continue
                 }
             } else if rawDict["kind"] != nil && !(rawDict["kind"] is NSNull) {
-                errors.append("\(label): plugin 'kind' must be a string ('transition' or 'script').")
+                errors.append("\(label): plugin 'kind' must be a string ('transition', 'script', or 'theme').")
                 continue
             }
 

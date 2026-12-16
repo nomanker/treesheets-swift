@@ -752,7 +752,12 @@ public final class CanvasInteractionController {
             }
         }
 
-        guard plugin.defaultDuration > 0.001 else {
+        let durationScale = HierarchyTransitionSpeedPreset.clampDurationScale(
+            configuration.hierarchyTransitionDurationScale
+        )
+        let effectiveDuration = plugin.defaultDuration * durationScale
+
+        guard effectiveDuration > 0.001 else {
             activeHierarchyTransition = nil
             if let lp = landingPath {
                 landingPulse = LandingCellPulse(cellPath: lp, startTime: now, duration: 0.36, opacity: 1.0)
@@ -780,13 +785,13 @@ public final class CanvasInteractionController {
             sourceRect: sourceRect,
             targetRect: targetRect,
             startTime: now,
-            duration: plugin.defaultDuration,
+            duration: effectiveDuration,
             currentFrame: initialFrame
         )
         if let lp = landingPath {
             landingPulse = LandingCellPulse(
                 cellPath: lp,
-                startTime: now + plugin.defaultDuration * 0.72,
+                startTime: now + effectiveDuration * 0.72,
                 duration: 0.42,
                 opacity: 0.0
             )
@@ -1182,7 +1187,10 @@ public final class CanvasInteractionController {
         let resolvedPlugin = HierarchyTransitionRegistry.shared.resolvedPlugin(
             for: configuration.hierarchyTransitionPluginID
         )
-        if animated && configuration.animationsEnabled && resolvedPlugin.defaultDuration > 0.001 {
+        let scaledDuration = resolvedPlugin.defaultDuration * HierarchyTransitionSpeedPreset.clampDurationScale(
+            configuration.hierarchyTransitionDurationScale
+        )
+        if animated && configuration.animationsEnabled && scaledDuration > 0.001 {
             startHierarchyTransition(
                 fromView: initialView,
                 outgoingScene: initialOutgoingScene,

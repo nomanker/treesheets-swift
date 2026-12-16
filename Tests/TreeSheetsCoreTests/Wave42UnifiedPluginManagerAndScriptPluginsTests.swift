@@ -790,7 +790,7 @@ final class Wave42UnifiedPluginManagerAndScriptPluginsTests: XCTestCase {
         """.write(to: pluginsDir.appendingPathComponent("03_bad_ext.tsplugin.json"), atomically: true, encoding: .utf8)
         try """
         {
-          "kind": "theme",
+          "kind": "widget",
           "id": "unknownKind",
           "displayName": "Unknown Kind"
         }

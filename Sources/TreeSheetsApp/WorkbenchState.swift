@@ -178,6 +178,9 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var flatCopy: Bool = false
     /// Active `HierarchyTransitionPlugin` ID (`"spatialGather"`, `"heroZoom"`, `"spatialDepth"`, `"crossfade"`, `"none"`, or custom plugin ID).
     var hierarchyTransitionPluginID: String = SpatialGatherTransitionPlugin.pluginID
+    /// Duration scale multiplier for hierarchy transitions (clamped to `0.4...2.5`;
+    /// `0.65` = Fast, `1.0` = Smooth default, `1.45` = Cinematic).
+    var hierarchyTransitionDurationScale: Double = HierarchyTransitionSpeedPreset.defaultDurationScale
     /// Disabled drop-in `"kind": "script"` plugin IDs persisted across sessions without deleting files.
     var disabledScriptPluginIDs: Set<String> = []
     var cellColor: UInt32 = 0xffffff
@@ -372,6 +375,15 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         }
         if let s = strVal("hierarchyTransitionPluginID"), !s.isEmpty {
             result.hierarchyTransitionPluginID = s
+        }
+        if let n = dict["hierarchyTransitionDurationScale"] as? NSNumber,
+           CFGetTypeID(n) != CFBooleanGetTypeID(),
+           n.doubleValue.isFinite {
+            result.hierarchyTransitionDurationScale = HierarchyTransitionSpeedPreset.clampDurationScale(n.doubleValue)
+        } else if let n = dict["transitionDurationScale"] as? NSNumber,
+                  CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  n.doubleValue.isFinite {
+            result.hierarchyTransitionDurationScale = HierarchyTransitionSpeedPreset.clampDurationScale(n.doubleValue)
         }
         if let disabledArr = strArrayVal("disabledScriptPluginIDs") {
             result.disabledScriptPluginIDs = Set(
@@ -1064,8 +1076,14 @@ final class WorkbenchState: ObservableObject {
     @Published private(set) var loadedScriptPlugins: [ScriptPlugin] = []
     /// Most recent `ScriptPluginLoader.reload` report.
     private(set) var lastScriptPluginLoadReport: ScriptPluginLoadReport = ScriptPluginLoadReport()
-    /// Unified deduplicated load errors across both transition and script drop-in plugins.
+    /// Loaded drop-in `"kind": "theme"` color-palette plugins.
+    @Published private(set) var loadedThemePlugins: [ThemePlugin] = []
+    /// Most recent `ThemePluginLoader.reload` report.
+    private(set) var lastThemePluginLoadReport: ThemePluginLoadReport = ThemePluginLoadReport()
+    /// Unified deduplicated load errors across transition, script, and theme drop-in plugins.
     @Published private(set) var lastPluginLoadErrors: [String] = []
+    /// Most recent `StarterPluginInstaller.install` report (for headless tests & diagnostics).
+    private(set) var lastStarterPluginsInstallReport: StarterPluginsInstallReport? = nil
     /// Records the last plugins folder opened by `OPENPLUGINSFOLDER` (for headless test verification).
     private(set) var lastOpenedPluginsFolderURL: URL? = nil
     /// Optional docs directory override for deterministic `TUTORIALWEBPAGE` / `SCRIPTREFERENCE` testing.
@@ -1353,6 +1371,7 @@ final class WorkbenchState: ObservableObject {
             isFocusedPane: doc.id == activeDocument?.id,
             revisionToken: revisionToken,
             hierarchyTransitionPluginID: settings.hierarchyTransitionPluginID,
+            hierarchyTransitionDurationScale: settings.hierarchyTransitionDurationScale,
             animationsEnabled: !launchConfig.headless
         )
     }
@@ -1676,8 +1695,70 @@ final class WorkbenchState: ObservableObject {
         return try await lobsterEngine.runScript(file: plugin.scriptURL.path, code: code)
     }
 
+    /// Updates and persists the hierarchy transition duration multiplier (clamped to `0.4...2.5`).
+    @discardableResult
+    func setHierarchyTransitionDurationScale(_ rawScale: Double) -> Double {
+        let clamped = HierarchyTransitionSpeedPreset.clampDurationScale(rawScale)
+        settings.hierarchyTransitionDurationScale = clamped
+        savePreferences()
+        let preset = HierarchyTransitionSpeedPreset.nearest(to: clamped)
+        if abs(clamped - preset.durationScale) < 0.01 {
+            statusMessage = "\(localization.tr("Transition Speed")): \(localization.tr(preset.labelKey))"
+        } else {
+            statusMessage = String(format: "%@: %.2f×", localization.tr("Transition Speed"), clamped)
+        }
+        bumpRevision()
+        return clamped
+    }
+
+    /// All available color-palette themes (3 curated built-ins followed by loaded drop-in user themes).
+    var allThemePlugins: [ThemePlugin] {
+        ThemePlugin.builtInThemes + loadedThemePlugins
+    }
+
+    /// Returns the ID of the theme matching the current 9 color preferences, if any.
+    var activeMatchingThemePluginID: String? {
+        let current = ColorPreferencesDraft(from: settings)
+        return allThemePlugins.first(where: { $0.colors == current })?.id
+    }
+
+    /// Applies a built-in or drop-in `"kind": "theme"` color palette cleanly across all open canvases and persists it.
+    @discardableResult
+    func applyThemePlugin(id: String) -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let theme = allThemePlugins.first(where: { $0.id == trimmed }) else {
+            statusMessage = localization.tr("Theme plugin not found: %s").replacingOccurrences(of: "%s", with: trimmed)
+            bumpRevision()
+            return false
+        }
+        applyColorPreferences(theme.colors)
+        let title = theme.isBuiltIn ? localization.tr(theme.displayName) : theme.displayName
+        statusMessage = localization.tr("Theme applied: %s").replacingOccurrences(of: "%s", with: title)
+        bumpRevision()
+        return true
+    }
+
+    /// Resets all 9 color preferences to Classic TreeSheets (`upstream/src/system.h:104-114`) defaults and refreshes canvases.
+    func resetThemeColorsToClassic() {
+        resetColorPreferencesToDefaults()
+        statusMessage = localization.tr("Theme reset to Classic TreeSheets.")
+        bumpRevision()
+    }
+
+    /// Non-destructively creates ready-to-edit starter sample plugins (`.metal`, `.lobster`, `"kind": "theme"`)
+    /// inside `<userDataDirectory>/plugins/starter-examples/`, reloads all plugins live, and emits localized status.
+    @discardableResult
+    func installStarterSamplePlugins() -> StarterPluginsInstallReport {
+        let report = StarterPluginInstaller.install(into: pluginsDirectoryURL())
+        lastStarterPluginsInstallReport = report
+        _ = reloadAllPlugins(emitStatus: false)
+        statusMessage = localization.tr("Starter sample plugins installed.")
+        bumpRevision()
+        return report
+    }
+
     /// Scans `<userDataDirectory>/plugins/` (or override), unloads removed user plugins,
-    /// registers valid drop-in `.tsplugin.json` transition (`.metal`) & script (`.lobster`) plugins,
+    /// registers valid drop-in `.tsplugin.json` transition (`.metal`), script (`.lobster`), & theme palette plugins,
     /// and refreshes macOS menus.
     @discardableResult
     func reloadAllPlugins(emitStatus: Bool = true) -> UnifiedPluginLoadReport {
@@ -1688,6 +1769,8 @@ final class WorkbenchState: ObservableObject {
         lastPluginLoadReport = unified.transitionReport
         lastScriptPluginLoadReport = unified.scriptReport
         loadedScriptPlugins = unified.scriptReport.plugins
+        lastThemePluginLoadReport = unified.themeReport
+        loadedThemePlugins = unified.themeReport.plugins
         lastPluginLoadErrors = unified.errors
         if !HierarchyTransitionRegistry.shared.contains(id: settings.hierarchyTransitionPluginID) {
             settings.hierarchyTransitionPluginID = SpatialGatherTransitionPlugin.pluginID
@@ -4737,6 +4820,10 @@ final class WorkbenchState: ObservableObject {
             let pluginID = String(id.dropFirst("transition:".count))
             return p.hierarchyTransitionPluginID == pluginID
         }
+        if id.hasPrefix("theme:") {
+            let themeID = String(id.dropFirst("theme:".count))
+            return activeMatchingThemePluginID == themeID
+        }
         if id.hasPrefix("lang:") {
             let code = String(id.dropFirst(5))
             if code.isEmpty || p.languagePreference.isEmpty {
@@ -5350,6 +5437,20 @@ final class WorkbenchState: ObservableObject {
             try runBundledOrUserScript(namedOrAt: path)
             return
         }
+        if rawID.hasPrefix("theme:") {
+            let themeID = String(rawID.dropFirst("theme:".count))
+            _ = applyThemePlugin(id: themeID)
+            return
+        }
+        if rawID.hasPrefix("transitionspeed:") {
+            let spec = String(rawID.dropFirst("transitionspeed:".count)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let preset = HierarchyTransitionSpeedPreset(rawValue: spec) {
+                _ = setHierarchyTransitionDurationScale(preset.durationScale)
+            } else if let num = Double(spec), num.isFinite {
+                _ = setHierarchyTransitionDurationScale(num)
+            }
+            return
+        }
         if rawID.hasPrefix("pluginscript:") {
             let pluginID = String(rawID.dropFirst("pluginscript:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
             guard let plugin = loadedScriptPlugins.first(where: { $0.id == pluginID }) else {
@@ -5663,6 +5764,12 @@ final class WorkbenchState: ObservableObject {
             return
         case "OPENPLUGINSFOLDER":
             openPluginsFolder()
+            return
+        case "INSTALLSTARTERPLUGINS":
+            _ = installStarterSamplePlugins()
+            return
+        case "RESETTHEMECOLORS":
+            resetThemeColorsToClassic()
             return
         default:
             break

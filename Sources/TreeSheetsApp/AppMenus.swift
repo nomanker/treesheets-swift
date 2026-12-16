@@ -493,12 +493,14 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                     "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES",
                     "TUTORIALWEBPAGE", "SCRIPTREFERENCE", "CUSTKEY", "SETLANG", "SELECT_FONT",
                     "SET_FIXED_FONT", "COLORS", "DEFAULTMAXCOLWIDTH", "RESETPERSPECTIVE",
-                    "ADDSCRIPT", "MANAGEPLUGINS", "RELOADPLUGINS", "OPENPLUGINSFOLDER"].contains(cmd)
+                    "ADDSCRIPT", "MANAGEPLUGINS", "RELOADPLUGINS", "OPENPLUGINSFOLDER",
+                    "INSTALLSTARTERPLUGINS", "RESETTHEMECOLORS"].contains(cmd)
                 || Self.globalOptionToggleCommands.contains(cmd)
                 || cmd.hasPrefix("example:")
                 || cmd.hasPrefix("template:")
                 || cmd.hasPrefix("recent:")
                 || cmd.hasPrefix("transition:")
+                || cmd.hasPrefix("theme:")
                 || cmd.hasPrefix("lang:")
         }
 

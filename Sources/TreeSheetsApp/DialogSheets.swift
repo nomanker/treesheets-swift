@@ -147,7 +147,7 @@ struct WorkbenchDialogSheetView: View {
     private var minDialogWidth: CGFloat {
         switch dialog {
         case .lobsterScriptRunner: return 680
-        case .pluginManager: return 580
+        case .pluginManager: return 620
         case .customizeShortcuts: return 460
         case .editNote: return 440
         case .about: return 440
@@ -1026,7 +1026,12 @@ struct WorkbenchDialogSheetView: View {
     private var pluginManagerSheetBody: some View {
         let transitionPlugins = HierarchyTransitionRegistry.shared.allPlugins
         let scriptPlugins = workbench.loadedScriptPlugins
+        let themePlugins = workbench.allThemePlugins
+        let activeThemeID = workbench.activeMatchingThemePluginID
         let diagnostics = workbench.lastPluginLoadErrors
+        let durationScale = HierarchyTransitionSpeedPreset.clampDurationScale(
+            workbench.settings.hierarchyTransitionDurationScale
+        )
 
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -1042,18 +1047,48 @@ struct WorkbenchDialogSheetView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Section 1: Hierarchy Transition Plugins
+                    // Section 1: Hierarchy Transition Plugins + Speed Multiplier
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(localization.tr("Hierarchy Transition Plugins"))
-                            .font(.subheadline.weight(.semibold))
+                        HStack(alignment: .center, spacing: 10) {
+                            Text(localization.tr("Hierarchy Transition Plugins"))
+                                .font(.subheadline.weight(.semibold))
+                            Spacer(minLength: 8)
+                            HStack(spacing: 6) {
+                                Text(localization.tr("Transition Speed"))
+                                    .font(.caption)
+                                    .foregroundStyle(WorkbenchPalette.secondary)
+                                Picker(
+                                    localization.tr("Transition Speed"),
+                                    selection: Binding<HierarchyTransitionSpeedPreset>(
+                                        get: { HierarchyTransitionSpeedPreset.nearest(to: durationScale) },
+                                        set: { preset in
+                                            _ = workbench.setHierarchyTransitionDurationScale(preset.durationScale)
+                                        }
+                                    )
+                                ) {
+                                    Text("\(localization.tr("Fast")) (0.65×)")
+                                        .tag(HierarchyTransitionSpeedPreset.fast)
+                                    Text("\(localization.tr("Smooth")) (1.0×)")
+                                        .tag(HierarchyTransitionSpeedPreset.smooth)
+                                    Text("\(localization.tr("Cinematic")) (1.45×)")
+                                        .tag(HierarchyTransitionSpeedPreset.cinematic)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .fixedSize()
+                                .accessibilityLabel(localization.tr("Transition Speed"))
+                            }
+                        }
 
                         VStack(spacing: 6) {
                             ForEach(transitionPlugins, id: \.id) { plugin in
                                 let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
                                 let isActive = workbench.settings.hierarchyTransitionPluginID == plugin.id
+                                let effectiveMs = Int((plugin.defaultDuration * durationScale * 1000.0).rounded())
                                 let durationText = plugin.defaultDuration <= 0
                                     ? localization.tr("Instant")
-                                    : "\(Int((plugin.defaultDuration * 1000.0).rounded()))ms"
+                                    : "\(effectiveMs)ms"
                                 let title = isBuiltIn ? localization.tr(plugin.displayName) : plugin.displayName
                                 let desc = isBuiltIn ? localization.tr(plugin.descriptionText) : plugin.descriptionText
 
@@ -1198,7 +1233,93 @@ struct WorkbenchDialogSheetView: View {
                         }
                     }
 
-                    // Section 3: Diagnostics (only when load errors are present)
+                    // Section 3: Color Palette Themes
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(localization.tr("Color Palette Themes"))
+                                .font(.subheadline.weight(.semibold))
+                            Spacer(minLength: 8)
+                            Button(localization.tr("Reset to Classic")) {
+                                workbench.resetThemeColorsToClassic()
+                            }
+                            .controlSize(.small)
+                        }
+
+                        VStack(spacing: 6) {
+                            ForEach(themePlugins) { theme in
+                                let isActive = (activeThemeID == theme.id)
+                                let title = theme.isBuiltIn ? localization.tr(theme.displayName) : theme.displayName
+                                let desc = theme.isBuiltIn ? localization.tr(theme.descriptionText) : theme.descriptionText
+
+                                HStack(alignment: .center, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text(title)
+                                                .font(.system(size: 13, weight: .medium))
+                                            pluginBadge(
+                                                theme.isBuiltIn ? localization.tr("Built-in") : localization.tr("User"),
+                                                tint: theme.isBuiltIn ? WorkbenchPalette.secondary : WorkbenchPalette.accent,
+                                                fill: theme.isBuiltIn ? WorkbenchPalette.subtle : WorkbenchPalette.tint
+                                            )
+                                            if !theme.version.isEmpty {
+                                                pluginBadge("v\(theme.version)", tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
+                                            }
+                                            if !theme.author.isEmpty {
+                                                Text("\(localization.tr("by")) \(theme.author)")
+                                                    .font(.caption)
+                                                    .foregroundStyle(WorkbenchPalette.secondary)
+                                            }
+                                            HStack(spacing: 4) {
+                                                ForEach(Array(theme.previewSwatches.enumerated()), id: \.offset) { _, swatchColor in
+                                                    Circle()
+                                                        .fill(FormatInspectorView.swiftUIColor(from: swatchColor))
+                                                        .frame(width: 10, height: 10)
+                                                        .overlay(
+                                                            Circle()
+                                                                .stroke(Color.primary.opacity(0.22), lineWidth: 0.75)
+                                                        )
+                                                }
+                                            }
+                                            .padding(.leading, 2)
+                                        }
+                                        Text(desc)
+                                            .font(.caption)
+                                            .foregroundStyle(WorkbenchPalette.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if isActive {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(WorkbenchPalette.accent)
+                                            Text(localization.tr("Active"))
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(WorkbenchPalette.accent)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(WorkbenchPalette.tint, in: Capsule())
+                                    } else {
+                                        Button(localization.tr("Apply")) {
+                                            workbench.runCommand("theme:\(theme.id)")
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .padding(10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(isActive ? WorkbenchPalette.tint.opacity(0.35) : WorkbenchPalette.chrome)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(isActive ? WorkbenchPalette.accent.opacity(0.45) : WorkbenchPalette.line.opacity(0.75), lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+
+                    // Section 4: Diagnostics (only when load errors are present)
                     if !diagnostics.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
@@ -1232,7 +1353,7 @@ struct WorkbenchDialogSheetView: View {
                 }
                 .padding(.trailing, 4)
             }
-            .frame(minHeight: 240, maxHeight: 420)
+            .frame(minHeight: 260, maxHeight: 460)
 
             Divider()
 
@@ -1240,6 +1361,10 @@ struct WorkbenchDialogSheetView: View {
                 Button(localization.tr("Reload Plugins")) {
                     errorBanner = ""
                     _ = workbench.reloadAllPlugins(emitStatus: true)
+                }
+                Button(localization.tr("Install Starter Samples")) {
+                    errorBanner = ""
+                    workbench.runCommand("INSTALLSTARTERPLUGINS")
                 }
                 Button(localization.tr("Open Plugins Folder…")) {
                     workbench.openPluginsFolder()

@@ -3745,6 +3745,41 @@ final class AgentSocketServer {
             ] as [String: Any]
             return state
 
+        case "setTransitionDurationScale":
+            let requestedScale: Double
+            if let num = args["scale"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(), num.doubleValue.isFinite {
+                requestedScale = num.doubleValue
+            } else if let presetRaw = (args["preset"] as? String) ?? (args["scale"] as? String),
+                      let preset = HierarchyTransitionSpeedPreset(rawValue: presetRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                requestedScale = preset.durationScale
+            } else {
+                throw TreeSheetsError.invalidDimensions("Missing numeric 'scale' or preset ('fast'|'smooth'|'cinematic').")
+            }
+            let applied = workbench.setHierarchyTransitionDurationScale(requestedScale)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["appliedTransitionDurationScale"] = applied
+            return state
+
+        case "applyThemePlugin":
+            guard let themeID = args["id"] as? String, !themeID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing theme plugin 'id'.")
+            }
+            let applied = workbench.applyThemePlugin(id: themeID)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["appliedTheme"] = applied
+            return state
+
+        case "resetThemeColors":
+            workbench.resetThemeColorsToClassic()
+            return buildStateInspection(inspectedPath: inspectedPath)
+
+        case "installStarterPlugins":
+            let report = workbench.installStarterSamplePlugins()
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["starterCreatedFiles"] = report.createdFiles
+            state["starterSkippedFiles"] = report.skippedFiles
+            return state
+
         case "toggleScriptPlugin":
             guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
@@ -3892,7 +3927,9 @@ final class AgentSocketServer {
                 info["menuScripts"] = workbench.availableMenuScriptsForEditor().map(\.path)
                 info["errorMessage"] = workbench.lobsterScriptEditorDraft.errorMessage
             case .pluginManager:
+                let durationScale = workbench.settings.hierarchyTransitionDurationScale
                 info["activeTransitionPluginID"] = workbench.settings.hierarchyTransitionPluginID
+                info["hierarchyTransitionDurationScale"] = durationScale
                 info["pluginsDirectory"] = workbench.pluginsDirectoryURL().path
                 info["transitionPlugins"] = HierarchyTransitionRegistry.shared.allPlugins.map { plugin -> [String: Any] in
                     [
@@ -3900,6 +3937,7 @@ final class AgentSocketServer {
                         "displayName": plugin.displayName,
                         "description": plugin.descriptionText,
                         "durationMs": Int((plugin.defaultDuration * 1000.0).rounded()),
+                        "effectiveDurationMs": Int((plugin.defaultDuration * durationScale * 1000.0).rounded()),
                         "isBuiltIn": HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id),
                         "hasCustomMetal": plugin.customFragmentShaderSource != nil,
                         "active": workbench.settings.hierarchyTransitionPluginID == plugin.id
@@ -3915,6 +3953,19 @@ final class AgentSocketServer {
                         "author": plugin.author,
                         "enabled": workbench.isScriptPluginEnabled(plugin.id),
                         "canRun": workbench.activeDocument != nil && workbench.isScriptPluginEnabled(plugin.id)
+                    ]
+                }
+                let activeThemeID = workbench.activeMatchingThemePluginID
+                info["activeThemePluginID"] = activeThemeID ?? NSNull()
+                info["themePlugins"] = workbench.allThemePlugins.map { theme -> [String: Any] in
+                    [
+                        "id": theme.id,
+                        "displayName": theme.isBuiltIn ? workbench.localization.tr(theme.displayName) : theme.displayName,
+                        "description": theme.isBuiltIn ? workbench.localization.tr(theme.descriptionText) : theme.descriptionText,
+                        "isBuiltIn": theme.isBuiltIn,
+                        "version": theme.version,
+                        "author": theme.author,
+                        "active": activeThemeID == theme.id
                     ]
                 }
                 info["disabledScriptPluginIDs"] = workbench.settings.disabledScriptPluginIDs.sorted()
@@ -3961,6 +4012,34 @@ final class AgentSocketServer {
             ]
         }
         let disabledScriptPluginIDsSorted = workbench.settings.disabledScriptPluginIDs.sorted()
+        let activeThemePluginID = workbench.activeMatchingThemePluginID
+        let themePluginsInspection: [[String: Any]] = workbench.allThemePlugins.map { theme in
+            [
+                "id": theme.id,
+                "displayName": theme.isBuiltIn ? workbench.localization.tr(theme.displayName) : theme.displayName,
+                "rawDisplayName": theme.displayName,
+                "description": theme.isBuiltIn ? workbench.localization.tr(theme.descriptionText) : theme.descriptionText,
+                "isBuiltIn": theme.isBuiltIn,
+                "version": theme.version,
+                "author": theme.author,
+                "manifestLabel": theme.manifestLabel,
+                "active": activeThemePluginID == theme.id,
+                "colors": [
+                    "cursorColor": Int(theme.colors.cursorColor),
+                    "hoverShadowColor": Int(theme.colors.hoverShadowColor),
+                    "searchColor": Int(theme.colors.searchColor),
+                    "linkColor": Int(theme.colors.linkColor),
+                    "operationColor": Int(theme.colors.operationColor),
+                    "varAssignColor": Int(theme.colors.varAssignColor),
+                    "varReadColor": Int(theme.colors.varReadColor),
+                    "viewColor": Int(theme.colors.viewColor),
+                    "customColor": Int(theme.colors.customColor)
+                ]
+            ]
+        }
+        let loadedUserThemeIDs = workbench.loadedThemePlugins.map(\.id)
+        let starterCreated = workbench.lastStarterPluginsInstallReport?.createdFiles ?? []
+        let starterSkipped = workbench.lastStarterPluginsInstallReport?.skippedFiles ?? []
 
         guard let doc = workbench.activeDocument else {
             return [
@@ -3976,11 +4055,17 @@ final class AgentSocketServer {
                 "userScripts": workbench.settings.userScripts,
                 "templatePickerInitialDirectory": workbench.templatePickerInitialDirectoryURL()?.path ?? NSNull(),
                 "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
+                "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
                 "pluginsDirectory": workbench.pluginsDirectoryURL().path,
                 "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
                 "loadedUserTransitionPlugins": HierarchyTransitionRegistry.shared.loadedUserPluginIDs,
                 "scriptPlugins": scriptPluginsInspection,
                 "disabledScriptPluginIDs": disabledScriptPluginIDsSorted,
+                "themePlugins": themePluginsInspection,
+                "loadedUserThemePlugins": loadedUserThemeIDs,
+                "activeThemePluginID": activeThemePluginID ?? NSNull(),
+                "starterCreatedFiles": starterCreated,
+                "starterSkippedFiles": starterSkipped,
                 "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
                 "pluginLoadErrors": workbench.lastPluginLoadErrors,
                 "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
@@ -4215,11 +4300,17 @@ final class AgentSocketServer {
             "printScaleWidthPixels": doc.printing.scaleWidthPixels,
             "roundness": workbench.settings.viewOptions.roundness,
             "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
+            "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
             "pluginsDirectory": workbench.pluginsDirectoryURL().path,
             "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
             "loadedUserTransitionPlugins": HierarchyTransitionRegistry.shared.loadedUserPluginIDs,
             "scriptPlugins": scriptPluginsInspection,
             "disabledScriptPluginIDs": disabledScriptPluginIDsSorted,
+            "themePlugins": themePluginsInspection,
+            "loadedUserThemePlugins": loadedUserThemeIDs,
+            "activeThemePluginID": activeThemePluginID ?? NSNull(),
+            "starterCreatedFiles": starterCreated,
+            "starterSkippedFiles": starterSkipped,
             "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
             "pluginLoadErrors": workbench.lastPluginLoadErrors,
             "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
