@@ -4252,19 +4252,44 @@ final class AgentSocketServer {
             return state
 
         case "jumpToOutlinePath":
+            func parseCellPathArg(_ value: Any?) -> CellPath? {
+                if let rawArray = value as? [Any] {
+                    return rawArray.compactMap { ($0 as? NSNumber)?.intValue ?? ($0 as? Int) }
+                } else if let pathStr = value as? String {
+                    let trimmed = pathStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? [] : trimmed.split(separator: ".").compactMap { Int($0) }
+                }
+                return nil
+            }
+            let targetCellPath = parseCellPathArg(args["targetCellPath"] ?? args["cellPath"])
+            let explicitViewPath = parseCellPathArg(args["path"] ?? args["targetViewPath"])
             let targetPath: CellPath
-            if let rawArray = args["path"] as? [Any] {
-                targetPath = rawArray.compactMap { ($0 as? NSNumber)?.intValue ?? ($0 as? Int) }
-            } else if let pathStr = args["path"] as? String {
-                let trimmed = pathStr.trimmingCharacters(in: .whitespacesAndNewlines)
-                targetPath = trimmed.isEmpty ? [] : trimmed.split(separator: ".").compactMap { Int($0) }
+            if let explicitViewPath {
+                targetPath = explicitViewPath
+            } else if let targetCellPath {
+                if let cell = workbench.activeDocument?.doc.cell(at: targetCellPath),
+                   let g = cell.grid, g.cols > 0, g.rows > 0, !g.cells.isEmpty {
+                    targetPath = targetCellPath
+                } else {
+                    targetPath = Array(targetCellPath.dropLast())
+                }
             } else {
                 targetPath = []
             }
-            let jumped = workbench.jumpToOutlinePath(targetPath)
+            let jumped = workbench.jumpToOutlinePath(targetPath, selectingCell: targetCellPath)
             var state = buildStateInspection(inspectedPath: inspectedPath)
             state["jumped"] = jumped
             state["targetPath"] = targetPath
+            if let targetCellPath {
+                state["targetCellPath"] = targetCellPath
+            }
+            return state
+
+        case "copyPluginDiagnostics":
+            let copied = workbench.copyPluginDiagnosticsToClipboard()
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["copiedText"] = copied
+            state["copiedCount"] = workbench.lastPluginLoadErrors.count
             return state
 
         case "runScriptPlugin":
@@ -4315,16 +4340,30 @@ final class AgentSocketServer {
 
     private static func serializeQuickJumpEntries(_ entries: [QuickJumpOutlineEntry]) -> [[String: Any]] {
         entries.map { entry in
-            [
+            var dict: [String: Any] = [
                 "id": entry.id,
                 "path": entry.path,
+                "targetViewPath": entry.targetViewPath,
+                "targetCellPath": entry.targetCellPath,
                 "depth": entry.depth,
                 "title": entry.title,
                 "breadcrumbTrail": entry.breadcrumbTrail,
                 "childCount": entry.childCount,
                 "isFolded": entry.isFolded,
-                "isCurrentView": entry.isCurrentView
+                "isCurrentView": entry.isCurrentView,
+                "isRecentView": entry.isRecentView,
+                "isTagMatch": entry.isTagMatch
             ]
+            if let tagName = entry.tagName {
+                dict["tagName"] = tagName
+            }
+            if let tagBg = entry.tagBg {
+                dict["tagBg"] = Int(tagBg)
+            }
+            if let tagFg = entry.tagFg {
+                dict["tagFg"] = Int(tagFg)
+            }
+            return dict
         }
     }
 
@@ -4476,6 +4515,8 @@ final class AgentSocketServer {
                 info["pluginDiagnostics"] = workbench.lastPluginLoadErrors
                 info["pluginShaderErrors"] = workbench.pluginShaderErrorsByID
                 info["shaderErrorBadge"] = workbench.localization.tr("Shader Error")
+                info["copyDiagnosticsLabel"] = workbench.localization.tr("Copy Diagnostics")
+                info["copyDiagnosticsHint"] = workbench.localization.tr("Copy all plugin diagnostics to the clipboard")
                 info["newPluginCreatorLabels"] = [
                     "newPluginButton": workbench.localization.tr("New Plugin…"),
                     "createNewPluginTitle": workbench.localization.tr("Create New Plugin"),
@@ -4494,7 +4535,11 @@ final class AgentSocketServer {
                 } ?? []
                 info["placeholder"] = workbench.localization.tr("Jump to subgrid or section…")
                 info["emptyMessage"] = workbench.localization.tr("No matching subgrids.")
+                info["emptyTagsMessage"] = workbench.localization.tr("No matching tagged cells.")
                 info["currentBadge"] = workbench.localization.tr("Current")
+                info["recentBadge"] = workbench.localization.tr("Recent")
+                info["tagBadge"] = workbench.localization.tr("Tag")
+                info["tagHint"] = workbench.localization.tr("Type #tag to filter tagged cells")
                 info["foldedBadge"] = workbench.localization.tr("Folded")
                 info["jumpButton"] = workbench.localization.tr("Jump")
                 info["entryCount"] = entries.count

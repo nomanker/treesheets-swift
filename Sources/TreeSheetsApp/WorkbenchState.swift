@@ -678,18 +678,58 @@ enum WorkbenchDialog: Identifiable {
     }
 }
 
-/// Structured outline item displayed in the Spotlight Outline Quick-Jump Palette (`QUICKJUMP` / `⌘⇧O`).
+/// Structured outline or `#tag` item displayed in the Spotlight Outline Quick-Jump Palette (`QUICKJUMP` / `⌘⇧O`).
 struct QuickJumpOutlineEntry: Identifiable, Equatable, Sendable {
     let path: CellPath
+    let targetViewPath: CellPath
+    let targetCellPath: CellPath
     let depth: Int
     let title: String
     let breadcrumbTrail: String
     let childCount: Int
     let isFolded: Bool
     let isCurrentView: Bool
+    let isRecentView: Bool
+    let isTagMatch: Bool
+    let tagName: String?
+    let tagBg: UInt32?
+    let tagFg: UInt32?
+
+    init(
+        path: CellPath,
+        targetViewPath: CellPath? = nil,
+        targetCellPath: CellPath? = nil,
+        depth: Int,
+        title: String,
+        breadcrumbTrail: String,
+        childCount: Int,
+        isFolded: Bool,
+        isCurrentView: Bool,
+        isRecentView: Bool = false,
+        isTagMatch: Bool = false,
+        tagName: String? = nil,
+        tagBg: UInt32? = nil,
+        tagFg: UInt32? = nil
+    ) {
+        self.path = path
+        self.targetViewPath = targetViewPath ?? path
+        self.targetCellPath = targetCellPath ?? path
+        self.depth = depth
+        self.title = title
+        self.breadcrumbTrail = breadcrumbTrail
+        self.childCount = childCount
+        self.isFolded = isFolded
+        self.isCurrentView = isCurrentView
+        self.isRecentView = isRecentView
+        self.isTagMatch = isTagMatch
+        self.tagName = tagName
+        self.tagBg = tagBg
+        self.tagFg = tagFg
+    }
 
     var id: String {
-        path.isEmpty ? "root" : path.map(String.init).joined(separator: ".")
+        let base = targetCellPath.isEmpty ? "root" : targetCellPath.map(String.init).joined(separator: ".")
+        return isTagMatch ? "tag:\(base)" : base
     }
 }
 
@@ -1797,9 +1837,14 @@ final class WorkbenchState: ObservableObject {
     private static let quickJumpSearchScanCap: Int = 2_000
 
     /// Collects `L0 · Overview` (`path: []`) plus every cell in `doc` that owns a subgrid (`cell.grid != nil`)
-    /// via pre-order traversal, then filters and ranks matches against `query` using case-insensitive
-    /// multi-token substring matching across `title` and `breadcrumbTrail` (preferring prefix / title matches
-    /// first, preserving pre-order document order on ties).
+    /// via pre-order traversal, then filters and ranks matches against `query`:
+    /// - When `query` starts with `"#"`, enters `#tag` mode and indexes cells whose text matches any document tag
+    ///   in `doc.doc.tags` (case-insensitive, capped at `maxEntries`), carrying `{tagBg, tagFg}` color metadata and
+    ///   resolving leaf vs. subgrid target paths cleanly.
+    /// - Otherwise uses case-insensitive multi-token substring matching across `title` and `breadcrumbTrail`
+    ///   (preferring prefix / title matches first, preserving pre-order document order on ties).
+    /// - Marks views appearing in `doc.viewHistoryBack` / `doc.viewHistoryForward` with `isRecentView = true`
+    ///   and gently boosts recent subgrid views right beneath `L0 · Overview` on empty queries.
     func quickJumpEntries(
         for doc: SheetDocument,
         query: String = "",
@@ -1807,16 +1852,21 @@ final class WorkbenchState: ObservableObject {
     ) -> [QuickJumpOutlineEntry] {
         let limit = max(1, maxEntries)
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let queryLower = trimmedQuery.lowercased()
-        let tokens = queryLower
-            .split(whereSeparator: { $0.isWhitespace })
-            .map(String.init)
-        let isFiltering = !tokens.isEmpty
-        let scanLimit = isFiltering ? max(limit, Self.quickJumpSearchScanCap) : limit
-
         let overviewTitle = localization.tr("Overview")
         let cellFallbackTemplate = localization.tr("Cell (%c, %r)")
         let currentView = doc.doc.view
+
+        // Build recency rank map (0 = most recent) from view history stacks (back then forward, most-recent-first).
+        var recentRankByPath: [CellPath: Int] = [:]
+        var nextRecentRank = 0
+        for historyPath in doc.viewHistoryBack.reversed() where recentRankByPath[historyPath] == nil {
+            recentRankByPath[historyPath] = nextRecentRank
+            nextRecentRank += 1
+        }
+        for historyPath in doc.viewHistoryForward.reversed() where recentRankByPath[historyPath] == nil {
+            recentRankByPath[historyPath] = nextRecentRank
+            nextRecentRank += 1
+        }
 
         var evaluatedCache: [CellPath: String]? = nil
         func resolveDisplayText(for cell: Cell, at path: CellPath) -> String {
@@ -1829,17 +1879,174 @@ final class WorkbenchState: ObservableObject {
             return cell.text
         }
 
+        func formatSectionTitle(for cell: Cell, at path: CellPath, idx: Int, cols: Int) -> String {
+            let rawText = resolveDisplayText(for: cell, at: path)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let firstLine = rawText.components(separatedBy: .newlines).first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !firstLine.isEmpty {
+                return firstLine
+            }
+            let col = (idx % cols) + 1
+            let row = (idx / cols) + 1
+            return cellFallbackTemplate
+                .replacingOccurrences(of: "%c", with: "\(col)")
+                .replacingOccurrences(of: "%r", with: "\(row)")
+        }
+
+        // `#tag` Mode: list or filter cells matching document tags (`doc.doc.tags`).
+        if trimmedQuery.hasPrefix("#") {
+            guard !doc.doc.tags.isEmpty, let rootGrid = doc.doc.root.grid, !rootGrid.cells.isEmpty else {
+                return []
+            }
+            var tagByLowerName: [String: TagEntry] = [:]
+            tagByLowerName.reserveCapacity(doc.doc.tags.count)
+            for tag in doc.doc.tags {
+                let lower = tag.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !lower.isEmpty, tagByLowerName[lower] == nil else { continue }
+                tagByLowerName[lower] = tag
+            }
+            guard !tagByLowerName.isEmpty else { return [] }
+
+            let rawTagQuery = String(trimmedQuery.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            let tagQueryLower = rawTagQuery.lowercased()
+            let tagTokens = tagQueryLower
+                .split(whereSeparator: { $0.isWhitespace })
+                .map(String.init)
+            let isFilteringTags = !tagTokens.isEmpty
+            let tagScanLimit = isFilteringTags ? max(limit, Self.quickJumpSearchScanCap) : limit
+
+            var matchedTagEntries: [QuickJumpOutlineEntry] = []
+            matchedTagEntries.reserveCapacity(min(limit, 64))
+            var currentPath: CellPath = []
+            var trailComponents: [String] = [overviewTitle]
+
+            func walkTaggedCells(in grid: Grid, depth: Int, ancestorFolded: Bool) {
+                guard matchedTagEntries.count < tagScanLimit else { return }
+                let cols = max(1, grid.cols)
+                let gridIsFolded = ancestorFolded || grid.folded
+                for idx in 0..<grid.cells.count {
+                    guard matchedTagEntries.count < tagScanLimit else { return }
+                    let cell = grid.cells[idx]
+                    currentPath.append(idx)
+
+                    let rawText = (cell.type == 6) ? resolveDisplayText(for: cell, at: currentPath) : cell.text
+                    let trimmedCellText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let matchedTag: TagEntry? = trimmedCellText.isEmpty ? nil : tagByLowerName[trimmedCellText.lowercased()]
+
+                    let subgrid = cell.grid
+                    let hasNonEmptySubgrid = subgrid.map { $0.cols > 0 && $0.rows > 0 && !$0.cells.isEmpty } ?? false
+
+                    if let matchedTag {
+                        let targetViewPath: CellPath = hasNonEmptySubgrid ? currentPath : Array(currentPath.dropLast())
+                        let cellTitle = trimmedCellText
+                        let trail = (trailComponents + [cellTitle]).joined(separator: " › ")
+                        let childCount = hasNonEmptySubgrid ? (subgrid!.cols * subgrid!.rows) : 0
+                        let entryFolded = gridIsFolded || (subgrid?.folded ?? false)
+                        let isRecent = (recentRankByPath[targetViewPath] != nil) && (targetViewPath != currentView)
+                        matchedTagEntries.append(
+                            QuickJumpOutlineEntry(
+                                path: targetViewPath,
+                                targetViewPath: targetViewPath,
+                                targetCellPath: currentPath,
+                                depth: depth,
+                                title: cellTitle,
+                                breadcrumbTrail: trail,
+                                childCount: childCount,
+                                isFolded: entryFolded,
+                                isCurrentView: targetViewPath == currentView,
+                                isRecentView: isRecent,
+                                isTagMatch: true,
+                                tagName: matchedTag.name,
+                                tagBg: matchedTag.background,
+                                tagFg: matchedTag.foreground
+                            )
+                        )
+                    }
+
+                    if let subgrid, !subgrid.cells.isEmpty, matchedTagEntries.count < tagScanLimit {
+                        let sectionTitle = formatSectionTitle(for: cell, at: currentPath, idx: idx, cols: cols)
+                        trailComponents.append(sectionTitle)
+                        walkTaggedCells(in: subgrid, depth: depth + 1, ancestorFolded: gridIsFolded)
+                        trailComponents.removeLast()
+                    }
+
+                    currentPath.removeLast()
+                }
+            }
+
+            walkTaggedCells(in: rootGrid, depth: 1, ancestorFolded: false)
+
+            guard isFilteringTags else {
+                return matchedTagEntries.count > limit ? Array(matchedTagEntries.prefix(limit)) : matchedTagEntries
+            }
+
+            struct RankedTagEntry {
+                let entry: QuickJumpOutlineEntry
+                let rank: Int
+                let order: Int
+            }
+            var rankedTags: [RankedTagEntry] = []
+            rankedTags.reserveCapacity(min(matchedTagEntries.count, 64))
+            let primaryToken = tagTokens[0]
+            let extraTokens = tagTokens.dropFirst()
+
+            for (order, entry) in matchedTagEntries.enumerated() {
+                let tagLower = (entry.tagName ?? entry.title).lowercased()
+                guard tagLower.contains(primaryToken) else { continue }
+                if !extraTokens.isEmpty {
+                    let trailLower = entry.breadcrumbTrail.lowercased()
+                    if !extraTokens.allSatisfy({ tagLower.contains($0) || trailLower.contains($0) }) {
+                        continue
+                    }
+                }
+                let rank: Int
+                if tagLower == tagQueryLower {
+                    rank = 0
+                } else if tagLower.hasPrefix(tagQueryLower) {
+                    rank = 1
+                } else if tagLower.hasPrefix(primaryToken) {
+                    rank = 2
+                } else {
+                    rank = 3
+                }
+                rankedTags.append(RankedTagEntry(entry: entry, rank: rank, order: order))
+            }
+
+            rankedTags.sort { lhs, rhs in
+                if lhs.rank != rhs.rank {
+                    return lhs.rank < rhs.rank
+                }
+                return lhs.order < rhs.order
+            }
+
+            if rankedTags.count > limit {
+                return rankedTags.prefix(limit).map(\.entry)
+            }
+            return rankedTags.map(\.entry)
+        }
+
+        let queryLower = trimmedQuery.lowercased()
+        let tokens = queryLower
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        let isFiltering = !tokens.isEmpty
+        let scanLimit = isFiltering ? max(limit, Self.quickJumpSearchScanCap) : limit
+
         let rootGrid = doc.doc.root.grid
         let rootChildCount = rootGrid.map { $0.cols * $0.rows } ?? 0
         var collected: [QuickJumpOutlineEntry] = [
             QuickJumpOutlineEntry(
                 path: [],
+                targetViewPath: [],
+                targetCellPath: [],
                 depth: 0,
                 title: overviewTitle,
                 breadcrumbTrail: overviewTitle,
                 childCount: rootChildCount,
                 isFolded: rootGrid?.folded ?? false,
-                isCurrentView: currentView.isEmpty
+                isCurrentView: currentView.isEmpty,
+                isRecentView: (recentRankByPath[[]] != nil) && !currentView.isEmpty
             )
         ]
         collected.reserveCapacity(min(scanLimit, 128))
@@ -1856,32 +2063,22 @@ final class WorkbenchState: ObservableObject {
                 guard let subgrid = cell.grid else { continue }
 
                 currentPath.append(idx)
-                let rawText = resolveDisplayText(for: cell, at: currentPath)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let firstLine = rawText.components(separatedBy: .newlines).first?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let title: String
-                if !firstLine.isEmpty {
-                    title = firstLine
-                } else {
-                    let col = (idx % cols) + 1
-                    let row = (idx / cols) + 1
-                    title = cellFallbackTemplate
-                        .replacingOccurrences(of: "%c", with: "\(col)")
-                        .replacingOccurrences(of: "%r", with: "\(row)")
-                }
+                let title = formatSectionTitle(for: cell, at: currentPath, idx: idx, cols: cols)
 
                 trailComponents.append(title)
                 let trail = trailComponents.joined(separator: " › ")
                 collected.append(
                     QuickJumpOutlineEntry(
                         path: currentPath,
+                        targetViewPath: currentPath,
+                        targetCellPath: currentPath,
                         depth: depth,
                         title: title,
                         breadcrumbTrail: trail,
                         childCount: subgrid.cols * subgrid.rows,
                         isFolded: subgrid.folded,
-                        isCurrentView: currentPath == currentView
+                        isCurrentView: currentPath == currentView,
+                        isRecentView: (recentRankByPath[currentPath] != nil) && (currentPath != currentView)
                     )
                 )
 
@@ -1899,6 +2096,29 @@ final class WorkbenchState: ObservableObject {
         }
 
         guard isFiltering else {
+            // Gently boost recent subgrid views (most-recent-first) directly beneath `L0 · Overview`.
+            if !recentRankByPath.isEmpty && collected.count > 1 {
+                let overview = collected[0]
+                let rest = collected.dropFirst()
+                var recentSubgrids: [(entry: QuickJumpOutlineEntry, rank: Int)] = []
+                var regularSubgrids: [QuickJumpOutlineEntry] = []
+                regularSubgrids.reserveCapacity(rest.count)
+                for entry in rest {
+                    if entry.isRecentView, let rank = recentRankByPath[entry.path] {
+                        recentSubgrids.append((entry, rank))
+                    } else {
+                        regularSubgrids.append(entry)
+                    }
+                }
+                if !recentSubgrids.isEmpty {
+                    recentSubgrids.sort { $0.rank < $1.rank }
+                    var ordered: [QuickJumpOutlineEntry] = [overview]
+                    ordered.reserveCapacity(collected.count)
+                    ordered.append(contentsOf: recentSubgrids.map(\.entry))
+                    ordered.append(contentsOf: regularSubgrids)
+                    return ordered.count > limit ? Array(ordered.prefix(limit)) : ordered
+                }
+            }
             return collected.count > limit ? Array(collected.prefix(limit)) : collected
         }
 
@@ -1960,16 +2180,55 @@ final class WorkbenchState: ObservableObject {
         return ranked.map(\.entry)
     }
 
-    /// Jumps directly to any outline `targetPath` (`[]` = `L0 · Overview` or any subgrid path):
-    /// - Unfolds any folded ancestor grids along `targetPath` so jumping into a folded branch works seamlessly.
-    /// - Sets `doc.doc.view = targetPath` and selects `(0, 0)` of `targetPath`'s grid (preserving existing selection
-    ///   when already inside `targetPath`).
+    /// Jumps to a Quick-Jump entry (either an outline subgrid or a `#tag` leaf/subgrid match).
+    @discardableResult
+    func jumpToQuickJumpEntry(_ entry: QuickJumpOutlineEntry, in doc: SheetDocument? = nil) -> Bool {
+        if entry.isTagMatch {
+            return jumpToOutlinePath(entry.targetViewPath, selectingCell: entry.targetCellPath, in: doc)
+        }
+        return jumpToOutlinePath(entry.path, in: doc)
+    }
+
+    /// Jumps directly to any outline `targetPath` (`[]` = `L0 · Overview` or any subgrid path), optionally
+    /// selecting a specific `targetCellPath` (e.g. a `#tag` leaf cell inside `targetPath`):
+    /// - Unfolds any folded ancestor grids along `targetPath` (and `targetCellPath`'s enclosing chain) without
+    ///   dirtying the document so jumping into a folded branch works seamlessly.
+    /// - Sets `doc.doc.view = targetPath` and records view history transitions.
+    /// - Selects `targetCellPath` when it is a leaf inside `targetPath`, or `(0, 0)` of `targetPath`'s grid
+    ///   (preserving existing selection when already inside `targetPath`).
     /// - Commits any inline edit, closes the Quick Jump dialog, syncs linked views, bumps revision (triggering our
     ///   120Hz Metal GPU Spatial Gather & Disperse / Directional Lateral Slide-Morph), and restores focus to `MetalCanvasView`.
     @discardableResult
-    func jumpToOutlinePath(_ targetPath: CellPath, in doc: SheetDocument? = nil) -> Bool {
+    func jumpToOutlinePath(
+        _ targetPath: CellPath,
+        selectingCell targetCellPath: CellPath? = nil,
+        in doc: SheetDocument? = nil
+    ) -> Bool {
         guard let targetDoc = doc ?? activeDocument else { return false }
-        guard let targetCell = targetDoc.doc.cell(at: targetPath),
+
+        let effectiveViewPath: CellPath
+        if let targetCellPath {
+            guard let matchedCell = targetDoc.doc.cell(at: targetCellPath) else {
+                return false
+            }
+            if let explicitGrid = targetDoc.doc.cell(at: targetPath)?.grid,
+               explicitGrid.cols > 0,
+               explicitGrid.rows > 0,
+               !explicitGrid.cells.isEmpty {
+                effectiveViewPath = targetPath
+            } else if let cellGrid = matchedCell.grid,
+                      cellGrid.cols > 0,
+                      cellGrid.rows > 0,
+                      !cellGrid.cells.isEmpty {
+                effectiveViewPath = targetCellPath
+            } else {
+                effectiveViewPath = Array(targetCellPath.dropLast())
+            }
+        } else {
+            effectiveViewPath = targetPath
+        }
+
+        guard let targetCell = targetDoc.doc.cell(at: effectiveViewPath),
               let targetGrid = targetCell.grid,
               targetGrid.cols > 0,
               targetGrid.rows > 0,
@@ -1983,42 +2242,64 @@ final class WorkbenchState: ObservableObject {
 
         targetDoc.finish()
 
+        // Auto-unfold any folded ancestor grids along the view/cell path without dirtying the document.
         if targetDoc.doc.root.grid?.folded == true {
             targetDoc.doc.root.grid?.folded = false
         }
-        var curPath: CellPath = []
-        for idx in targetPath {
-            curPath.append(idx)
-            if targetDoc.doc.cell(at: curPath)?.grid?.folded == true {
-                targetDoc.doc.root.modifyCell(at: curPath) { cell in
-                    cell.grid?.folded = false
+        func unfoldAncestors(along path: CellPath) {
+            var curPath: CellPath = []
+            for idx in path {
+                curPath.append(idx)
+                if targetDoc.doc.cell(at: curPath)?.grid?.folded == true {
+                    targetDoc.doc.root.modifyCell(at: curPath) { cell in
+                        cell.grid?.folded = false
+                    }
                 }
             }
         }
+        unfoldAncestors(along: effectiveViewPath)
+        if let targetCellPath, targetCellPath != effectiveViewPath {
+            unfoldAncestors(along: Array(targetCellPath.dropLast()))
+        }
 
         let previousView = targetDoc.doc.view
-        targetDoc.doc.view = targetPath
-        if targetPath != previousView {
+        targetDoc.doc.view = effectiveViewPath
+        if effectiveViewPath != previousView {
             targetDoc.recordViewHistoryTransition(from: previousView)
         }
 
-        let preserveSelection: Bool = {
-            guard let sel = targetDoc.doc.selection,
-                  sel.grid.starts(with: targetPath),
-                  let selGrid = targetDoc.doc.cell(at: sel.grid)?.grid,
-                  selGrid.cols > 0,
-                  selGrid.rows > 0 else {
-                return false
+        if let targetCellPath,
+           targetCellPath != effectiveViewPath,
+           let cellIdx = targetCellPath.last {
+            let parentGridPath = Array(targetCellPath.dropLast())
+            if let parentGrid = targetDoc.doc.cell(at: parentGridPath)?.grid,
+               parentGrid.cols > 0,
+               cellIdx >= 0,
+               cellIdx < parentGrid.cells.count {
+                let col = cellIdx % parentGrid.cols
+                let row = cellIdx / parentGrid.cols
+                targetDoc.anchor = nil
+                targetDoc.choose(GridSelection(grid: parentGridPath, x: col, y: row, w: 1, h: 1))
             }
-            if sel.isThin {
-                return sel.x >= 0 && sel.x <= selGrid.cols && sel.y >= 0 && sel.y <= selGrid.rows
-            }
-            return sel.x >= 0 && sel.y >= 0 && sel.x + sel.w <= selGrid.cols && sel.y + sel.h <= selGrid.rows
-        }()
+        } else {
+            let preserveSelection: Bool = {
+                guard let sel = targetDoc.doc.selection,
+                      sel.grid.starts(with: effectiveViewPath),
+                      let selGrid = targetDoc.doc.cell(at: sel.grid)?.grid,
+                      selGrid.cols > 0,
+                      selGrid.rows > 0 else {
+                    return false
+                }
+                if sel.isThin {
+                    return sel.x >= 0 && sel.x <= selGrid.cols && sel.y >= 0 && sel.y <= selGrid.rows
+                }
+                return sel.x >= 0 && sel.y >= 0 && sel.x + sel.w <= selGrid.cols && sel.y + sel.h <= selGrid.rows
+            }()
 
-        if !preserveSelection {
-            targetDoc.anchor = nil
-            targetDoc.choose(GridSelection(grid: targetPath, x: 0, y: 0, w: 1, h: 1))
+            if !preserveSelection {
+                targetDoc.anchor = nil
+                targetDoc.choose(GridSelection(grid: effectiveViewPath, x: 0, y: 0, w: 1, h: 1))
+            }
         }
 
         if case .quickJump = activeDialog {
@@ -2735,6 +3016,27 @@ final class WorkbenchState: ObservableObject {
     @discardableResult
     func reloadUserTransitionPlugins(emitStatus: Bool = true) -> PluginLoadReport {
         reloadAllPlugins(emitStatus: emitStatus).transitionReport
+    }
+
+    /// Formats all current plugin load and Metal shader diagnostics into a newline-separated report,
+    /// writes it to the pasteboard, sets the localized status message, and returns the copied text.
+    @discardableResult
+    func copyPluginDiagnosticsToClipboard() -> String {
+        let diagnostics = lastPluginLoadErrors
+        guard !diagnostics.isEmpty else {
+            statusMessage = localization.tr("No plugin diagnostics to copy.")
+            bumpRevision()
+            return ""
+        }
+        let formatted = diagnostics.joined(separator: "\n")
+        do {
+            try pasteboard.writePlainText(formatted)
+            statusMessage = localization.tr("Plugin diagnostics copied to clipboard.")
+        } catch {
+            statusMessage = localization.tr(error.localizedDescription)
+        }
+        bumpRevision()
+        return formatted
     }
 
     /// Ensures `<userDataDirectory>/plugins/` exists with a concise `README.txt` template and opens it in Finder.

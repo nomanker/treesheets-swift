@@ -826,6 +826,13 @@ public final class SheetDocument {
               var cell = doc.cell(at: path) else {
             return
         }
+        // `upstream/src/document.h:3082, 3096, 4034`: collapsed boundary caret produces zero undo & zero dirty bit.
+        let utf16Len = cell.text.utf16.count
+        let cStart = min(editState.caret.start, editState.caret.end)
+        let cEnd = max(editState.caret.start, editState.caret.end)
+        if before ? (cStart == 0 && cEnd == 0) : (cStart >= utf16Len && cEnd >= utf16Len) {
+            return
+        }
         guard let range = TreeSheetsTextNavigation.deletionScalarRange(
             in: cell.text,
             caret: editState.caret,

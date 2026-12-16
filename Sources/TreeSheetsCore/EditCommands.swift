@@ -590,10 +590,20 @@ public enum TreeSheetsEditCommands {
                 h: 1
             ))
 
+        case "SHOME", "SEND":
+            // `upstream/src/document.h:3985, 4042-4043`: only works in cell text edit mode.
+            throw TreeSheetsError.invalidDimensions("only works in cell text mode")
+
         case "DELETE", "BACKSPACE", "DELETE_WORD", "BACKSPACE_WORD":
             if d.editing != nil {
                 d.eraseText(before: id.hasPrefix("BACKSPACE"), word: id.hasSuffix("_WORD"))
-            } else if !id.hasSuffix("_WORD") {
+            } else if id == "BACKSPACE_WORD" {
+                // `upstream/src/document.h:3985, 4033`: `A_BACKSPACE_WORD` only works in cell text edit mode.
+                throw TreeSheetsError.invalidDimensions("only works in cell text mode")
+            } else if id == "DELETE_WORD" {
+                // `upstream/src/document.h:3094-3103`: `A_DELETE_WORD` outside text edit mode is a safe no-op.
+                d.zoomOutIfNoGrid()
+            } else {
                 d.eraseCells(before: id == "BACKSPACE")
             }
 

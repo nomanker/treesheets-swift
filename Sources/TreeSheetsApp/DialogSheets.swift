@@ -313,7 +313,7 @@ struct WorkbenchDialogSheetView: View {
             resetNewPluginCreator(collapse: true)
         case .quickJump:
             quickJumpQuery = ""
-            quickJumpSelectedIndex = 0
+            quickJumpSelectedIndex = defaultQuickJumpSelectionIndex(for: workbench.activeDocument, query: "")
         case .dirtyReloadConflict, .about:
             break
         }
@@ -1806,6 +1806,16 @@ struct WorkbenchDialogSheetView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.orange)
                                     .accessibilityAddTraits(.isHeader)
+                                Spacer(minLength: 8)
+                                Button {
+                                    _ = workbench.copyPluginDiagnosticsToClipboard()
+                                } label: {
+                                    Label(localization.tr("Copy Diagnostics"), systemImage: "doc.on.doc")
+                                }
+                                .controlSize(.small)
+                                .help(localization.tr("Copy all plugin diagnostics to the clipboard"))
+                                .accessibilityLabel(localization.tr("Copy Diagnostics"))
+                                .accessibilityHint(localization.tr("Copy all plugin diagnostics to the clipboard"))
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(Array(diagnostics.enumerated()), id: \.offset) { _, message in
@@ -2044,10 +2054,11 @@ struct WorkbenchDialogSheetView: View {
         } ?? []
         let effectiveIndex = entries.isEmpty ? 0 : min(max(0, quickJumpSelectedIndex), entries.count - 1)
         let trimmedQuery = quickJumpQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isTagMode = trimmedQuery.hasPrefix("#")
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: isTagMode ? "tag.fill" : "magnifyingglass")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(WorkbenchPalette.accent)
                 TextField(localization.tr("Jump to subgrid or section…"), text: $quickJumpQuery)
@@ -2056,7 +2067,7 @@ struct WorkbenchDialogSheetView: View {
                     .focused($focusedField, equals: .primary)
                     .accessibilityLabel(localization.tr("Jump to subgrid or section…"))
                     .accessibilityValue(quickJumpQuery)
-                    .accessibilityHint(localization.tr("Filter subgrids by title or breadcrumb path"))
+                    .accessibilityHint(localization.tr("Filter subgrids by title, breadcrumb path, or #tag"))
                     .onSubmit {
                         submitQuickJump(entries: entries, selectedIndex: effectiveIndex, in: doc)
                     }
@@ -2071,7 +2082,7 @@ struct WorkbenchDialogSheetView: View {
                 if !quickJumpQuery.isEmpty {
                     Button {
                         quickJumpQuery = ""
-                        quickJumpSelectedIndex = 0
+                        quickJumpSelectedIndex = defaultQuickJumpSelectionIndex(for: doc, query: "")
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
@@ -2099,22 +2110,22 @@ struct WorkbenchDialogSheetView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(WorkbenchPalette.accent.opacity(0.45), lineWidth: 1)
             )
-            .onChange(of: quickJumpQuery) { _, _ in
-                quickJumpSelectedIndex = 0
+            .onChange(of: quickJumpQuery) { _, newValue in
+                quickJumpSelectedIndex = defaultQuickJumpSelectionIndex(for: doc, query: newValue)
             }
 
             if entries.isEmpty {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
+                    Image(systemName: isTagMode ? "tag" : "magnifyingglass")
                         .foregroundStyle(WorkbenchPalette.secondary)
-                    Text(localization.tr("No matching subgrids."))
+                    Text(localization.tr(isTagMode ? "No matching tagged cells." : "No matching subgrids."))
                         .font(.system(size: 12.5))
                         .foregroundStyle(WorkbenchPalette.secondary)
                     Spacer(minLength: 8)
                     if !trimmedQuery.isEmpty {
                         Button(localization.tr("Clear")) {
                             quickJumpQuery = ""
-                            quickJumpSelectedIndex = 0
+                            quickJumpSelectedIndex = defaultQuickJumpSelectionIndex(for: doc, query: "")
                         }
                         .controlSize(.small)
                         .accessibilityLabel(localization.tr("Clear"))
@@ -2138,9 +2149,16 @@ struct WorkbenchDialogSheetView: View {
                             ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
                                 let isSelected = (idx == effectiveIndex)
                                 let rowA11yLabel: String = {
-                                    var parts: [String] = ["L\(entry.depth)", entry.title]
+                                    var parts: [String] = ["L\(entry.depth)"]
+                                    if entry.isTagMatch {
+                                        parts.append(localization.tr("Tag"))
+                                    }
+                                    parts.append(entry.title)
                                     if entry.depth > 0 {
                                         parts.append(entry.breadcrumbTrail)
+                                    }
+                                    if entry.isRecentView && !entry.isCurrentView {
+                                        parts.append(localization.tr("Recent"))
                                     }
                                     if entry.isFolded {
                                         parts.append(localization.tr("Folded"))
@@ -2154,7 +2172,7 @@ struct WorkbenchDialogSheetView: View {
                                 Button {
                                     quickJumpSelectedIndex = idx
                                     if let doc {
-                                        _ = workbench.jumpToOutlinePath(entry.path, in: doc)
+                                        _ = workbench.jumpToQuickJumpEntry(entry, in: doc)
                                     } else {
                                         closeSheet()
                                     }
@@ -2185,6 +2203,20 @@ struct WorkbenchDialogSheetView: View {
                                         Spacer(minLength: 8)
 
                                         HStack(spacing: 5) {
+                                            if entry.isTagMatch {
+                                                quickJumpTagBadge(
+                                                    name: entry.tagName ?? entry.title,
+                                                    bgBGR: entry.tagBg,
+                                                    fgBGR: entry.tagFg
+                                                )
+                                            }
+                                            if entry.isRecentView && !entry.isCurrentView {
+                                                pluginBadge(
+                                                    localization.tr("Recent"),
+                                                    tint: Color.indigo,
+                                                    fill: Color.indigo.opacity(0.14)
+                                                )
+                                            }
                                             if entry.isFolded {
                                                 pluginBadge(
                                                     localization.tr("Folded"),
@@ -2199,10 +2231,12 @@ struct WorkbenchDialogSheetView: View {
                                                     fill: WorkbenchPalette.tint
                                                 )
                                             }
-                                            Text("\(entry.childCount)")
-                                                .font(.system(size: 10.5, design: .monospaced))
-                                                .foregroundStyle(WorkbenchPalette.secondary)
-                                                .padding(.leading, 2)
+                                            if !entry.isTagMatch || entry.childCount > 0 {
+                                                Text("\(entry.childCount)")
+                                                    .font(.system(size: 10.5, design: .monospaced))
+                                                    .foregroundStyle(WorkbenchPalette.secondary)
+                                                    .padding(.leading, 2)
+                                            }
                                         }
                                     }
                                     .padding(.horizontal, 10)
@@ -2225,7 +2259,7 @@ struct WorkbenchDialogSheetView: View {
                                 .id(entry.id)
                                 .accessibilityElement(children: .ignore)
                                 .accessibilityLabel(rowA11yLabel)
-                                .accessibilityHint(localization.tr("Jump to this subgrid"))
+                                .accessibilityHint(localization.tr(entry.isTagMatch ? "Jump to this tagged cell" : "Jump to this subgrid"))
                                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
                             }
                         }
@@ -2244,7 +2278,7 @@ struct WorkbenchDialogSheetView: View {
             Divider()
 
             HStack(spacing: 8) {
-                Text(localization.tr("Quick Jump to Subgrid…"))
+                Text(localization.tr("Type #tag to filter tagged cells"))
                     .font(.caption)
                     .foregroundStyle(WorkbenchPalette.secondary)
                 Spacer()
@@ -2276,6 +2310,46 @@ struct WorkbenchDialogSheetView: View {
         }
     }
 
+    private func defaultQuickJumpSelectionIndex(for doc: SheetDocument?, query: String) -> Int {
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let doc else {
+            return 0
+        }
+        let entries = workbench.quickJumpEntries(for: doc, query: "")
+        if entries.count > 1 && entries[0].isCurrentView && entries[1].isRecentView {
+            return 1
+        }
+        return 0
+    }
+
+    @ViewBuilder
+    private func quickJumpTagBadge(name: String, bgBGR: UInt32?, fgBGR: UInt32?) -> some View {
+        let bgColor: Color = {
+            if let bgBGR {
+                let (r, g, b) = TreeSheetsColor.normalizedComponents(bgBGR & 0xFFFFFF)
+                return Color(red: Double(r), green: Double(g), blue: Double(b))
+            }
+            return WorkbenchPalette.tint
+        }()
+        let fgColor: Color = {
+            if let fgBGR {
+                let (r, g, b) = TreeSheetsColor.normalizedComponents(fgBGR & 0xFFFFFF)
+                return Color(red: Double(r), green: Double(g), blue: Double(b))
+            }
+            return WorkbenchPalette.accent
+        }()
+        Text("#\(name)")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(fgColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(bgColor, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(fgColor.opacity(0.35), lineWidth: 0.75)
+            )
+            .lineLimit(1)
+    }
+
     private func moveQuickJumpSelection(delta: Int, count: Int) {
         guard count > 0 else {
             quickJumpSelectedIndex = 0
@@ -2292,7 +2366,7 @@ struct WorkbenchDialogSheetView: View {
     ) {
         guard let doc, !entries.isEmpty else { return }
         let clamped = min(max(0, selectedIndex), entries.count - 1)
-        _ = workbench.jumpToOutlinePath(entries[clamped].path, in: doc)
+        _ = workbench.jumpToQuickJumpEntry(entries[clamped], in: doc)
     }
 
     @ViewBuilder
