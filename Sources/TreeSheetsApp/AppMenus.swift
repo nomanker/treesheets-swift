@@ -493,7 +493,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                     "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES",
                     "TUTORIALWEBPAGE", "SCRIPTREFERENCE", "CUSTKEY", "SETLANG", "SELECT_FONT",
                     "SET_FIXED_FONT", "COLORS", "DEFAULTMAXCOLWIDTH", "RESETPERSPECTIVE",
-                    "ADDSCRIPT", "MANAGEPLUGINS", "RELOADPLUGINS", "OPENPLUGINSFOLDER",
+                    "ADDSCRIPT", "MANAGEPLUGINS", "INSTALLPLUGIN", "RELOADPLUGINS", "OPENPLUGINSFOLDER",
                     "INSTALLSTARTERPLUGINS", "RESETTHEMECOLORS"].contains(cmd)
                 || Self.globalOptionToggleCommands.contains(cmd)
                 || cmd.hasPrefix("example:")
@@ -1224,6 +1224,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(item("Manage Plugins…", command: "MANAGEPLUGINS"))
+        menu.addItem(item("Install Plugin…", command: "INSTALLPLUGIN"))
         menu.addItem(item("Reload Plugins", command: "RELOADPLUGINS"))
         menu.addItem(item("Open Plugins Folder…", command: "OPENPLUGINSFOLDER"))
     }
@@ -1332,6 +1333,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Enable Agent Socket Server", command: "AGENTSERVER"))
         menu.addItem(.separator())
         menu.addItem(item("Manage Plugins…", command: "MANAGEPLUGINS"))
+        menu.addItem(item("Install Plugin…", command: "INSTALLPLUGIN"))
 
         let bundled = AppResources.allBundledScriptNames()
         let userScripts = workbench.settings.userScripts

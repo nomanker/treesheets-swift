@@ -147,7 +147,7 @@ struct WorkbenchDialogSheetView: View {
     private var minDialogWidth: CGFloat {
         switch dialog {
         case .lobsterScriptRunner: return 680
-        case .pluginManager: return 620
+        case .pluginManager: return 680
         case .customizeShortcuts: return 460
         case .editNote: return 440
         case .about: return 440
@@ -200,6 +200,12 @@ struct WorkbenchDialogSheetView: View {
         if wasCancelled, case .customizeShortcuts = dialog {
             // `upstream/src/document.h:3005`: emit localized `"Keybinding cancelled."`.
             workbench.cancelCustomizeShortcuts()
+            workbench.focusActiveCanvas()
+            return
+        }
+        if wasCancelled, case .fontPrompt = dialog {
+            // `upstream/src/document.h:2715-2734`: cancel leaves font unchanged with zero dirty/redraw thrash.
+            workbench.cancelFontDialog()
             workbench.focusActiveCanvas()
             return
         }
@@ -705,7 +711,11 @@ struct WorkbenchDialogSheetView: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focusedField, equals: .primary)
                 .onSubmit { submitFontPrompt(isFixed: isFixed) }
-            Stepper("\(localization.tr("Size")): \(intValue1)", value: $intValue1, in: 10...20)
+            Stepper(
+                "\(localization.tr("Size")): \(intValue1)",
+                value: $intValue1,
+                in: TreeSheetsConstants.minDefaultTextSize...TreeSheetsConstants.maxDefaultTextSize
+            )
             dialogButtons(primaryTitle: localization.tr("Apply")) {
                 submitFontPrompt(isFixed: isFixed)
             }
@@ -1358,6 +1368,10 @@ struct WorkbenchDialogSheetView: View {
             Divider()
 
             HStack(spacing: 8) {
+                Button(localization.tr("Install Plugin…")) {
+                    errorBanner = ""
+                    workbench.runCommand("INSTALLPLUGIN")
+                }
                 Button(localization.tr("Reload Plugins")) {
                     errorBanner = ""
                     _ = workbench.reloadAllPlugins(emitStatus: true)
@@ -1523,20 +1537,11 @@ struct WorkbenchDialogSheetView: View {
     }
 
     private func submitFontPrompt(isFixed: Bool) {
-        let trimmed = textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            if isFixed {
-                workbench.settings.viewOptions.fixedFont = trimmed
-            } else {
-                workbench.settings.viewOptions.font = trimmed
-            }
-        }
-        let clamped = Double(max(TreeSheetsConstants.minDefaultTextSize, min(TreeSheetsConstants.maxDefaultTextSize, intValue1)))
-        // `upstream/src/document.h:2717-2719`: Font dialog updates BOTH `g_deftextsize_default` and `g_deftextsize`.
-        workbench.settings.defaultBaseSize = clamped
-        workbench.settings.viewOptions.baseSize = clamped
-        workbench.savePreferences()
-        workbench.bumpRevision()
+        _ = workbench.applyFontSettings(
+            isFixedFont: isFixed,
+            fontFamily: textFieldInput,
+            pointSize: intValue1
+        )
         closeSheet()
     }
 

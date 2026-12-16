@@ -315,9 +315,13 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         let maxBase = Double(TreeSheetsConstants.maxDefaultTextSize)
         if let n = dict["defaultBaseSize"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
             result.defaultBaseSize = max(minBase, min(maxBase, n.doubleValue))
+            result.viewOptions.baseSize = result.defaultBaseSize
         } else if let n = dict["defaultfontsize"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
             result.defaultBaseSize = max(minBase, min(maxBase, n.doubleValue))
+            result.viewOptions.baseSize = result.defaultBaseSize
         }
+        if let s = strVal("defaultfont"), !s.isEmpty { result.viewOptions.font = s }
+        if let s = strVal("defaultfixedfont"), !s.isEmpty { result.viewOptions.fixedFont = s }
 
         // Accept flat C++ color keys (`upstream/src/system.h:104-114`) as fallback defaults before nested `viewOptions`.
         if let v = uint32Val("cursorColor", "cursorcolor") { result.viewOptions.cursorColor = v }
@@ -1084,8 +1088,26 @@ final class WorkbenchState: ObservableObject {
     @Published private(set) var lastPluginLoadErrors: [String] = []
     /// Most recent `StarterPluginInstaller.install` report (for headless tests & diagnostics).
     private(set) var lastStarterPluginsInstallReport: StarterPluginsInstallReport? = nil
+    /// Most recent `PluginBundleImporter.installPlugin` result (for headless tests & diagnostics).
+    private(set) var lastInstalledPluginResult: InstalledPluginResult? = nil
+    /// Live `plugins/` directory auto-reload watcher (enabled in GUI mode; opt-in in headless tests).
+    private var pluginDirectoryWatcher: PluginDirectoryWatcher? = nil
+    /// Count of debounced live hot-reloads triggered by `PluginDirectoryWatcher`.
+    private(set) var pluginWatcherReloadCount: Int = 0
+    /// Count of custom Metal transition pipeline cache invalidations across renderers.
+    private(set) var pluginPipelineCacheInvalidationCount: Int = 0
+    /// Count of `GlyphAtlas` font configuration synchronizations triggered by font preference changes.
+    private(set) var fontAtlasSyncCount: Int = 0
     /// Records the last plugins folder opened by `OPENPLUGINSFOLDER` (for headless test verification).
     private(set) var lastOpenedPluginsFolderURL: URL? = nil
+
+    var isPluginDirectoryWatcherRunning: Bool {
+        pluginDirectoryWatcher?.isRunning ?? false
+    }
+
+    var pluginWatcherDescriptorCount: Int {
+        pluginDirectoryWatcher?.watchedDescriptorCount ?? 0
+    }
     /// Optional docs directory override for deterministic `TUTORIALWEBPAGE` / `SCRIPTREFERENCE` testing.
     var docsDirectoryOverride: URL? = nil
     /// Last help document URL resolved by `TUTORIALWEBPAGE` or `SCRIPTREFERENCE`.
@@ -1752,14 +1774,112 @@ final class WorkbenchState: ObservableObject {
         let report = StarterPluginInstaller.install(into: pluginsDirectoryURL())
         lastStarterPluginsInstallReport = report
         _ = reloadAllPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
         statusMessage = localization.tr("Starter sample plugins installed.")
         bumpRevision()
         return report
     }
 
+    /// Validates and atomically installs a standalone `.tsplugin.json` manifest (+ referenced `.metal` / `.lobster`)
+    /// or plugin bundle folder into `<userDataDirectory>/plugins/<sanitized-id>/`, hot-reloads all plugins,
+    /// clears custom Metal transition pipeline caches, and emits localized status.
+    @discardableResult
+    func installPlugin(from sourceURL: URL, emitStatus: Bool = true) throws -> InstalledPluginResult {
+        let result = try PluginBundleImporter.installPlugin(from: sourceURL, into: pluginsDirectoryURL())
+        lastInstalledPluginResult = result
+        _ = reloadAllPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        if emitStatus {
+            let key = result.didOverwriteExisting ? "Plugin updated: %s" : "Plugin installed: %s"
+            statusMessage = localization.tr(key).replacingOccurrences(of: "%s", with: result.displayName)
+            bumpRevision()
+        }
+        return result
+    }
+
+    /// Opens an `NSOpenPanel` accepting `.tsplugin.json` / `plugin.json` manifests and plugin directories (`INSTALLPLUGIN`).
+    func promptInstallPlugin() {
+        guard !launchConfig.headless else { return }
+        let panel = NSOpenPanel()
+        panel.title = localization.tr("Install Plugin…")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.json, .folder]
+        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+        do {
+            _ = try installPlugin(from: selectedURL, emitStatus: true)
+        } catch {
+            statusMessage = localization.tr("Plugin install failed: %s")
+                .replacingOccurrences(of: "%s", with: error.localizedDescription)
+            bumpRevision()
+        }
+    }
+
+    /// Clears runtime-compiled custom Metal transition shader pipelines across `sharedMetalRenderer` and
+    /// every open `MetalCanvasView` so edited `.metal` shaders take effect on the very next zoom.
+    @discardableResult
+    func clearAllCustomTransitionPipelineCaches() -> Int {
+        var evicted = 0
+        if let renderer = sharedMetalRenderer {
+            evicted += renderer.clearCustomTransitionPipelineCache()
+        }
+        for canvas in WorkbenchFocusHelper.allMetalCanvases(in: mainWindow) {
+            if let renderer = canvas.renderer, renderer !== sharedMetalRenderer {
+                evicted += renderer.clearCustomTransitionPipelineCache()
+            }
+        }
+        pluginPipelineCacheInvalidationCount += 1
+        return evicted
+    }
+
+    /// Starts live watching of `pluginsDirectoryURL()` with debounced hot-reload on `.metal`, `.lobster`,
+    /// or `.tsplugin.json` changes. Automatically invoked in GUI mode; opt-in in headless tests.
+    func startPluginDirectoryWatcher(debounceInterval: TimeInterval = 0.15) {
+        stopPluginDirectoryWatcher()
+        let dir = pluginsDirectoryURL()
+        let watcher = PluginDirectoryWatcher(
+            directoryURL: dir,
+            debounceInterval: debounceInterval,
+            callbackQueue: .main
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handlePluginDirectoryDidChange()
+            }
+        }
+        watcher.start()
+        pluginDirectoryWatcher = watcher
+    }
+
+    /// Cleanly stops the `plugins/` directory watcher, releasing all `DispatchSource` descriptors.
+    func stopPluginDirectoryWatcher() {
+        pluginDirectoryWatcher?.stop()
+        pluginDirectoryWatcher = nil
+    }
+
+    /// Explicitly triggers a synchronous directory fingerprint scan on the active plugin watcher (if running).
+    @discardableResult
+    func triggerPluginWatcherScanNow() -> Bool {
+        guard let watcher = pluginDirectoryWatcher else { return false }
+        return watcher.scanNow(fireOnChange: true)
+    }
+
+    private func handlePluginDirectoryDidChange() {
+        guard !isTerminating else { return }
+        let report = reloadAllPlugins(emitStatus: false)
+        pluginWatcherReloadCount += 1
+        if !report.errors.isEmpty {
+            let template = localization.tr("Plugins reloaded (%d error(s)).")
+            statusMessage = Self.replaceFormatInts(template, [report.errors.count])
+        } else {
+            statusMessage = localization.tr("Plugins reloaded.")
+        }
+        bumpRevision()
+    }
+
     /// Scans `<userDataDirectory>/plugins/` (or override), unloads removed user plugins,
     /// registers valid drop-in `.tsplugin.json` transition (`.metal`), script (`.lobster`), & theme palette plugins,
-    /// and refreshes macOS menus.
+    /// clears cached custom Metal transition pipelines, and refreshes macOS menus.
     @discardableResult
     func reloadAllPlugins(emitStatus: Bool = true) -> UnifiedPluginLoadReport {
         let unified = UnifiedPluginManager.reloadAll(
@@ -1775,6 +1895,7 @@ final class WorkbenchState: ObservableObject {
         if !HierarchyTransitionRegistry.shared.contains(id: settings.hierarchyTransitionPluginID) {
             settings.hierarchyTransitionPluginID = SpatialGatherTransitionPlugin.pluginID
         }
+        _ = clearAllCustomTransitionPipelineCaches()
         rebuildMenus?()
         if emitStatus {
             if !unified.errors.isEmpty {
@@ -1807,6 +1928,7 @@ final class WorkbenchState: ObservableObject {
         if !fm.fileExists(atPath: readmeURL.path) {
             try? Data(HierarchyTransitionPluginLoader.readmeTemplate.utf8).write(to: readmeURL, options: .atomic)
         }
+        pluginDirectoryWatcher?.refreshBaseline()
         lastOpenedPluginsFolderURL = dir
         if !launchConfig.headless {
             NSWorkspace.shared.open(dir)
@@ -1977,6 +2099,9 @@ final class WorkbenchState: ObservableObject {
         }
 
         isReady = true
+        if !launchConfig.headless {
+            startPluginDirectoryWatcher()
+        }
         startPeriodicTimer()
         saveSession()
         bumpRevision()
@@ -1984,6 +2109,7 @@ final class WorkbenchState: ObservableObject {
 
     func shutdown() {
         isTerminating = true
+        stopPluginDirectoryWatcher()
         appearanceObservation?.invalidate()
         appearanceObservation = nil
         periodicTimer?.invalidate()
@@ -4608,6 +4734,79 @@ final class WorkbenchState: ObservableObject {
         applyColorPreferences(.defaults)
     }
 
+    /// Synchronizes `TreeSheetsGlyphAtlas` font configuration and updates every open `MetalCanvasView`
+    /// (`upstream/src/tsframe.h:2406-2419` `TabsReset()`, `document.h:1850-1864` `ResetFont()`).
+    func refreshCanvasesForFontChange() {
+        let defaultScale = Double(mainWindow?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        if let renderer = sharedMetalRenderer {
+            _ = try? renderer.glyphAtlas.syncFontConfiguration(
+                font: settings.viewOptions.font,
+                fixedFont: settings.viewOptions.fixedFont,
+                baseSize: settings.viewOptions.baseSize,
+                backingScale: defaultScale
+            )
+        }
+        for canvas in WorkbenchFocusHelper.allMetalCanvases(in: mainWindow) {
+            let canvasScale = Double(canvas.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+            if let renderer = canvas.renderer, renderer !== sharedMetalRenderer {
+                _ = try? renderer.glyphAtlas.syncFontConfiguration(
+                    font: settings.viewOptions.font,
+                    fixedFont: settings.viewOptions.fixedFont,
+                    baseSize: settings.viewOptions.baseSize,
+                    backingScale: canvasScale
+                )
+            }
+            var nextCfg = canvas.configuration
+            nextCfg.viewOptions.font = settings.viewOptions.font
+            nextCfg.viewOptions.fixedFont = settings.viewOptions.fixedFont
+            nextCfg.viewOptions.baseSize = settings.viewOptions.baseSize
+            canvas.applyHostUpdate(document: canvas.document, configuration: nextCfg, delegate: canvas.delegate)
+        }
+        fontAtlasSyncCount += 1
+    }
+
+    /// Mirrors `case wxID_SELECT_FONT` & `case A_SET_FIXED_FONT` (`upstream/src/document.h:2707-2735`):
+    /// clamps base text size strictly to `10...20` (`g_min_deftextsize...g_max_deftextsize`), updates BOTH
+    /// `defaultBaseSize` (`g_deftextsize_default`) and `viewOptions.baseSize` (`g_deftextsize`), persists font
+    /// family & size without dirtying any open documents, and refreshes every open canvas & `GlyphAtlas`.
+    @discardableResult
+    func applyFontSettings(isFixedFont: Bool, fontFamily: String?, pointSize: Int) -> Bool {
+        let trimmed = fontFamily?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let clamped = Double(max(TreeSheetsConstants.minDefaultTextSize, min(TreeSheetsConstants.maxDefaultTextSize, pointSize)))
+
+        let nextFont = (!isFixedFont && !trimmed.isEmpty) ? trimmed : settings.viewOptions.font
+        let nextFixedFont = (isFixedFont && !trimmed.isEmpty) ? trimmed : settings.viewOptions.fixedFont
+        let didChange = nextFont != settings.viewOptions.font
+            || nextFixedFont != settings.viewOptions.fixedFont
+            || abs(clamped - settings.viewOptions.baseSize) > 1e-9
+            || abs(clamped - settings.defaultBaseSize) > 1e-9
+
+        if case .fontPrompt = activeDialog {
+            activeDialog = nil
+        }
+
+        guard didChange else {
+            return false
+        }
+
+        settings.viewOptions.font = nextFont
+        settings.viewOptions.fixedFont = nextFixedFont
+        settings.defaultBaseSize = clamped
+        settings.viewOptions.baseSize = clamped
+        savePreferences()
+        refreshCanvasesForFontChange()
+        bumpRevision()
+        return true
+    }
+
+    /// Cancels an active `.fontPrompt` sheet with strict C++ cancel hygiene (`upstream/src/document.h:2715-2734`):
+    /// leaves font family, base size, preferences, documents' dirty state, `GlyphAtlas`, and canvas revision untouched.
+    func cancelFontDialog() {
+        if case .fontPrompt = activeDialog {
+            activeDialog = nil
+        }
+    }
+
     /// Mirrors `case A_DEFBGCOL` in `upstream/src/document.h:2792-2805`:
     /// propagates the new document background top-down to every cell whose background matched the
     /// previous document background and whose parent now has the new background, while preserving
@@ -4728,6 +4927,19 @@ final class WorkbenchState: ObservableObject {
             return
         }
         let url = urls[0]
+        var droppedIsDir: ObjCBool = false
+        if url.lastPathComponent.lowercased().hasSuffix(".tsplugin.json"),
+           FileManager.default.fileExists(atPath: url.path, isDirectory: &droppedIsDir),
+           !droppedIsDir.boolValue {
+            do {
+                _ = try installPlugin(from: url, emitStatus: true)
+            } catch {
+                statusMessage = localization.tr("Plugin install failed: %s")
+                    .replacingOccurrences(of: "%s", with: error.localizedDescription)
+                bumpRevision()
+            }
+            return
+        }
         if Self.hasTSFFMagic(at: url) {
             switch resolveFileDropCTSChoice(for: url) {
             case .openFile:
@@ -4941,7 +5153,8 @@ final class WorkbenchState: ObservableObject {
         case "SEARCH": return "FIND"
         case "TUTORIAL": return "HELP"
         case "OPREF", "OPERATIONREFERENCE": return "HELP_OP_REF"
-        case "PREFERENCES", "SETFONT": return "SELECT_FONT"
+        case "PREFERENCES", "SETFONT", "A_SETFONT": return "SELECT_FONT"
+        case "SETFIXEDFONT", "A_SET_FIXED_FONT", "A_SETFIXEDFONT": return "SET_FIXED_FONT"
         case "NEWGRID": return "ENTERGRIDN"
         case "PLUGINMANAGER", "PLUGINS": return "MANAGEPLUGINS"
         default: return id
@@ -5768,6 +5981,9 @@ final class WorkbenchState: ObservableObject {
         case "INSTALLSTARTERPLUGINS":
             _ = installStarterSamplePlugins()
             return
+        case "INSTALLPLUGIN":
+            promptInstallPlugin()
+            return
         case "RESETTHEMECOLORS":
             resetThemeColorsToClassic()
             return
@@ -6308,8 +6524,12 @@ final class WorkbenchState: ObservableObject {
             let next: Double = (id == "RESETFONTSIZE")
                 ? settings.defaultBaseSize
                 : (settings.viewOptions.baseSize + (id == "INCFONTSIZE" ? 1.0 : -1.0))
-            settings.viewOptions.baseSize = max(minBase, min(maxBase, next))
-            savePreferences()
+            let clamped = max(minBase, min(maxBase, next))
+            if abs(clamped - settings.viewOptions.baseSize) > 1e-9 {
+                settings.viewOptions.baseSize = clamped
+                savePreferences()
+                refreshCanvasesForFontChange()
+            }
             return
         case "DEFAULTMAXCOLWIDTH":
             activeDialog = .numberPrompt(kind: .defaultColumnWidth, currentValue: settings.defaultColumnWidth)

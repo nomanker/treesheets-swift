@@ -1651,7 +1651,8 @@ final class AgentSocketServer {
             guard let base = rawBuf.baseAddress else { return }
             var sent = 0
             while sent < framed.count {
-                let written = Darwin.write(fd, base.advanced(by: sent), framed.count - sent)
+                let chunkLen = min(4096, framed.count - sent)
+                let written = Darwin.write(fd, base.advanced(by: sent), chunkLen)
                 if written > 0 {
                     sent += written
                 } else if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
@@ -2981,6 +2982,8 @@ final class AgentSocketServer {
                 _ = workbench.cancelPendingEncryptedDialog()
             } else if case .dirtyReloadConflict = workbench.activeDialog {
                 workbench.resolveActiveReloadConflict(reloadFromDisk: false)
+            } else if case .fontPrompt = workbench.activeDialog {
+                workbench.cancelFontDialog()
             } else {
                 workbench.encryptedDialogErrorMessage = ""
                 workbench.activeDialog = nil
@@ -3780,6 +3783,79 @@ final class AgentSocketServer {
             state["starterSkippedFiles"] = report.skippedFiles
             return state
 
+        case "installPlugin":
+            let rawPath = (args["path"] as? String) ?? (args["from"] as? String) ?? (args["url"] as? String) ?? ""
+            let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin source 'path'.")
+            }
+            let sourceURL = URL(fileURLWithPath: trimmedPath).standardizedFileURL
+            do {
+                let installed = try workbench.installPlugin(from: sourceURL, emitStatus: true)
+                var state = buildStateInspection(inspectedPath: inspectedPath)
+                state["installedPlugin"] = [
+                    "kind": installed.kind.rawValue,
+                    "id": installed.id,
+                    "displayName": installed.displayName,
+                    "destinationDirectory": installed.destinationDirectory.path,
+                    "manifestPath": installed.manifestURL.path,
+                    "copiedFiles": installed.copiedFiles,
+                    "didOverwriteExisting": installed.didOverwriteExisting
+                ] as [String: Any]
+                return state
+            } catch {
+                workbench.statusMessage = workbench.localization.tr("Plugin install failed: %s")
+                    .replacingOccurrences(of: "%s", with: error.localizedDescription)
+                workbench.bumpRevision()
+                throw error
+            }
+
+        case "startPluginWatcher":
+            let debounceMs: Double
+            if let ms = args["debounceMs"] as? NSNumber, CFGetTypeID(ms) != CFBooleanGetTypeID(), ms.doubleValue.isFinite {
+                debounceMs = max(20.0, ms.doubleValue)
+            } else {
+                debounceMs = 150.0
+            }
+            workbench.startPluginDirectoryWatcher(debounceInterval: debounceMs / 1000.0)
+            return buildStateInspection(inspectedPath: inspectedPath)
+
+        case "stopPluginWatcher":
+            workbench.stopPluginDirectoryWatcher()
+            return buildStateInspection(inspectedPath: inspectedPath)
+
+        case "triggerPluginWatcherScan":
+            let changed = workbench.triggerPluginWatcherScanNow()
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["watcherDetectedChange"] = changed
+            return state
+
+        case "applyFontDialog":
+            let defaultFixed: Bool
+            if case .fontPrompt(let activeFixed) = workbench.activeDialog {
+                defaultFixed = activeFixed
+            } else {
+                defaultFixed = false
+            }
+            let isFixed = (args["isFixedFont"] as? Bool) ?? (args["fixed"] as? Bool) ?? defaultFixed
+            let family = (args["font"] as? String) ?? (args["fontFamily"] as? String)
+            let pointSize: Int
+            if let num = (args["size"] as? NSNumber) ?? (args["pointSize"] as? NSNumber),
+               CFGetTypeID(num) != CFBooleanGetTypeID(),
+               num.doubleValue.isFinite {
+                pointSize = Int(num.doubleValue.rounded())
+            } else {
+                pointSize = Int(workbench.settings.viewOptions.baseSize.rounded())
+            }
+            let didChange = workbench.applyFontSettings(isFixedFont: isFixed, fontFamily: family, pointSize: pointSize)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["didChangeFont"] = didChange
+            return state
+
+        case "cancelFontDialog":
+            workbench.cancelFontDialog()
+            return buildStateInspection(inspectedPath: inspectedPath)
+
         case "toggleScriptPlugin":
             guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
@@ -4040,6 +4116,19 @@ final class AgentSocketServer {
         let loadedUserThemeIDs = workbench.loadedThemePlugins.map(\.id)
         let starterCreated = workbench.lastStarterPluginsInstallReport?.createdFiles ?? []
         let starterSkipped = workbench.lastStarterPluginsInstallReport?.skippedFiles ?? []
+        let transitionPluginsInspection: [[String: Any]] = HierarchyTransitionRegistry.shared.allPlugins
+            .filter { !HierarchyTransitionRegistry.builtInPluginIDs.contains($0.id) }
+            .map { plugin in
+                [
+                    "id": plugin.id,
+                    "displayName": plugin.displayName,
+                    "description": plugin.descriptionText,
+                    "durationMs": Int((plugin.defaultDuration * 1000.0).rounded()),
+                    "isBuiltIn": false,
+                    "hasCustomMetal": plugin.customFragmentShaderSource != nil,
+                    "shaderSource": plugin.customFragmentShaderSource ?? NSNull()
+                ]
+            }
 
         guard let doc = workbench.activeDocument else {
             return [
@@ -4047,6 +4136,12 @@ final class AgentSocketServer {
                 "openCount": 0,
                 "windowMinimized": workbench.isWindowMinimized,
                 "statusMessage": workbench.statusMessage,
+                "workbenchRevision": workbench.revisionToken,
+                "font": workbench.settings.viewOptions.font,
+                "fixedFont": workbench.settings.viewOptions.fixedFont,
+                "baseSize": workbench.settings.viewOptions.baseSize,
+                "defaultBaseSize": workbench.settings.defaultBaseSize,
+                "fontAtlasSyncCount": workbench.fontAtlasSyncCount,
                 "customColor": Int(workbench.settings.customColor),
                 "viewColors": viewColorsDict,
                 "defaultColumnWidth": workbench.settings.defaultColumnWidth,
@@ -4058,6 +4153,7 @@ final class AgentSocketServer {
                 "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
                 "pluginsDirectory": workbench.pluginsDirectoryURL().path,
                 "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
+                "transitionPlugins": transitionPluginsInspection,
                 "loadedUserTransitionPlugins": HierarchyTransitionRegistry.shared.loadedUserPluginIDs,
                 "scriptPlugins": scriptPluginsInspection,
                 "disabledScriptPluginIDs": disabledScriptPluginIDsSorted,
@@ -4066,6 +4162,10 @@ final class AgentSocketServer {
                 "activeThemePluginID": activeThemePluginID ?? NSNull(),
                 "starterCreatedFiles": starterCreated,
                 "starterSkippedFiles": starterSkipped,
+                "pluginWatcherRunning": workbench.isPluginDirectoryWatcherRunning,
+                "pluginWatcherDescriptorCount": workbench.pluginWatcherDescriptorCount,
+                "pluginWatcherReloadCount": workbench.pluginWatcherReloadCount,
+                "pluginPipelineCacheInvalidationCount": workbench.pluginPipelineCacheInvalidationCount,
                 "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
                 "pluginLoadErrors": workbench.lastPluginLoadErrors,
                 "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
@@ -4294,8 +4394,12 @@ final class AgentSocketServer {
             "filteredRawPaths": (doc.filteredRaw ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
             "filterTags": doc.filterTags.sorted(),
             "examplesDirectory": workbench.examplesDirectoryURL()?.path ?? NSNull(),
+            "workbenchRevision": workbench.revisionToken,
+            "font": workbench.settings.viewOptions.font,
+            "fixedFont": workbench.settings.viewOptions.fixedFont,
             "baseSize": workbench.settings.viewOptions.baseSize,
             "defaultBaseSize": workbench.settings.defaultBaseSize,
+            "fontAtlasSyncCount": workbench.fontAtlasSyncCount,
             "defaultColumnWidth": workbench.settings.defaultColumnWidth,
             "printScaleWidthPixels": doc.printing.scaleWidthPixels,
             "roundness": workbench.settings.viewOptions.roundness,
@@ -4303,6 +4407,7 @@ final class AgentSocketServer {
             "hierarchyTransitionDurationScale": workbench.settings.hierarchyTransitionDurationScale,
             "pluginsDirectory": workbench.pluginsDirectoryURL().path,
             "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
+            "transitionPlugins": transitionPluginsInspection,
             "loadedUserTransitionPlugins": HierarchyTransitionRegistry.shared.loadedUserPluginIDs,
             "scriptPlugins": scriptPluginsInspection,
             "disabledScriptPluginIDs": disabledScriptPluginIDsSorted,
@@ -4311,6 +4416,10 @@ final class AgentSocketServer {
             "activeThemePluginID": activeThemePluginID ?? NSNull(),
             "starterCreatedFiles": starterCreated,
             "starterSkippedFiles": starterSkipped,
+            "pluginWatcherRunning": workbench.isPluginDirectoryWatcherRunning,
+            "pluginWatcherDescriptorCount": workbench.pluginWatcherDescriptorCount,
+            "pluginWatcherReloadCount": workbench.pluginWatcherReloadCount,
+            "pluginPipelineCacheInvalidationCount": workbench.pluginPipelineCacheInvalidationCount,
             "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
             "pluginLoadErrors": workbench.lastPluginLoadErrors,
             "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),

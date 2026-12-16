@@ -494,6 +494,22 @@ public final class TreeSheetsMetalRenderer {
         cachedOutgoingTransitionToken = nil
     }
 
+    /// Number of runtime-compiled custom `.metal` transition pipelines currently cached on this renderer.
+    public var cachedCustomTransitionPipelineCount: Int {
+        customTransitionPipelines.count
+    }
+
+    /// Evicts all runtime-compiled custom `.metal` transition pipelines so hot-reloaded shader edits
+    /// compile fresh on the very next hierarchy transition.
+    @discardableResult
+    public func clearCustomTransitionPipelineCache() -> Int {
+        let removed = customTransitionPipelines.count
+        customTransitionPipelines.removeAll(keepingCapacity: false)
+        lastCustomShaderError = nil
+        cachedOutgoingTransitionToken = nil
+        return removed
+    }
+
     private static func fnv1a64(_ string: String) -> UInt64 {
         var hash: UInt64 = 14695981039346656037
         for byte in string.utf8 {
