@@ -781,6 +781,14 @@ public final class TreeSheetsMetalRenderer {
     }
 
     private func buildPreparedFrame(for scene: CanvasRenderScene) throws -> PreparedFrame {
+        // `upstream/src/document.h:1850-1864`: reset shaped-line and glyph atlas caches
+        // whenever font family, fixed font family, base text size, or backing scale changes.
+        try glyphAtlas.syncFontConfiguration(
+            font: scene.options.font,
+            fixedFont: scene.options.fixedFont,
+            baseSize: scene.options.baseSize,
+            backingScale: Double(scene.contentsScale)
+        )
         try glyphAtlas.beginFrame()
 
         let cullRect = scene.camera

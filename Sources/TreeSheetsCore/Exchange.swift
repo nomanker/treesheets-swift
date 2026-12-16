@@ -149,10 +149,16 @@ public enum TreeSheetsExchange {
 
     public static func indented(
         data: Data,
+        defaultWidth: Int = 80,
         maxDepth: Int = TreeSheetsConstants.maxDepth,
         clampDepth: Bool = false
     ) throws -> Grid {
-        try indented(decodeTextData(data), maxDepth: maxDepth, clampDepth: clampDepth)
+        try indented(
+            decodeTextData(data),
+            defaultWidth: defaultWidth,
+            maxDepth: maxDepth,
+            clampDepth: clampDepth
+        )
     }
 
     /// Parses an indented text outline into a nested grid, matching C++ `System::FillRows`
@@ -161,6 +167,7 @@ public enum TreeSheetsExchange {
     /// `maxDepth` throws `TreeSheetsError.invalidDimensions`.
     public static func indented(
         _ source: String,
+        defaultWidth: Int = 80,
         maxDepth: Int = TreeSheetsConstants.maxDepth,
         clampDepth: Bool = false
     ) throws -> Grid {
@@ -185,7 +192,7 @@ public enum TreeSheetsExchange {
         }
 
         guard let firstLine = parsedLines.first else {
-            return try Grid(cols: 1, rows: 1)
+            return try Grid(cols: 1, rows: 1, defaultWidth: defaultWidth)
         }
 
         // Build outline as an explicit tree iteratively (safe against deep nesting stack overflow)
@@ -198,11 +205,11 @@ public enum TreeSheetsExchange {
                 self.cell = cell
             }
 
-            func materialize() throws -> Cell {
+            func materialize(defaultWidth: Int) throws -> Cell {
                 var out = cell
                 if !children.isEmpty {
-                    var g = try Grid(cols: 1, rows: children.count, styleCell: out)
-                    g.cells = try children.map { try $0.materialize() }
+                    var g = try Grid(cols: 1, rows: children.count, styleCell: out, defaultWidth: defaultWidth)
+                    g.cells = try children.map { try $0.materialize(defaultWidth: defaultWidth) }
                     out.grid = g
                 }
                 return out
@@ -245,11 +252,11 @@ public enum TreeSheetsExchange {
             }
         }
 
-        let materializedRoot = try rootNode.materialize()
+        let materializedRoot = try rootNode.materialize(defaultWidth: defaultWidth)
         if let g = materializedRoot.grid {
             return g
         }
-        return try Grid(cols: 1, rows: 1)
+        return try Grid(cols: 1, rows: 1, defaultWidth: defaultWidth)
     }
 
     public static func plain(

@@ -151,6 +151,11 @@ public enum TreeSheetsPictures {
         return (pathDepth <= 1 && viewDepth == 0 && pic.levels == nil) ? imageScale(shortest) : shortest
     }
 
+    /// Reads the EXIF `0x0112` orientation tag (`1...8`) from a JPEG APP1 segment, returning `nil` if absent or non-JPEG.
+    public static func jpegExifOrientation(_ data: Data) -> Int? {
+        TreeSheetsImageResampler.jpegExifOrientation(data)
+    }
+
     /// Reads PNG IHDR or JPEG SOF + EXIF orientation (`0x0112` values `5...8` swap axes) matching `pixels()` in `pictures.ts`.
     public static func pixels(_ pic: Picture) -> (width: Int, height: Int) {
         let bytes = [UInt8](pic.bytes)

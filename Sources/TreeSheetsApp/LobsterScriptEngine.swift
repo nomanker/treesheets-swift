@@ -1894,7 +1894,16 @@ final class AgentSocketServer {
             } else {
                 cmdID = (args["mode"] as? String) ?? "EXPHTMLTE"
             }
-            _ = try workbench.exportDocument(doc, commandID: cmdID, destinationURL: URL(fileURLWithPath: outPath))
+            let writtenURL = try workbench.exportDocument(doc, commandID: cmdID, destinationURL: URL(fileURLWithPath: outPath))
+            var state = buildStateInspection(inspectedPath: nil)
+            state["exportedPath"] = writtenURL?.path ?? NSNull()
+            return state
+
+        case "cancelExport":
+            workbench.cancelPendingExport()
+
+        case "cancelOpen":
+            workbench.cancelPendingOpen()
 
         case "setLanguage":
             let lang = (args["lang"] as? String) ?? ""
@@ -2033,6 +2042,14 @@ final class AgentSocketServer {
             let clamped = max(minBase, min(maxBase, raw))
             workbench.settings.defaultBaseSize = clamped
             workbench.settings.viewOptions.baseSize = clamped
+            workbench.savePreferences()
+            workbench.bumpRevision()
+
+        case "setDefaultColumnWidth":
+            guard let w = (args["width"] as? NSNumber)?.intValue else {
+                throw TreeSheetsError.invalidDimensions("Missing numeric width.")
+            }
+            workbench.settings.defaultColumnWidth = max(5, min(1000, w))
             workbench.savePreferences()
             workbench.bumpRevision()
 
@@ -2483,7 +2500,9 @@ final class AgentSocketServer {
             }
             let fromCloseBox = (args["fromCloseBox"] as? Bool) ?? false
             if fromCloseBox {
-                workbench.closeTabFromTabBar(docToClose)
+                let responses = (args["responses"] as? [String])
+                    ?? (args["response"] as? String).map { [$0] }
+                workbench.closeTabFromTabBar(docToClose, scriptedQuitResponses: responses)
             } else {
                 let response = args["response"] as? String
                 _ = workbench.closeDocument(docToClose, scriptedResponse: response)
@@ -2852,6 +2871,15 @@ final class AgentSocketServer {
             let cmdID = args["commandID"] as? String
             _ = try workbench.importExchangeFile(at: URL(fileURLWithPath: filePath), commandID: cmdID)
 
+        case "importFiles":
+            guard let paths = args["paths"] as? [String], !paths.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing import file paths.")
+            }
+            inspectedPath = nil
+            let cmdID = args["commandID"] as? String
+            let urls = paths.map { URL(fileURLWithPath: $0) }
+            _ = try workbench.importExchangeFiles(at: urls, commandID: cmdID)
+
         case "addExtraSelection":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
@@ -3202,6 +3230,8 @@ final class AgentSocketServer {
         var targetImageName: Any = NSNull()
         var targetImageFormat: Any = NSNull()
         var targetImageScale: Any = NSNull()
+        var targetImageByteCount: Any = NSNull()
+        var targetImageSHA256: Any = NSNull()
         var targetRuns: [[String: Any]] = []
         var targetLinks: [[String: Any]] = []
         if let p = targetPath, let c = doc.doc.cell(at: p) {
@@ -3222,6 +3252,8 @@ final class AgentSocketServer {
                 targetImageName = TreeSheetsPictures.pictureName(pic)
                 targetImageFormat = String(pic.format.rawValue)
                 targetImageScale = pic.scale
+                targetImageByteCount = pic.bytes.count
+                targetImageSHA256 = WorkbenchState.sha256Hex(pic.bytes)
             }
             targetRuns = c.runs.map { run in
                 var entry: [String: Any] = [
@@ -3365,6 +3397,7 @@ final class AgentSocketServer {
             "recentFiles": workbench.settings.recentFiles,
             "lastOpenDirectory": workbench.settings.lastOpenDirectory,
             "openPanelInitialDirectory": workbench.openPanelInitialDirectoryURL()?.path ?? NSNull(),
+            "exportPanelInitialDirectory": workbench.exportPanelInitialDirectoryURL(for: doc)?.path ?? NSNull(),
             "globalHotKeyRegistered": workbench.globalHotKeyController.isRegistered,
             "findMode": workbench.findMode?.rawValue ?? NSNull(),
             "inspectorOpen": workbench.inspectorOpen,
@@ -3386,6 +3419,8 @@ final class AgentSocketServer {
             "cellImageName": targetImageName,
             "cellImageFormat": targetImageFormat,
             "cellImageScale": targetImageScale,
+            "cellImageByteCount": targetImageByteCount,
+            "cellImageSHA256": targetImageSHA256,
             "cellStyle": targetStyle,
             "cellType": targetType,
             "cellBackground": targetBackground,

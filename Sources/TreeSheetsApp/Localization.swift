@@ -1043,7 +1043,10 @@ final class AppLocalization: ObservableObject {
         "Error exporting to SVG file!": "导出 SVG 文件出错！",
         "Error exporting to PDF file!": "导出 PDF 文件出错！",
         "File exported successfully.": "文件导出成功。",
-        "Choose image file to save:": "选择要保存的图像文件："
+        "Choose image file to save:": "选择要保存的图像文件：",
+        "Export cancelled.": "已取消导出。",
+        "Open file cancelled.": "已取消打开文件。",
+        "New file cancelled.": "已取消新建文件。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1574,7 +1577,10 @@ final class AppLocalization: ObservableObject {
         "Error exporting to SVG file!": "輸出 SVG 檔案出錯！",
         "Error exporting to PDF file!": "輸出 PDF 檔案出錯！",
         "File exported successfully.": "檔案輸出成功。",
-        "Choose image file to save:": "選擇要儲存的影像檔案："
+        "Choose image file to save:": "選擇要儲存的影像檔案：",
+        "Export cancelled.": "已取消輸出。",
+        "Open file cancelled.": "已取消打開檔案。",
+        "New file cancelled.": "已取消新建檔案。"
     ]
 }
 

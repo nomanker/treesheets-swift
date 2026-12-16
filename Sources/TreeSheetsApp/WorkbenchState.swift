@@ -2375,12 +2375,12 @@ final class WorkbenchState: ObservableObject {
 
     /// Invoked by clicking the `×` close button on a tab (`Notebook.tsx` line 83 -> `wb.closeTab(doc)`).
     /// When closing the last remaining tab, follows window close preference (`MINCLOSE` -> minimize window!).
-    func closeTabFromTabBar(_ doc: SheetDocument) {
+    func closeTabFromTabBar(_ doc: SheetDocument, scriptedQuitResponses: [String]? = nil) {
         if documents.count == 1 {
-            _ = handleWindowCloseButton()
+            _ = handleWindowCloseButton(scriptedQuitResponses: scriptedQuitResponses)
             return
         }
-        _ = closeDocument(doc)
+        _ = closeDocument(doc, scriptedResponse: scriptedQuitResponses?.first)
     }
 
     @discardableResult
@@ -2982,6 +2982,10 @@ final class WorkbenchState: ObservableObject {
                     return false
                 } else if scripted == "save" {
                     if !saveDocument(doc) { return false }
+                } else if scripted == "discard" {
+                    // Approved for discard; proceed to close & clean up `.tmp`/recovery copies (`upstream/src/document.h:1891-1896`).
+                } else {
+                    return false
                 }
             } else if !launchConfig.headless {
                 activateDocument(doc)
@@ -3060,6 +3064,10 @@ final class WorkbenchState: ObservableObject {
         saveOnDismissIfEnabled()
 
         if launchConfig.headless && scriptedResponses == nil {
+            for doc in documents {
+                discardRecoveryCopy(for: doc)
+            }
+            saveSession()
             return true
         }
 
@@ -3145,6 +3153,17 @@ final class WorkbenchState: ObservableObject {
 
     // MARK: - Import, Export & Native macOS Printing
 
+    /// Imports one or more exchange files (XML/OPML/CSV/TSV/indented TXT) in order (`upstream/src/document.h:2573-2578`).
+    @discardableResult
+    func importExchangeFiles(at urls: [URL], commandID: String? = nil) throws -> [SheetDocument] {
+        var imported: [SheetDocument] = []
+        imported.reserveCapacity(urls.count)
+        for url in urls {
+            imported.append(try importExchangeFile(at: url, commandID: commandID))
+        }
+        return imported
+    }
+
     @discardableResult
     func importExchangeFile(at url: URL, commandID: String? = nil) throws -> SheetDocument {
         let data = try Data(contentsOf: url)
@@ -3169,7 +3188,11 @@ final class WorkbenchState: ObservableObject {
             sheet = try TreeSheetsExchange.fromXML(data: data, includeAttributes: cmd == "IMPXMLA")
         } else if cmd == "IMPTXTI" || (cmd.isEmpty && fileExtension == "txt") {
             var s = Sheet.makeEmpty(cols: 1, rows: 1, defaultWidth: settings.defaultColumnWidth)
-            s.root.grid = try TreeSheetsExchange.indented(data: data, clampDepth: true)
+            s.root.grid = try TreeSheetsExchange.indented(
+                data: data,
+                defaultWidth: settings.defaultColumnWidth,
+                clampDepth: true
+            )
             sheet = s
         } else {
             let sep: Character
@@ -3193,6 +3216,31 @@ final class WorkbenchState: ObservableObject {
         return imported
     }
 
+    /// Resolves the initial `NSSavePanel.directoryURL` for `Export()` (`upstream/src/document.h:1899-1900`):
+    /// prefers the document's parent directory (when valid), falling back to `openPanelInitialDirectoryURL()`.
+    func exportPanelInitialDirectoryURL(for doc: SheetDocument) -> URL? {
+        if let fileURL = doc.fileURL {
+            let dirURL = fileURL.standardizedFileURL.deletingLastPathComponent()
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: dirURL.path, isDirectory: &isDir), isDir.boolValue {
+                return dirURL
+            }
+        }
+        return openPanelInitialDirectoryURL()
+    }
+
+    /// Emits localized `"Export cancelled."` (`upstream/src/document.h:1902`) and bumps UI revision.
+    func cancelPendingExport() {
+        statusMessage = localization.tr("Export cancelled.")
+        bumpRevision()
+    }
+
+    /// Emits localized `"Open file cancelled."` (`upstream/src/system.h:560`) and bumps UI revision.
+    func cancelPendingOpen() {
+        statusMessage = localization.tr("Open file cancelled.")
+        bumpRevision()
+    }
+
     func exportDocument(_ doc: SheetDocument, commandID: String, destinationURL explicitURL: URL? = nil) throws -> URL? {
         doc.finish()
         let extMap: [String: String] = [
@@ -3214,8 +3262,14 @@ final class WorkbenchState: ObservableObject {
         let fileExt = extMap[commandID] ?? "html"
         var targetURL = explicitURL
         if targetURL == nil {
-            guard !launchConfig.headless else { return nil }
+            guard !launchConfig.headless else {
+                cancelPendingExport()
+                return nil
+            }
             let panel = NSSavePanel()
+            if let initialDir = exportPanelInitialDirectoryURL(for: doc) {
+                panel.directoryURL = initialDir
+            }
             let stem = (doc.name as NSString).deletingPathExtension
             let defaultBase = stem.isEmpty ? "untitled" : stem
             panel.nameFieldStringValue = "\(defaultBase).\(fileExt)"
@@ -3227,11 +3281,16 @@ final class WorkbenchState: ObservableObject {
                 panel.allowedContentTypes = [ut]
             }
             guard panel.runModal() == .OK, let chosen = panel.url else {
+                cancelPendingExport()
                 return nil
             }
             targetURL = chosen
         }
-        guard let dest = targetURL?.standardizedFileURL else { return nil }
+        guard var dest = targetURL?.standardizedFileURL else { return nil }
+        // `upstream/src/document.h:1903-1907`: append default export extension when user provides an extensionless filename.
+        if dest.pathExtension.isEmpty {
+            dest = dest.appendingPathExtension(fileExt)
+        }
         let evaluated = doc.evaluatedFormulas(variables: variables(for: doc))
         let viewPath = doc.doc.view
         let viewCell = doc.doc.cell(at: viewPath) ?? doc.doc.root
@@ -3827,6 +3886,18 @@ final class WorkbenchState: ObservableObject {
             if w > 0 && h > 0 { return pic }
         }
         if isJPEG {
+            let orientation = TreeSheetsPictures.jpegExifOrientation(imageBytes)
+            let needsOrientationTransform = orientation.map { (2...8).contains($0) } ?? false
+            if !needsOrientationTransform {
+                // `upstream/src/document.h:4779-4787`: preserve original JPEG bytes verbatim
+                // without generational decode/re-encode quality loss when EXIF orientation is normal/absent.
+                let pic = TreeSheetsCore.Picture(format: .jpeg, scale: scale, bytes: imageBytes)
+                let (w, h) = TreeSheetsPictures.pixels(pic)
+                if w > 0 && h > 0 {
+                    return pic
+                }
+            }
+            // `R072`: rotated/mirrored EXIF JPEGs (`2...8`) decode upright and re-encode cleanly.
             let rgba = try TreeSheetsImageResampler.decodeRGBA(imageBytes)
             let encoded = try TreeSheetsImageResampler.encode(rgba, format: .jpeg)
             return TreeSheetsCore.Picture(format: .jpeg, scale: scale, bytes: encoded)
@@ -4526,12 +4597,14 @@ final class WorkbenchState: ObservableObject {
         bumpRevision()
     }
 
-    /// Cancels the grid-size modal sheet (`upstream/src/document.h:3325`):
-    /// emits localized `"No subgrid created."` for `ENTERGRIDN` without expanding any thin selection or dirtying the sheet.
+    /// Cancels the grid-size modal sheet (`upstream/src/document.h:2612, 3325`):
+    /// emits localized `"No subgrid created."` for `ENTERGRIDN` and `"New file cancelled."` for `NEW`.
     func cancelGridSizePrompt(isSubgrid: Bool) {
         activeDialog = nil
         if isSubgrid {
             statusMessage = localization.tr("No subgrid created.")
+        } else {
+            statusMessage = localization.tr("New file cancelled.")
         }
         bumpRevision()
     }
@@ -4768,7 +4841,7 @@ final class WorkbenchState: ObservableObject {
             if id == "OPEN", let initialDir = openPanelInitialDirectoryURL() {
                 panel.directoryURL = initialDir
             }
-            if panel.runModal() == .OK {
+            if panel.runModal() == .OK, !panel.urls.isEmpty {
                 for url in panel.urls {
                     if id == "ADDTEMPLATE" {
                         addTemplateFile(at: url)
@@ -4776,6 +4849,8 @@ final class WorkbenchState: ObservableObject {
                         _ = try? openDocument(at: url, asTemplate: id == "OPENTEMPLATE")
                     }
                 }
+            } else if id == "OPEN" || id == "OPENTEMPLATE" {
+                cancelPendingOpen()
             }
             return
         case "ADDCURTEMPLATE", "SAVETEMPLATE":
@@ -5048,12 +5123,12 @@ final class WorkbenchState: ObservableObject {
         case "IMPXML", "IMPXMLA", "IMPOPML", "IMPTXTC", "IMPTXTS", "IMPTXTT", "IMPTXTI":
             guard !launchConfig.headless else { return }
             let panel = NSOpenPanel()
-            panel.allowsMultipleSelection = false
+            panel.allowsMultipleSelection = true
             panel.canChooseDirectories = false
             let exts = (id == "IMPXML" || id == "IMPXMLA" || id == "IMPOPML") ? ["xml", "opml"] : ["csv", "tsv", "txt"]
             panel.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0) }
-            if panel.runModal() == .OK, let url = panel.url {
-                _ = try importExchangeFile(at: url, commandID: id)
+            if panel.runModal() == .OK, !panel.urls.isEmpty {
+                _ = try importExchangeFiles(at: panel.urls, commandID: id)
             }
             return
         case "EXPHTMLTE", "EXPHTMLTI", "EXPHTMLT", "EXPHTMLB", "EXPHTMLO",

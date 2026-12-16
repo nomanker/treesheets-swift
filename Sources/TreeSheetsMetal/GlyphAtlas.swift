@@ -112,11 +112,32 @@ public final class TreeSheetsGlyphAtlas {
         let typographicWidth: Double
     }
 
+    public struct FontCacheConfiguration: Equatable, Sendable {
+        public var fontFamily: String
+        public var fixedFontFamily: String
+        public var baseSize: Double
+        public var backingScale: Double
+
+        public init(
+            fontFamily: String,
+            fixedFontFamily: String,
+            baseSize: Double,
+            backingScale: Double
+        ) {
+            self.fontFamily = fontFamily
+            self.fixedFontFamily = fixedFontFamily
+            self.baseSize = baseSize
+            self.backingScale = backingScale
+        }
+    }
+
     private let device: MTLDevice
     private var monoPages: [ShelfPage] = []
     private var colorPages: [ShelfPage] = []
     private var entries: [GlyphKey: GlyphEntry] = [:]
     private var shapedLines: [ShapedLineKey: [ShapedRun]] = [:]
+    public private(set) var activeFontConfiguration: FontCacheConfiguration?
+    public private(set) var fontConfigurationResetCount: Int = 0
 
     public var monoPageCount: Int { monoPages.count }
     public var colorPageCount: Int { colorPages.count }
@@ -132,14 +153,56 @@ public final class TreeSheetsGlyphAtlas {
         self.colorPages.append(try ShelfPage(device: device, pixelFormat: .bgra8Unorm, label: "TreeSheets.ColorGlyphAtlas.0"))
     }
 
+    /// Resets cached shaped runs, glyph lookup entries, and GPU atlas pages back to 1 mono + 1 color page.
+    public func reset() throws {
+        entries.removeAll(keepingCapacity: true)
+        shapedLines.removeAll(keepingCapacity: true)
+        monoPages.removeAll()
+        colorPages.removeAll()
+        monoPages.append(try ShelfPage(device: device, pixelFormat: .r8Unorm, label: "TreeSheets.MonoGlyphAtlas.0"))
+        colorPages.append(try ShelfPage(device: device, pixelFormat: .bgra8Unorm, label: "TreeSheets.ColorGlyphAtlas.0"))
+    }
+
+    /// Synchronizes active font family, fixed font family, base text size, and display backing scale
+    /// (`upstream/src/document.h:1850-1864`). When any of those parameters changes relative to the
+    /// previous frame, clears the shaped-line cache and resets GPU atlas pages so font switches,
+    /// base-size changes, or moving between 1× and 2× Retina displays never bloat atlas memory.
+    @discardableResult
+    public func syncFontConfiguration(
+        font: String,
+        fixedFont: String,
+        baseSize: Double,
+        backingScale: Double
+    ) throws -> Bool {
+        let sanitizedBaseSize = max(1.0, baseSize.isFinite ? baseSize : 12.0)
+        let sanitizedScale = max(0.25, backingScale.isFinite ? backingScale : 1.0)
+        let next = FontCacheConfiguration(
+            fontFamily: font,
+            fixedFontFamily: fixedFont,
+            baseSize: sanitizedBaseSize,
+            backingScale: sanitizedScale
+        )
+        if let current = activeFontConfiguration {
+            let same = current.fontFamily == next.fontFamily
+                && current.fixedFontFamily == next.fixedFontFamily
+                && abs(current.baseSize - next.baseSize) < 1e-6
+                && abs(current.backingScale - next.backingScale) < 1e-6
+            if !same {
+                try reset()
+                activeFontConfiguration = next
+                fontConfigurationResetCount += 1
+                return true
+            }
+            return false
+        }
+        activeFontConfiguration = next
+        return false
+    }
+
     /// Resets atlas pages cleanly between frames only if multi-zoom exploration allocated many pages.
     public func beginFrame() throws {
         if monoPages.count + colorPages.count > Self.maxTotalPagesBeforeReset {
-            entries.removeAll(keepingCapacity: true)
-            monoPages.removeAll()
-            colorPages.removeAll()
-            monoPages.append(try ShelfPage(device: device, pixelFormat: .r8Unorm, label: "TreeSheets.MonoGlyphAtlas.0"))
-            colorPages.append(try ShelfPage(device: device, pixelFormat: .bgra8Unorm, label: "TreeSheets.ColorGlyphAtlas.0"))
+            try reset()
         }
     }
 
