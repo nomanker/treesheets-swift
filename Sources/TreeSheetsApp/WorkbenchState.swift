@@ -201,6 +201,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var lastOpenDirectory: String = ""
     /// Custom user keybindings (`commandID -> normalizedCombo`, `R058`, `R100`).
     var shortcuts: [String: String] = [:]
+    /// Most recently executed Command Palette (`>`) command IDs, most-recent-first (bounded to 12).
+    var recentCommandIDs: [String] = []
 
     /// Field-by-field resilient JSON loader (`R059` parity with `workbench.ts` lines 165–179):
     /// Partially incompatible or corrupted fields (e.g. `shortcuts: null`, `scripts: "obsolete"`) fall back cleanly
@@ -257,8 +259,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
             return nil
         }
 
-        if let v = boolVal("showToolbar", "toolbar") { result.showToolbar = v }
-        if let v = boolVal("showStatusBar", "statusbar") { result.showStatusBar = v }
+        if let v = boolVal("showToolbar", "showtoolbar", "toolbar") { result.showToolbar = v }
+        if let v = boolVal("showStatusBar", "showstatusbar", "statusbar") { result.showStatusBar = v }
         if let v = boolVal("showSpatialDepthHUD", "SHOWDEPTHHUD") { result.showSpatialDepthHUD = v }
         if let v = boolVal("showSpatialMinimap", "SHOWMINIMAP") { result.showSpatialMinimap = v }
         if let v = boolVal("bottomTabs") { result.bottomTabs = v }
@@ -282,9 +284,9 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let v = boolVal("filterUnion", "union") { result.filterUnion = v }
         if let v = boolVal("defaultJPEG") { result.defaultJPEG = v }
         if let v = boolVal("flatCopy") { result.flatCopy = v }
-        if let v = uint32Val("cellColor") { result.cellColor = v }
-        if let v = uint32Val("textColor") { result.textColor = v }
-        if let v = uint32Val("borderColor") { result.borderColor = v }
+        if let v = uint32Val("cellColor", "lastcellcolor") { result.cellColor = v }
+        if let v = uint32Val("textColor", "lasttextcolor") { result.textColor = v }
+        if let v = uint32Val("borderColor", "lastbordcolor") { result.borderColor = v }
         if let v = uint32Val("customColor", "customcolor") { result.customColor = v }
         if let v = strVal("lastIconName", "lastImage") { result.lastIconName = v }
         if let v = strVal("lastLobsterScript", "lastScript") { result.lastLobsterScript = v }
@@ -401,6 +403,19 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
             )
+        }
+        if let recentCmdArr = strArrayVal("recentCommandIDs") {
+            var seen = Set<String>()
+            var cleaned: [String] = []
+            for raw in recentCmdArr {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+                cleaned.append(trimmed)
+                if cleaned.count >= WorkbenchState.maxRecentCommandIDs {
+                    break
+                }
+            }
+            result.recentCommandIDs = cleaned
         }
         result.viewOptions.search = ""
         result.viewOptions.darken = false
@@ -1196,6 +1211,36 @@ final class WorkbenchState: ObservableObject {
     private(set) var lastEditedPluginSourceFileURL: URL? = nil
     /// Records the last user plugin archive URL exported via `exportUserPlugin` (for headless test verification).
     private(set) var lastExportedPluginArchiveURL: URL? = nil
+    /// Records the last full user-plugin pack backup archive URL exported via `exportAllUserPlugins` (for headless test verification).
+    private(set) var lastPluginBackupArchiveURL: URL? = nil
+    /// Maximum number of recently executed Command Palette (`>`) command IDs tracked in `recentCommandIDs`.
+    nonisolated static let maxRecentCommandIDs: Int = 12
+
+    /// Most recently executed Command Palette (`>`) command IDs, most-recent-first (bounded to `maxRecentCommandIDs`).
+    var recentCommandIDs: [String] {
+        get { settings.recentCommandIDs }
+        set {
+            var seen = Set<String>()
+            var cleaned: [String] = []
+            for raw in newValue {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+                cleaned.append(trimmed)
+                if cleaned.count >= Self.maxRecentCommandIDs {
+                    break
+                }
+            }
+            settings.recentCommandIDs = cleaned
+        }
+    }
+
+    /// Total count of installed user plugins across transitions, scripts, and themes.
+    var userPluginCount: Int {
+        let userTransitionCount = HierarchyTransitionRegistry.shared.allPlugins.filter {
+            !HierarchyTransitionRegistry.builtInPluginIDs.contains($0.id)
+        }.count
+        return userTransitionCount + loadedScriptPlugins.count + loadedThemePlugins.count
+    }
     /// Records the last transition plugin ID previewed via `previewTransitionPlugin(id:)`.
     private(set) var lastPreviewedTransitionPluginID: String? = nil
     /// Tracks the in-flight async task spawned when a `pluginscript:<id>` command is triggered via menu or keyboard shortcut.
@@ -2235,6 +2280,11 @@ final class WorkbenchState: ObservableObject {
         let themeCategory = localization.tr("Theme")
         let activeTransitionID = settings.hierarchyTransitionPluginID
         let activeThemeID = activeMatchingThemePluginID
+        var recentRankByCommandID: [String: Int] = [:]
+        recentRankByCommandID.reserveCapacity(settings.recentCommandIDs.count)
+        for (idx, recentID) in settings.recentCommandIDs.enumerated() where recentRankByCommandID[recentID] == nil {
+            recentRankByCommandID[recentID] = idx
+        }
 
         struct CommandCandidate {
             let entry: QuickJumpOutlineEntry
@@ -2243,6 +2293,7 @@ final class WorkbenchState: ObservableObject {
             let idLower: String
             let bareIDLower: String
             let extraLower: String
+            let recentRank: Int?
             let order: Int
         }
 
@@ -2259,6 +2310,7 @@ final class WorkbenchState: ObservableObject {
             let subtitle = (localizedTitle != englishTitle)
                 ? "\(commandCategory) · \(englishTitle) · \(cmdID)"
                 : "\(commandCategory) · \(cmdID)"
+            let recentRank = recentRankByCommandID[cmdID]
             let entry = QuickJumpOutlineEntry(
                 path: [],
                 depth: 0,
@@ -2267,6 +2319,7 @@ final class WorkbenchState: ObservableObject {
                 childCount: 0,
                 isFolded: false,
                 isCurrentView: false,
+                isRecentView: (recentRank != nil),
                 isCommand: true,
                 commandID: cmdID,
                 categoryLabel: commandCategory,
@@ -2280,6 +2333,7 @@ final class WorkbenchState: ObservableObject {
                 idLower: cmdID.lowercased(),
                 bareIDLower: cmdID.lowercased(),
                 extraLower: "\(commandCategory.lowercased()) command",
+                recentRank: recentRank,
                 order: order
             ))
             order += 1
@@ -2293,6 +2347,7 @@ final class WorkbenchState: ObservableObject {
             let enabled = AppMenuController.isCommandEnabled(cmdID, workbench: self, respectNativeTextField: false)
             let desc = plugin.descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
             let subtitle = desc.isEmpty ? "\(scriptCategory) · \(plugin.id)" : "\(scriptCategory) · \(desc)"
+            let recentRank = recentRankByCommandID[cmdID]
             let entry = QuickJumpOutlineEntry(
                 path: [],
                 depth: 0,
@@ -2301,6 +2356,7 @@ final class WorkbenchState: ObservableObject {
                 childCount: 0,
                 isFolded: false,
                 isCurrentView: false,
+                isRecentView: (recentRank != nil),
                 isCommand: true,
                 commandID: cmdID,
                 categoryLabel: scriptCategory,
@@ -2314,6 +2370,7 @@ final class WorkbenchState: ObservableObject {
                 idLower: cmdID.lowercased(),
                 bareIDLower: plugin.id.lowercased(),
                 extraLower: "\(scriptCategory.lowercased()) script plugin \(desc.lowercased())",
+                recentRank: recentRank,
                 order: order
             ))
             order += 1
@@ -2331,6 +2388,7 @@ final class WorkbenchState: ObservableObject {
             let subtitle = (localizedName != plugin.displayName)
                 ? "\(transitionCategory) · \(plugin.displayName)"
                 : (desc.isEmpty ? "\(transitionCategory) · \(plugin.id)" : "\(transitionCategory) · \(desc)")
+            let recentRank = recentRankByCommandID[cmdID]
             let entry = QuickJumpOutlineEntry(
                 path: [],
                 depth: 0,
@@ -2339,6 +2397,7 @@ final class WorkbenchState: ObservableObject {
                 childCount: 0,
                 isFolded: false,
                 isCurrentView: (plugin.id == activeTransitionID),
+                isRecentView: (recentRank != nil),
                 isCommand: true,
                 commandID: cmdID,
                 categoryLabel: transitionCategory,
@@ -2352,6 +2411,7 @@ final class WorkbenchState: ObservableObject {
                 idLower: cmdID.lowercased(),
                 bareIDLower: plugin.id.lowercased(),
                 extraLower: "\(transitionCategory.lowercased()) transition \(desc.lowercased()) \(plugin.descriptionText.lowercased())",
+                recentRank: recentRank,
                 order: order
             ))
             order += 1
@@ -2368,6 +2428,7 @@ final class WorkbenchState: ObservableObject {
             let subtitle = (localizedName != theme.displayName)
                 ? "\(themeCategory) · \(theme.displayName)"
                 : (desc.isEmpty ? "\(themeCategory) · \(theme.id)" : "\(themeCategory) · \(desc)")
+            let recentRank = recentRankByCommandID[cmdID]
             let entry = QuickJumpOutlineEntry(
                 path: [],
                 depth: 0,
@@ -2376,6 +2437,7 @@ final class WorkbenchState: ObservableObject {
                 childCount: 0,
                 isFolded: false,
                 isCurrentView: (theme.id == activeThemeID),
+                isRecentView: (recentRank != nil),
                 isCommand: true,
                 commandID: cmdID,
                 categoryLabel: themeCategory,
@@ -2389,6 +2451,7 @@ final class WorkbenchState: ObservableObject {
                 idLower: cmdID.lowercased(),
                 bareIDLower: theme.id.lowercased(),
                 extraLower: "\(themeCategory.lowercased()) theme \(desc.lowercased()) \(theme.descriptionText.lowercased())",
+                recentRank: recentRank,
                 order: order
             ))
             order += 1
@@ -2398,6 +2461,18 @@ final class WorkbenchState: ObservableObject {
             let ordered = candidates.sorted { lhs, rhs in
                 if lhs.entry.isEnabled != rhs.entry.isEnabled {
                     return lhs.entry.isEnabled && !rhs.entry.isEnabled
+                }
+                if lhs.entry.isEnabled {
+                    switch (lhs.recentRank, rhs.recentRank) {
+                    case let (l?, r?):
+                        if l != r { return l < r }
+                    case (_?, nil):
+                        return true
+                    case (nil, _?):
+                        return false
+                    case (nil, nil):
+                        break
+                    }
                 }
                 return lhs.order < rhs.order
             }
@@ -2471,6 +2546,20 @@ final class WorkbenchState: ObservableObject {
     ///   sheet (`MANAGEPLUGINS`, `CUSTKEY`, `NEW`, etc.) remain cleanly presented, while non-dialog commands
     ///   automatically restore `MetalCanvasView` focus.
     /// - Outline & `#tag` entries: delegates to `jumpToOutlinePath(...)`.
+    /// Records a successfully executed Command Palette (`>`) command ID at the front of `recentCommandIDs`
+    /// (deduplicated, bounded to `maxRecentCommandIDs`) and persists preferences cleanly.
+    func recordRecentCommandID(_ commandID: String) {
+        let trimmed = commandID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var updated = settings.recentCommandIDs.filter { $0 != trimmed }
+        updated.insert(trimmed, at: 0)
+        if updated.count > Self.maxRecentCommandIDs {
+            updated = Array(updated.prefix(Self.maxRecentCommandIDs))
+        }
+        settings.recentCommandIDs = updated
+        savePreferences()
+    }
+
     @discardableResult
     func executeQuickJumpEntry(_ entry: QuickJumpOutlineEntry, in doc: SheetDocument? = nil) -> Bool {
         if entry.isCommand {
@@ -2480,6 +2569,7 @@ final class WorkbenchState: ObservableObject {
             if case .quickJump = activeDialog {
                 activeDialog = nil
             }
+            recordRecentCommandID(commandID)
             runCommand(commandID)
             return true
         }
@@ -3033,6 +3123,58 @@ final class WorkbenchState: ObservableObject {
         } catch {
             statusMessage = localization.tr("Plugin export failed: %s")
                 .replacingOccurrences(of: "%s", with: error.localizedDescription)
+            bumpRevision()
+            throw error
+        }
+    }
+
+    /// Evaluates Plugins Manager kind filter tabs + search query consistently across UI and headless RPC.
+    func pluginManagerFilterEvaluation(
+        category: PluginManagerFilterCategory = .all,
+        query: String = ""
+    ) -> PluginManagerFilterEvaluation {
+        PluginManagerSearchFilter.evaluate(
+            selectedCategory: category,
+            query: query,
+            transitions: HierarchyTransitionRegistry.shared.allPlugins,
+            scripts: loadedScriptPlugins,
+            themes: allThemePlugins,
+            diagnostics: lastPluginLoadErrors,
+            shaderErrorsByID: pluginShaderErrorsByID,
+            localize: { [localization] key in localization.tr(key) }
+        )
+    }
+
+    /// Backs up all installed user plugins inside `<userDataDirectory>/plugins/` to a single `.zip` archive
+    /// (presenting an `NSSavePanel` when `destinationURL == nil` and not headless).
+    @discardableResult
+    func exportAllUserPlugins(to destinationURL: URL? = nil) throws -> PluginPackExportReport? {
+        let resolvedURL: URL
+        if let explicitURL = destinationURL {
+            resolvedURL = explicitURL.standardizedFileURL
+        } else {
+            guard !launchConfig.headless else { return nil }
+            let panel = NSSavePanel()
+            panel.title = localization.tr("Backup Plugins…")
+            panel.nameFieldStringValue = "treesheets-plugins-backup.zip"
+            panel.allowedContentTypes = [.zip]
+            panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let chosen = panel.url else { return nil }
+            resolvedURL = chosen.standardizedFileURL
+        }
+
+        do {
+            let report = try PluginBundleArchiver.exportAllUserPlugins(
+                from: pluginsDirectoryURL(),
+                to: resolvedURL
+            )
+            lastPluginBackupArchiveURL = report.archiveURL
+            let template = localization.tr("Backed up %d user plugin(s).")
+            statusMessage = Self.replaceFormatInts(template, [report.pluginCount])
+            bumpRevision()
+            return report
+        } catch {
+            statusMessage = localization.tr(error.localizedDescription)
             bumpRevision()
             throw error
         }

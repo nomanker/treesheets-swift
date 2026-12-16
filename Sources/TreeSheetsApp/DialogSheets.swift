@@ -92,6 +92,7 @@ struct WorkbenchDialogSheetView: View {
     @State private var prefCustomColor: Color = .white
     @State private var scriptCode: String = ""
     @State private var pluginFilterQuery: String = ""
+    @State private var pluginFilterCategory: PluginManagerFilterCategory = .all
     @State private var showNewPluginCreator: Bool = false
     @State private var newPluginKind: UserPluginKind = .transition
     @State private var newPluginDisplayName: String = ""
@@ -310,6 +311,7 @@ struct WorkbenchDialogSheetView: View {
             }
         case .pluginManager:
             pluginFilterQuery = ""
+            pluginFilterCategory = .all
             resetNewPluginCreator(collapse: true)
         case .quickJump(let initialQuery):
             quickJumpQuery = initialQuery
@@ -1065,39 +1067,24 @@ struct WorkbenchDialogSheetView: View {
 
     @ViewBuilder
     private var pluginManagerSheetBody: some View {
-        let transitionPlugins = HierarchyTransitionRegistry.shared.allPlugins
-        let scriptPlugins = workbench.loadedScriptPlugins
-        let themePlugins = workbench.allThemePlugins
         let activeThemeID = workbench.activeMatchingThemePluginID
-        let diagnostics = workbench.lastPluginLoadErrors
         let durationScale = HierarchyTransitionSpeedPreset.clampDurationScale(
             workbench.settings.hierarchyTransitionDurationScale
         )
         let trimmedFilter = pluginFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isFiltering = !trimmedFilter.isEmpty
-        let filteredTransitions = transitionPlugins.filter { plugin in
-            let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
-            let localizedTitle = isBuiltIn ? localization.tr(plugin.displayName) : plugin.displayName
-            let localizedDesc = isBuiltIn ? localization.tr(plugin.descriptionText) : plugin.descriptionText
-            return Self.pluginMatchesFilter(
-                query: trimmedFilter,
-                fields: [localizedTitle, plugin.displayName, plugin.id, localizedDesc, plugin.descriptionText]
-            )
-        }
-        let filteredScripts = scriptPlugins.filter { plugin in
-            Self.pluginMatchesFilter(
-                query: trimmedFilter,
-                fields: [plugin.displayName, plugin.id, plugin.descriptionText, plugin.author]
-            )
-        }
-        let filteredThemes = themePlugins.filter { theme in
-            let localizedTitle = theme.isBuiltIn ? localization.tr(theme.displayName) : theme.displayName
-            let localizedDesc = theme.isBuiltIn ? localization.tr(theme.descriptionText) : theme.descriptionText
-            return Self.pluginMatchesFilter(
-                query: trimmedFilter,
-                fields: [localizedTitle, theme.displayName, theme.id, localizedDesc, theme.descriptionText, theme.author]
-            )
-        }
+        let isTextFiltering = !trimmedFilter.isEmpty
+        let filterEval = workbench.pluginManagerFilterEvaluation(
+            category: pluginFilterCategory,
+            query: pluginFilterQuery
+        )
+        let effectiveCategory = filterEval.effectiveCategory
+        let totalCounts = filterEval.totalCounts
+        let visibleCategories = PluginManagerFilterCategory.visibleCategories(errorCount: totalCounts.errors)
+        let filteredTransitions = filterEval.filteredTransitions
+        let filteredScripts = filterEval.filteredScripts
+        let filteredThemes = filterEval.filteredThemes
+        let filteredDiagnostics = filterEval.filteredDiagnostics
+        let isFiltering = isTextFiltering || effectiveCategory != .all
         let summaryCountText = String(
             format: localization.tr("%d transitions · %d scripts · %d themes"),
             filteredTransitions.count,
@@ -1180,25 +1167,78 @@ struct WorkbenchDialogSheetView: View {
                     .stroke(WorkbenchPalette.line.opacity(0.85), lineWidth: 1)
             )
 
+            // Kind Filter Pills: All · Transitions · Scripts · Themes · (amber Errors (N) when errors exist)
+            HStack(spacing: 6) {
+                ForEach(visibleCategories) { category in
+                    let isSelected = (effectiveCategory == category)
+                    let count = totalCounts.count(for: category)
+                    let title = localization.tr(category.titleKey)
+                    let isErrorsPill = (category == .errors)
+                    let pillTint: Color = isErrorsPill
+                        ? Color.orange
+                        : (isSelected ? WorkbenchPalette.accent : WorkbenchPalette.secondary)
+                    let pillFill: Color = isErrorsPill
+                        ? Color.orange.opacity(isSelected ? 0.22 : 0.12)
+                        : (isSelected ? WorkbenchPalette.tint : WorkbenchPalette.chrome)
+                    let pillStroke: Color = isErrorsPill
+                        ? Color.orange.opacity(isSelected ? 0.8 : 0.45)
+                        : (isSelected ? WorkbenchPalette.accent.opacity(0.6) : WorkbenchPalette.line.opacity(0.75))
+
+                    Button {
+                        pluginFilterCategory = category
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isErrorsPill {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            Text(isErrorsPill ? "\(title) (\(count))" : "\(title) \(count)")
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(pillTint)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(pillFill, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(pillStroke, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(title) (\(count))")
+                    .accessibilityHint(localization.tr("Filter plugins by category"))
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                }
+                Spacer(minLength: 0)
+            }
+            .onChange(of: totalCounts.errors) { _, nextErrorCount in
+                if pluginFilterCategory == .errors && nextErrorCount == 0 {
+                    pluginFilterCategory = .all
+                }
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if isFiltering && filteredTransitions.isEmpty && filteredScripts.isEmpty && filteredThemes.isEmpty {
+                    if isFiltering && filterEval.isEmptyResult {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
                                 .foregroundStyle(WorkbenchPalette.secondary)
                             Text(
-                                localization.tr("No plugins match \"%s\".")
-                                    .replacingOccurrences(of: "%s", with: trimmedFilter)
+                                isTextFiltering
+                                    ? localization.tr("No plugins match \"%s\".")
+                                        .replacingOccurrences(of: "%s", with: trimmedFilter)
+                                    : localization.tr("No plugins in this category.")
                             )
                             .font(.caption)
                             .foregroundStyle(WorkbenchPalette.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
-                            Button(localization.tr("Clear")) {
+                            Button(isTextFiltering ? localization.tr("Clear") : localization.tr("Show All")) {
                                 pluginFilterQuery = ""
+                                pluginFilterCategory = .all
                             }
                             .controlSize(.small)
-                            .accessibilityLabel(localization.tr("Clear"))
+                            .accessibilityLabel(isTextFiltering ? localization.tr("Clear") : localization.tr("Show All"))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
@@ -1213,7 +1253,7 @@ struct WorkbenchDialogSheetView: View {
                     }
 
                     // Section 1: Hierarchy Transition Plugins + Speed Multiplier
-                    if !isFiltering || !filteredTransitions.isEmpty {
+                    if filterEval.showsTransitionsSection && (!isTextFiltering || !filteredTransitions.isEmpty) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 10) {
                             let selectedSpeedPreset = HierarchyTransitionSpeedPreset.nearest(to: durationScale)
@@ -1482,7 +1522,7 @@ struct WorkbenchDialogSheetView: View {
                     }
 
                     // Section 2: Command / Script Plugins
-                    if !isFiltering || !filteredScripts.isEmpty {
+                    if filterEval.showsScriptsSection && (!isTextFiltering || !filteredScripts.isEmpty) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(localization.tr("Command / Script Plugins"))
                             .font(.subheadline.weight(.semibold))
@@ -1631,7 +1671,7 @@ struct WorkbenchDialogSheetView: View {
                     }
 
                     // Section 3: Color Palette Themes
-                    if !isFiltering || !filteredThemes.isEmpty {
+                    if filterEval.showsThemesSection && (!isTextFiltering || !filteredThemes.isEmpty) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 8) {
                             Text(localization.tr("Color Palette Themes"))
@@ -1797,7 +1837,7 @@ struct WorkbenchDialogSheetView: View {
                     }
 
                     // Section 4: Diagnostics (only when load errors are present)
-                    if !diagnostics.isEmpty {
+                    if filterEval.showsDiagnosticsSection {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -1818,7 +1858,7 @@ struct WorkbenchDialogSheetView: View {
                                 .accessibilityHint(localization.tr("Copy all plugin diagnostics to the clipboard"))
                             }
                             VStack(alignment: .leading, spacing: 4) {
-                                ForEach(Array(diagnostics.enumerated()), id: \.offset) { _, message in
+                                ForEach(Array(filteredDiagnostics.enumerated()), id: \.offset) { _, message in
                                     Text("• \(message)")
                                         .font(.system(size: 11.5, design: .monospaced))
                                         .foregroundStyle(Color.red)
@@ -1861,6 +1901,13 @@ struct WorkbenchDialogSheetView: View {
                     workbench.runCommand("INSTALLSTARTERPLUGINS")
                 }
                 .accessibilityLabel(localization.tr("Install Starter Samples"))
+                Button(localization.tr("Backup Plugins…")) {
+                    backupAllUserPluginsFromManager()
+                }
+                .disabled(workbench.userPluginCount == 0)
+                .help(localization.tr("Backup all installed user plugins to a ZIP archive"))
+                .accessibilityLabel(localization.tr("Backup Plugins…"))
+                .accessibilityHint(localization.tr("Backup all installed user plugins to a ZIP archive"))
                 Button(localization.tr("Open Plugins Folder…")) {
                     workbench.openPluginsFolder()
                 }
@@ -2164,6 +2211,9 @@ struct WorkbenchDialogSheetView: View {
                                         if entry.isCurrentView {
                                             parts.append(localization.tr("Current"))
                                         }
+                                        if entry.isRecentView {
+                                            parts.append(localization.tr("Recent"))
+                                        }
                                         if let sc = entry.shortcutDisplay, !sc.isEmpty {
                                             parts.append(sc)
                                         }
@@ -2233,6 +2283,13 @@ struct WorkbenchDialogSheetView: View {
 
                                         HStack(spacing: 5) {
                                             if entry.isCommand {
+                                                if entry.isRecentView {
+                                                    pluginBadge(
+                                                        localization.tr("Recent"),
+                                                        tint: Color.indigo,
+                                                        fill: Color.indigo.opacity(0.14)
+                                                    )
+                                                }
                                                 if entry.isCurrentView {
                                                     pluginBadge(
                                                         localization.tr("Current"),
@@ -2470,6 +2527,15 @@ struct WorkbenchDialogSheetView: View {
             _ = try workbench.promptExportUserPlugin(kind: kind, id: id)
         } catch {
             errorBanner = error.localizedDescription
+        }
+    }
+
+    private func backupAllUserPluginsFromManager() {
+        errorBanner = ""
+        do {
+            _ = try workbench.exportAllUserPlugins(to: nil)
+        } catch {
+            errorBanner = localization.tr(error.localizedDescription)
         }
     }
 

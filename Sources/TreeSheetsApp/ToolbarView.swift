@@ -369,12 +369,21 @@ private final class MoreActionsButtonNSView: NSView {
         includeFileTools: Bool,
         includeHistoryTools: Bool
     ) {
+        let changed = (self.workbench !== workbench)
+            || (self.localization !== localization)
+            || (self.includeFileTools != includeFileTools)
+            || (self.includeHistoryTools != includeHistoryTools)
         self.workbench = workbench
         self.localization = localization
         self.includeFileTools = includeFileTools
         self.includeHistoryTools = includeHistoryTools
-        self.toolTip = localization.tr("More actions")
-        needsDisplay = true
+        let nextTooltip = localization.tr("More actions")
+        if self.toolTip != nextTooltip {
+            self.toolTip = nextTooltip
+            needsDisplay = true
+        } else if changed {
+            needsDisplay = true
+        }
     }
 
     override func updateTrackingAreas() {

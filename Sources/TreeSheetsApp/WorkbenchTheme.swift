@@ -808,6 +808,11 @@ enum WorkbenchFocusHelper {
 @MainActor
 final class PlainWorkbenchNSTextField: NSTextField {
     var onFocusChanged: ((Bool) -> Void)?
+    var fixedSingleLineHeight: CGFloat = 16.0
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: fixedSingleLineHeight)
+    }
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
@@ -841,6 +846,8 @@ struct WorkbenchTextField: NSViewRepresentable {
         var isUpdatingProgrammatically: Bool = false
         var lastAppliedFocusToken: Int = -1
         var lastAppliedCaretToken: Int = 0
+        var lastAppliedAccessibilityLabel: String = ""
+        var singleLineHeight: CGFloat = 16.0
 
         init(parent: WorkbenchTextField) {
             self.parent = parent
@@ -952,6 +959,11 @@ struct WorkbenchTextField: NSViewRepresentable {
         tf.stringValue = text
         tf.isEnabled = !isDisabled
         tf.setAccessibilityLabel(accessibilityLabelText)
+        context.coordinator.lastAppliedAccessibilityLabel = accessibilityLabelText
+        let measuredHeight = ceil(tf.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 10_000)).height ?? 16.0)
+        let resolvedHeight = max(16.0, measuredHeight)
+        tf.fixedSingleLineHeight = resolvedHeight
+        context.coordinator.singleLineHeight = resolvedHeight
         tf.onFocusChanged = { [weak coordinator = context.coordinator] focused in
             guard let coordinator, !coordinator.isUpdatingProgrammatically else { return }
             coordinator.parent.onFocusChange?(focused)
@@ -959,11 +971,31 @@ struct WorkbenchTextField: NSViewRepresentable {
         return tf
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PlainWorkbenchNSTextField, context: Context) -> CGSize? {
+        CGSize(
+            width: proposal.width ?? 120.0,
+            height: context.coordinator.singleLineHeight
+        )
+    }
+
+    static func dismantleNSView(_ nsView: PlainWorkbenchNSTextField, coordinator: Coordinator) {
+        coordinator.isUpdatingProgrammatically = true
+        nsView.onFocusChanged = nil
+        nsView.delegate = nil
+    }
+
     func updateNSView(_ nsView: PlainWorkbenchNSTextField, context: Context) {
         context.coordinator.parent = self
-        nsView.isEnabled = !isDisabled
-        nsView.textColor = WorkbenchPalette.textNS
-        nsView.setAccessibilityLabel(accessibilityLabelText)
+        let desiredEnabled = !isDisabled
+        if nsView.isEnabled != desiredEnabled {
+            context.coordinator.isUpdatingProgrammatically = true
+            nsView.isEnabled = desiredEnabled
+            context.coordinator.isUpdatingProgrammatically = false
+        }
+        if context.coordinator.lastAppliedAccessibilityLabel != accessibilityLabelText {
+            nsView.setAccessibilityLabel(accessibilityLabelText)
+            context.coordinator.lastAppliedAccessibilityLabel = accessibilityLabelText
+        }
 
         let caretRequested = (applyCaretToken != context.coordinator.lastAppliedCaretToken)
         let editor = nsView.currentEditor() as? NSTextView

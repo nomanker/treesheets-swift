@@ -2052,9 +2052,17 @@ struct ExportedPluginArchiveResult: Sendable, Equatable {
     let archivedFiles: [String]
 }
 
+struct PluginPackExportReport: Sendable, Equatable {
+    let archiveURL: URL
+    let pluginCount: Int
+    let archivedFiles: [String]
+    let skippedEntries: [String]
+}
+
 enum PluginBundleArchiveError: LocalizedError, Equatable {
     case builtInPluginProtected(String)
     case pluginNotFound(String)
+    case noUserPluginsToBackup(String)
     case pathOutsidePluginsDirectory(String)
     case invalidManifest(String)
     case archiveCreationFailed(String)
@@ -2063,6 +2071,7 @@ enum PluginBundleArchiveError: LocalizedError, Equatable {
         switch self {
         case .builtInPluginProtected(let msg),
              .pluginNotFound(let msg),
+             .noUserPluginsToBackup(let msg),
              .pathOutsidePluginsDirectory(let msg),
              .invalidManifest(let msg),
              .archiveCreationFailed(let msg):
@@ -2316,6 +2325,198 @@ enum PluginBundleArchiver {
             displayName: displayName,
             kind: resolvedKind,
             archivedFiles: stagedRelativePaths.sorted()
+        )
+    }
+
+    /// Exports all valid user plugin bundles/files inside `<userDataDirectory>/plugins/` into a single
+    /// portable `.zip` backup archive, skipping `README.txt`, `.DS_Store`, hidden entries, and any
+    /// symbolic links or paths escaping `pluginsDirectory`. Writes atomically via temp file + move/replace.
+    @discardableResult
+    static func exportAllUserPlugins(
+        from pluginsDirectory: URL,
+        to destinationZipURL: URL
+    ) throws -> PluginPackExportReport {
+        let fm = FileManager.default
+        let pluginsDirStd = pluginsDirectory.standardizedFileURL
+        var pluginsIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsDirStd.path, isDirectory: &pluginsIsDir),
+              pluginsIsDir.boolValue else {
+            throw PluginBundleArchiveError.noUserPluginsToBackup("No user plugins to back up.")
+        }
+        let pluginsDirReal = pluginsDirStd.resolvingSymlinksInPath().standardizedFileURL
+
+        var collectedFiles: [(relativePath: String, sourceURL: URL)] = []
+        var skippedEntries: [String] = []
+        var discoveredManifestCount = 0
+        var visitedDirs = Set<String>([pluginsDirReal.path])
+
+        func isPluginManifestFileName(_ name: String) -> Bool {
+            let lower = name.lowercased()
+            return lower == "manifest.tsplugin.json"
+                || lower == "plugin.json"
+                || lower.hasSuffix(".tsplugin.json")
+        }
+
+        func walk(_ currentDir: URL, relPrefix: String, depth: Int) throws {
+            let entries: [URL]
+            do {
+                entries = try fm.contentsOfDirectory(
+                    at: currentDir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                    options: []
+                )
+            } catch {
+                throw PluginBundleArchiveError.archiveCreationFailed(
+                    "Could not read plugins folder '\(currentDir.lastPathComponent)': \(error.localizedDescription)"
+                )
+            }
+
+            for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = entry.lastPathComponent
+                let relPath = relPrefix.isEmpty ? name : "\(relPrefix)/\(name)"
+
+                // Skip macOS metadata, hidden files/staging folders, and root `README.txt`.
+                if name == ".DS_Store" || name == "__MACOSX" || name.hasPrefix(".") {
+                    skippedEntries.append(relPath)
+                    continue
+                }
+                if depth == 0 && name.lowercased() == "readme.txt" {
+                    skippedEntries.append(relPath)
+                    continue
+                }
+
+                // Explicitly skip ALL symlinks (including dangling or escaping symlinks) for safe portable backup.
+                let isSymlinkByResource = (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+                let isSymlinkByReadlink = (try? fm.destinationOfSymbolicLink(atPath: entry.path)) != nil
+                if isSymlinkByResource || isSymlinkByReadlink {
+                    skippedEntries.append(relPath)
+                    continue
+                }
+
+                // Verify strict lexical & symlink-resolved containment inside `pluginsDirReal`.
+                let entryStd = entry.standardizedFileURL
+                let entryReal = entryStd.resolvingSymlinksInPath().standardizedFileURL
+                guard isStrictlyInside(candidate: entryStd, directory: pluginsDirStd),
+                      isStrictlyInside(candidate: entryReal, directory: pluginsDirReal) else {
+                    skippedEntries.append(relPath)
+                    continue
+                }
+
+                var childIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: entryStd.path, isDirectory: &childIsDir) else {
+                    skippedEntries.append(relPath)
+                    continue
+                }
+
+                if childIsDir.boolValue {
+                    guard depth < 6, visitedDirs.insert(entryReal.path).inserted else {
+                        skippedEntries.append(relPath)
+                        continue
+                    }
+                    try walk(entryStd, relPrefix: relPath, depth: depth + 1)
+                } else {
+                    if isPluginManifestFileName(name) {
+                        discoveredManifestCount += 1
+                    }
+                    collectedFiles.append((relPath, entryStd))
+                }
+            }
+        }
+
+        try walk(pluginsDirStd, relPrefix: "", depth: 0)
+
+        guard discoveredManifestCount > 0, !collectedFiles.isEmpty else {
+            throw PluginBundleArchiveError.noUserPluginsToBackup("No user plugins to back up.")
+        }
+
+        // Stage clean backup tree into isolated temp directory and archive via `/usr/bin/ditto`.
+        let tempRoot = fm.temporaryDirectory
+            .appendingPathComponent("tsplugin-pack-backup-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let packFolderName = "treesheets-plugins-backup"
+        let bundleFolder = tempRoot.appendingPathComponent(packFolderName, isDirectory: true)
+        do {
+            try fm.createDirectory(at: bundleFolder, withIntermediateDirectories: true)
+        } catch {
+            throw PluginBundleArchiveError.archiveCreationFailed(
+                "Could not create plugin backup staging folder: \(error.localizedDescription)"
+            )
+        }
+
+        var stagedRelativePaths: [String] = []
+        for entry in collectedFiles {
+            let targetURL = bundleFolder.appendingPathComponent(entry.relativePath).standardizedFileURL
+            guard isStrictlyInside(candidate: targetURL, directory: bundleFolder.standardizedFileURL) else {
+                skippedEntries.append(entry.relativePath)
+                continue
+            }
+            do {
+                try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let fileBytes = try Data(contentsOf: entry.sourceURL)
+                try fileBytes.write(to: targetURL, options: .atomic)
+                stagedRelativePaths.append(entry.relativePath)
+            } catch {
+                throw PluginBundleArchiveError.archiveCreationFailed(
+                    "Failed staging '\(entry.relativePath)': \(error.localizedDescription)"
+                )
+            }
+        }
+
+        let tempZipURL = tempRoot.appendingPathComponent("\(packFolderName).zip")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        proc.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", bundleFolder.path, tempZipURL.path]
+        let stderrPipe = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = stderrPipe
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            throw PluginBundleArchiveError.archiveCreationFailed(
+                "Failed to launch archive tool: \(error.localizedDescription)"
+            )
+        }
+        guard proc.terminationStatus == 0 else {
+            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            let errText = String(data: errData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let suffix = errText.isEmpty ? "" : " (\(errText))"
+            throw PluginBundleArchiveError.archiveCreationFailed(
+                "Failed to create plugin backup archive\(suffix)."
+            )
+        }
+
+        // Install atomically via sibling temp file + replace/move in destination directory.
+        let destStd = destinationZipURL.standardizedFileURL
+        let destParent = destStd.deletingLastPathComponent()
+        do {
+            try fm.createDirectory(at: destParent, withIntermediateDirectories: true)
+            let stagedDestTemp = destParent.appendingPathComponent(".tsplugin-backup-\(UUID().uuidString).tmp.zip")
+            defer {
+                if fm.fileExists(atPath: stagedDestTemp.path) {
+                    try? fm.removeItem(at: stagedDestTemp)
+                }
+            }
+            try fm.copyItem(at: tempZipURL, to: stagedDestTemp)
+            if fm.fileExists(atPath: destStd.path) {
+                _ = try fm.replaceItemAt(destStd, withItemAt: stagedDestTemp)
+            } else {
+                try fm.moveItem(at: stagedDestTemp, to: destStd)
+            }
+        } catch {
+            throw PluginBundleArchiveError.archiveCreationFailed(
+                "Failed writing plugin backup archive to '\(destStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        return PluginPackExportReport(
+            archiveURL: destStd,
+            pluginCount: discoveredManifestCount,
+            archivedFiles: stagedRelativePaths.sorted(),
+            skippedEntries: skippedEntries.sorted()
         )
     }
 
@@ -3782,5 +3983,213 @@ enum PluginScaffolder {
         let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
         let candPath = candidate.path
         return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
+    }
+}
+
+// MARK: - Plugins Manager Kind Filter Categories & Pure Search Filter
+
+enum PluginManagerFilterCategory: String, CaseIterable, Identifiable, Sendable, Equatable {
+    case all
+    case transitions
+    case scripts
+    case themes
+    case errors
+
+    var id: String { rawValue }
+
+    var titleKey: String {
+        switch self {
+        case .all: return "All"
+        case .transitions: return "Transitions"
+        case .scripts: return "Scripts"
+        case .themes: return "Themes"
+        case .errors: return "Errors"
+        }
+    }
+
+    static func effectiveCategory(
+        selected: PluginManagerFilterCategory,
+        errorCount: Int
+    ) -> PluginManagerFilterCategory {
+        if selected == .errors && errorCount <= 0 {
+            return .all
+        }
+        return selected
+    }
+
+    static func visibleCategories(errorCount: Int) -> [PluginManagerFilterCategory] {
+        errorCount > 0
+            ? [.all, .transitions, .scripts, .themes, .errors]
+            : [.all, .transitions, .scripts, .themes]
+    }
+}
+
+struct PluginManagerCategoryCounts: Sendable, Equatable {
+    let all: Int
+    let transitions: Int
+    let scripts: Int
+    let themes: Int
+    let errors: Int
+
+    var hasErrors: Bool { errors > 0 }
+
+    func count(for category: PluginManagerFilterCategory) -> Int {
+        switch category {
+        case .all: return all
+        case .transitions: return transitions
+        case .scripts: return scripts
+        case .themes: return themes
+        case .errors: return errors
+        }
+    }
+}
+
+struct PluginManagerFilterEvaluation {
+    let effectiveCategory: PluginManagerFilterCategory
+    let totalCounts: PluginManagerCategoryCounts
+    let filteredTransitions: [any HierarchyTransitionPlugin]
+    let filteredScripts: [ScriptPlugin]
+    let filteredThemes: [ThemePlugin]
+    let filteredDiagnostics: [String]
+
+    var showsTransitionsSection: Bool {
+        switch effectiveCategory {
+        case .all, .transitions:
+            return true
+        case .errors:
+            return !filteredTransitions.isEmpty
+        case .scripts, .themes:
+            return false
+        }
+    }
+
+    var showsScriptsSection: Bool {
+        effectiveCategory == .all || effectiveCategory == .scripts
+    }
+
+    var showsThemesSection: Bool {
+        effectiveCategory == .all || effectiveCategory == .themes
+    }
+
+    var showsDiagnosticsSection: Bool {
+        !filteredDiagnostics.isEmpty && (effectiveCategory == .all || effectiveCategory == .errors)
+    }
+
+    var isEmptyResult: Bool {
+        filteredTransitions.isEmpty
+            && filteredScripts.isEmpty
+            && filteredThemes.isEmpty
+            && filteredDiagnostics.isEmpty
+    }
+}
+
+enum PluginManagerSearchFilter {
+    static func matches(query: String, fields: [String]) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        return fields.contains { !$0.isEmpty && $0.localizedCaseInsensitiveContains(trimmed) }
+    }
+
+    static func errorCount(diagnostics: [String], shaderErrorsByID: [String: String]) -> Int {
+        max(diagnostics.count, shaderErrorsByID.count)
+    }
+
+    static func evaluate(
+        selectedCategory: PluginManagerFilterCategory,
+        query: String,
+        transitions: [any HierarchyTransitionPlugin],
+        scripts: [ScriptPlugin],
+        themes: [ThemePlugin],
+        diagnostics: [String],
+        shaderErrorsByID: [String: String],
+        localize: (String) -> String
+    ) -> PluginManagerFilterEvaluation {
+        let errCount = errorCount(diagnostics: diagnostics, shaderErrorsByID: shaderErrorsByID)
+        let effective = PluginManagerFilterCategory.effectiveCategory(
+            selected: selectedCategory,
+            errorCount: errCount
+        )
+        let counts = PluginManagerCategoryCounts(
+            all: transitions.count + scripts.count + themes.count,
+            transitions: transitions.count,
+            scripts: scripts.count,
+            themes: themes.count,
+            errors: errCount
+        )
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let matchedTransitions: [any HierarchyTransitionPlugin]
+        switch effective {
+        case .all, .transitions:
+            matchedTransitions = transitions.filter { plugin in
+                let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+                let localizedTitle = isBuiltIn ? localize(plugin.displayName) : plugin.displayName
+                let localizedDesc = isBuiltIn ? localize(plugin.descriptionText) : plugin.descriptionText
+                let shaderErr = shaderErrorsByID[plugin.id] ?? ""
+                return matches(
+                    query: trimmed,
+                    fields: [localizedTitle, plugin.displayName, plugin.id, localizedDesc, plugin.descriptionText, shaderErr]
+                )
+            }
+        case .errors:
+            matchedTransitions = transitions.filter { plugin in
+                guard let shaderErr = shaderErrorsByID[plugin.id], !shaderErr.isEmpty else {
+                    return false
+                }
+                let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+                let localizedTitle = isBuiltIn ? localize(plugin.displayName) : plugin.displayName
+                let localizedDesc = isBuiltIn ? localize(plugin.descriptionText) : plugin.descriptionText
+                return matches(
+                    query: trimmed,
+                    fields: [localizedTitle, plugin.displayName, plugin.id, localizedDesc, plugin.descriptionText, shaderErr]
+                )
+            }
+        case .scripts, .themes:
+            matchedTransitions = []
+        }
+
+        let matchedScripts: [ScriptPlugin]
+        if effective == .all || effective == .scripts {
+            matchedScripts = scripts.filter { plugin in
+                matches(
+                    query: trimmed,
+                    fields: [plugin.displayName, plugin.id, plugin.descriptionText, plugin.author]
+                )
+            }
+        } else {
+            matchedScripts = []
+        }
+
+        let matchedThemes: [ThemePlugin]
+        if effective == .all || effective == .themes {
+            matchedThemes = themes.filter { theme in
+                let localizedTitle = theme.isBuiltIn ? localize(theme.displayName) : theme.displayName
+                let localizedDesc = theme.isBuiltIn ? localize(theme.descriptionText) : theme.descriptionText
+                return matches(
+                    query: trimmed,
+                    fields: [localizedTitle, theme.displayName, theme.id, localizedDesc, theme.descriptionText, theme.author]
+                )
+            }
+        } else {
+            matchedThemes = []
+        }
+
+        let matchedDiagnostics: [String]
+        if effective == .all || effective == .errors {
+            matchedDiagnostics = diagnostics.filter { msg in
+                matches(query: trimmed, fields: [msg])
+            }
+        } else {
+            matchedDiagnostics = []
+        }
+
+        return PluginManagerFilterEvaluation(
+            effectiveCategory: effective,
+            totalCounts: counts,
+            filteredTransitions: matchedTransitions,
+            filteredScripts: matchedScripts,
+            filteredThemes: matchedThemes,
+            filteredDiagnostics: matchedDiagnostics
+        )
     }
 }

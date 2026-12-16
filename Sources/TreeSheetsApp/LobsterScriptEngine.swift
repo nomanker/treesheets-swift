@@ -4086,6 +4086,62 @@ final class AgentSocketServer {
             ] as [String: Any]
             return state
 
+        case "exportAllUserPlugins":
+            let rawPath = (args["path"] as? String) ?? (args["to"] as? String) ?? ""
+            let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedPath.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing destination backup archive 'path'.")
+            }
+            let destURL = URL(fileURLWithPath: trimmedPath).standardizedFileURL
+            guard let report = try workbench.exportAllUserPlugins(to: destURL) else {
+                throw TreeSheetsError.scriptError("Plugin backup cancelled.")
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["exportedPluginPack"] = [
+                "archivePath": report.archiveURL.path,
+                "pluginCount": report.pluginCount,
+                "archivedFiles": report.archivedFiles,
+                "skippedEntries": report.skippedEntries
+            ] as [String: Any]
+            return state
+
+        case "filterPluginManager":
+            let rawCat = ((args["category"] as? String) ?? "all")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let selectedCategory = PluginManagerFilterCategory(rawValue: rawCat) ?? .all
+            let query = (args["query"] as? String) ?? ""
+            let eval = workbench.pluginManagerFilterEvaluation(category: selectedCategory, query: query)
+            let visibleCats = PluginManagerFilterCategory.visibleCategories(errorCount: eval.totalCounts.errors)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["selectedCategory"] = selectedCategory.rawValue
+            state["effectiveCategory"] = eval.effectiveCategory.rawValue
+            state["query"] = query
+            state["counts"] = [
+                "all": eval.totalCounts.all,
+                "transitions": eval.totalCounts.transitions,
+                "scripts": eval.totalCounts.scripts,
+                "themes": eval.totalCounts.themes,
+                "errors": eval.totalCounts.errors
+            ] as [String: Any]
+            state["visibleCategories"] = visibleCats.map { cat -> [String: Any] in
+                [
+                    "id": cat.rawValue,
+                    "label": workbench.localization.tr(cat.titleKey),
+                    "count": eval.totalCounts.count(for: cat)
+                ]
+            }
+            state["transitionIDs"] = eval.filteredTransitions.map(\.id)
+            state["scriptIDs"] = eval.filteredScripts.map(\.id)
+            state["themeIDs"] = eval.filteredThemes.map(\.id)
+            state["diagnostics"] = eval.filteredDiagnostics
+            state["showsTransitionsSection"] = eval.showsTransitionsSection
+            state["showsScriptsSection"] = eval.showsScriptsSection
+            state["showsThemesSection"] = eval.showsThemesSection
+            state["showsDiagnosticsSection"] = eval.showsDiagnosticsSection
+            state["isEmptyResult"] = eval.isEmptyResult
+            return state
+
         case "isCommandChecked":
             guard let cmdID = args["id"] as? String, !cmdID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing command 'id'.")
@@ -4574,6 +4630,26 @@ final class AgentSocketServer {
                 info["shaderErrorBadge"] = workbench.localization.tr("Shader Error")
                 info["copyDiagnosticsLabel"] = workbench.localization.tr("Copy Diagnostics")
                 info["copyDiagnosticsHint"] = workbench.localization.tr("Copy all plugin diagnostics to the clipboard")
+                let filterEvalAll = workbench.pluginManagerFilterEvaluation(category: .all, query: "")
+                let visibleFilterCats = PluginManagerFilterCategory.visibleCategories(errorCount: filterEvalAll.totalCounts.errors)
+                info["pluginCategoryCounts"] = [
+                    "all": filterEvalAll.totalCounts.all,
+                    "transitions": filterEvalAll.totalCounts.transitions,
+                    "scripts": filterEvalAll.totalCounts.scripts,
+                    "themes": filterEvalAll.totalCounts.themes,
+                    "errors": filterEvalAll.totalCounts.errors
+                ] as [String: Any]
+                info["visibleFilterCategories"] = visibleFilterCats.map { cat -> [String: Any] in
+                    [
+                        "id": cat.rawValue,
+                        "label": workbench.localization.tr(cat.titleKey),
+                        "count": filterEvalAll.totalCounts.count(for: cat)
+                    ]
+                }
+                info["userPluginCount"] = workbench.userPluginCount
+                info["canBackupPlugins"] = workbench.userPluginCount > 0
+                info["backupPluginsLabel"] = workbench.localization.tr("Backup Plugins…")
+                info["lastPluginBackupArchivePath"] = workbench.lastPluginBackupArchiveURL?.path ?? NSNull()
                 info["newPluginCreatorLabels"] = [
                     "newPluginButton": workbench.localization.tr("New Plugin…"),
                     "createNewPluginTitle": workbench.localization.tr("Create New Plugin"),
@@ -4606,6 +4682,7 @@ final class AgentSocketServer {
                 info["runButton"] = workbench.localization.tr("Run")
                 info["entryCount"] = entries.count
                 info["entries"] = Self.serializeQuickJumpEntries(entries)
+                info["recentCommandIDs"] = workbench.recentCommandIDs
             case .customizeShortcuts:
                 info["customizableCommands"] = AppMenuController.customizableCommands(
                     localization: workbench.localization,
@@ -4731,6 +4808,11 @@ final class AgentSocketServer {
                 "defaultBaseSize": workbench.settings.defaultBaseSize,
                 "fontAtlasSyncCount": workbench.fontAtlasSyncCount,
                 "customColor": Int(workbench.settings.customColor),
+                "lastCellColor": Int(workbench.settings.cellColor),
+                "lastTextColor": Int(workbench.settings.textColor),
+                "lastBorderColor": Int(workbench.settings.borderColor),
+                "showToolbar": workbench.settings.showToolbar,
+                "showStatusBar": workbench.settings.showStatusBar,
                 "viewColors": viewColorsDict,
                 "defaultColumnWidth": workbench.settings.defaultColumnWidth,
                 "agentServerRunning": workbench.agentServerRunning,
@@ -4766,6 +4848,9 @@ final class AgentSocketServer {
                 "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
                 "lastRevealedPluginManifestURL": workbench.lastRevealedPluginManifestURL?.path ?? NSNull(),
                 "lastExportedPluginArchiveURL": workbench.lastExportedPluginArchiveURL?.path ?? NSNull(),
+                "lastPluginBackupArchiveURL": workbench.lastPluginBackupArchiveURL?.path ?? NSNull(),
+                "userPluginCount": workbench.userPluginCount,
+                "recentCommandIDs": workbench.recentCommandIDs,
                 "lastPreviewedTransitionPluginID": workbench.lastPreviewedTransitionPluginID ?? NSNull(),
                 "activeDialog": activeDialogDict,
                 "dialogError": workbench.encryptedDialogErrorMessage,
@@ -4951,6 +5036,11 @@ final class AgentSocketServer {
             "photo": photoDict,
             "statusMessage": workbench.statusMessage,
             "customColor": Int(workbench.settings.customColor),
+            "lastCellColor": Int(workbench.settings.cellColor),
+            "lastTextColor": Int(workbench.settings.textColor),
+            "lastBorderColor": Int(workbench.settings.borderColor),
+            "showToolbar": workbench.settings.showToolbar,
+            "showStatusBar": workbench.settings.showStatusBar,
             "viewColors": viewColorsDict,
             "lastOpenedLinks": workbench.lastOpenedLinks,
             "statusBarFields": workbench.statusBarFields(for: doc),
@@ -5052,6 +5142,9 @@ final class AgentSocketServer {
             "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
             "lastRevealedPluginManifestURL": workbench.lastRevealedPluginManifestURL?.path ?? NSNull(),
             "lastExportedPluginArchiveURL": workbench.lastExportedPluginArchiveURL?.path ?? NSNull(),
+            "lastPluginBackupArchiveURL": workbench.lastPluginBackupArchiveURL?.path ?? NSNull(),
+            "userPluginCount": workbench.userPluginCount,
+            "recentCommandIDs": workbench.recentCommandIDs,
             "lastPreviewedTransitionPluginID": workbench.lastPreviewedTransitionPluginID ?? NSNull(),
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,
