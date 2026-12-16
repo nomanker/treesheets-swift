@@ -597,19 +597,22 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertTrue(zoomed)
         XCTAssertEqual(doc.doc.view, [0])
 
-        // Immediately after zoom: smooth 130ms transition is active AND ProMotion display link is running!
-        XCTAssertTrue(view.controller.isAnimatingCamera)
+        // Immediately after zoom: 120Hz Metal GPU Hero Zoom Morph transition is active AND ProMotion display link is running!
+        XCTAssertTrue(view.controller.isAnimatingHierarchyTransition)
         XCTAssertTrue(view.isDisplayLinkActive)
-        XCTAssertLessThan(view.controller.presentedCamera.zoom, view.controller.targetCamera.zoom)
+        let inTrans = try XCTUnwrap(view.controller.activeHierarchyTransition)
+        XCTAssertLessThan(inTrans.currentFrame.incomingScale, 1.0)
 
-        // Step intermediate frames across the 130ms ease-out transition
-        let startTs = CACurrentMediaTime()
-        view.stepDisplayLink(at: startTs + 0.05)
-        XCTAssertTrue(view.controller.isAnimatingCamera)
+        // Step intermediate frames across the ease-out GPU transition
+        let startTs = inTrans.startTime
+        let inDur = inTrans.duration
+        view.stepDisplayLink(at: startTs + inDur * 0.45)
+        XCTAssertTrue(view.controller.isAnimatingHierarchyTransition)
         XCTAssertTrue(view.isDisplayLinkActive)
 
-        // Step past 130ms completion -> transition settles onto exact targetCamera AND display link stops!
-        view.stepDisplayLink(at: startTs + 0.16)
+        // Step past completion -> transition settles onto exact targetCamera AND display link stops (0% idle GPU)!
+        view.stepDisplayLink(at: startTs + inDur + 0.05)
+        XCTAssertFalse(view.controller.isAnimatingHierarchyTransition)
         XCTAssertFalse(view.controller.isAnimatingCamera)
         XCTAssertFalse(view.isDisplayLinkActive, "DisplayLink must automatically pause/invalidate at idle (0% idle GPU)")
         XCTAssertEqual(view.controller.presentedCamera, view.controller.targetCamera)
@@ -636,10 +639,14 @@ final class CanvasInteractionTests: XCTestCase {
         view.requestRender()
         XCTAssertTrue(zoomedOut)
         XCTAssertEqual(doc.doc.view, [])
+        XCTAssertTrue(view.controller.isAnimatingHierarchyTransition)
         XCTAssertTrue(view.isDisplayLinkActive)
 
-        let outTs = CACurrentMediaTime()
-        view.stepDisplayLink(at: outTs + 0.16)
+        let outTrans = try XCTUnwrap(view.controller.activeHierarchyTransition)
+        // Step past both zoom-out morph and post-landing cell highlight pulse -> 0% idle!
+        view.stepDisplayLink(at: outTrans.startTime + outTrans.duration + 0.80)
+        XCTAssertFalse(view.controller.isAnimatingHierarchyTransition)
+        XCTAssertFalse(view.controller.isAnimatingLandingPulse)
         XCTAssertFalse(view.controller.isAnimatingCamera)
         XCTAssertFalse(view.isDisplayLinkActive)
 

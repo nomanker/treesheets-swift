@@ -284,6 +284,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             || (prevConfig != nextConfiguration)
             || (lastAppliedDocumentRevision != nextDocument.revision)
             || (lastAppliedRevisionToken != nextConfiguration.revisionToken)
+            || (controller.lastKnownViewPath != nextDocument.doc.view)
 
         guard needsUpdate else { return }
 
@@ -414,7 +415,11 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
 
     private var shouldRunDisplayLink: Bool {
         guard window != nil else { return false }
-        return controller.isAnimatingCamera || controller.isEdgeAutoScrolling || shouldBlinkCaret
+        return controller.isAnimatingCamera
+            || controller.isAnimatingHierarchyTransition
+            || controller.isAnimatingLandingPulse
+            || controller.isEdgeAutoScrolling
+            || shouldBlinkCaret
     }
 
     private func updateDisplayLinkState() {
@@ -493,13 +498,28 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         guard let drawable = mLayer.nextDrawable() else {
             return
         }
-        renderer.render(scene: scene, to: drawable)
+        if let trans = controller.activeHierarchyTransition {
+            renderer.renderTransition(
+                transitionToken: trans.token,
+                outgoingScene: trans.outgoingScene,
+                incomingScene: scene,
+                frame: trans.currentFrame,
+                direction: trans.direction,
+                to: drawable
+            )
+            // Ensure DisplayLink is active immediately if a transition was initiated inside buildRenderScene.
+            updateDisplayLinkState()
+        } else {
+            renderer.invalidateTransitionCache()
+            renderer.render(scene: scene, to: drawable)
+        }
         renderedFrameCount += 1
         lastAppliedDocumentRevision = document.revision
     }
 
-    /// Renders the exact current interactive scene (including active IME composition underline, caret,
-    /// stationary photo resize preview, or drag drop indicator) to an offscreen `CGImage`.
+    /// Renders the exact current interactive scene (including active 120Hz hierarchy transitions,
+    /// IME composition underline, caret, stationary photo resize preview, or drag drop indicator)
+    /// to an offscreen `CGImage`.
     public func renderOffscreenImage() throws -> CGImage {
         syncBackingLayerMetrics()
         guard let renderer else {
@@ -507,6 +527,14 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         }
         let effectiveCaretVisible = shouldBlinkCaret ? caretVisible : true
         let scene = controller.buildRenderScene(caretVisible: effectiveCaretVisible)
+        if let trans = controller.activeHierarchyTransition {
+            return try renderer.renderTransitionOffscreen(
+                outgoingScene: trans.outgoingScene,
+                incomingScene: scene,
+                frame: trans.currentFrame,
+                direction: trans.direction
+            )
+        }
         return try renderer.renderOffscreen(scene: scene)
     }
 

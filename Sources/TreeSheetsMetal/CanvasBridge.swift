@@ -55,6 +55,10 @@ public struct CanvasHostConfiguration: Equatable {
     public var defaultColumnWidth: Int
     public var isFocusedPane: Bool
     public var revisionToken: Int
+    /// Active `HierarchyTransitionPlugin` identifier (default: `"heroZoom"`).
+    public var hierarchyTransitionPluginID: String
+    /// Whether interactive 120Hz hierarchy transition animations are active (disable for deterministic snapshot rendering).
+    public var animationsEnabled: Bool
 
     public init(
         viewOptions: ViewOptions = ViewOptions(),
@@ -65,7 +69,9 @@ public struct CanvasHostConfiguration: Equatable {
         defaultJPEG: Bool = false,
         defaultColumnWidth: Int = 80,
         isFocusedPane: Bool = true,
-        revisionToken: Int = 0
+        revisionToken: Int = 0,
+        hierarchyTransitionPluginID: String = HeroZoomMorphTransitionPlugin.pluginID,
+        animationsEnabled: Bool = true
     ) {
         self.viewOptions = viewOptions
         self.zoomWheel = zoomWheel
@@ -76,6 +82,8 @@ public struct CanvasHostConfiguration: Equatable {
         self.defaultColumnWidth = defaultColumnWidth
         self.isFocusedPane = isFocusedPane
         self.revisionToken = revisionToken
+        self.hierarchyTransitionPluginID = hierarchyTransitionPluginID
+        self.animationsEnabled = animationsEnabled
     }
 }
 

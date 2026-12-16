@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import TreeSheetsCore
+import TreeSheetsMetal
 
 /// Builds and dynamically validates the complete native macOS `NSMenu` bar aligned 1:1 with upstream TreeSheets (`menus.ts` & `tsframe.h`).
 /// Top-level hierarchy: `TreeSheets`, `File`, `Edit`, `Search`, `View`, `Options`, `Script`, `Program`, `Window`, `Help`.
@@ -425,6 +426,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
         if Self.checkableCommands.contains(cmd)
             || cmd.hasPrefix("ROUND")
+            || cmd.hasPrefix("transition:")
             || Self.isBorderSpacingCommand(cmd)
             || TreeSheetsEditCommands.cellTypeCommands.contains(cmd)
             || cmd.hasPrefix("AUTOEXPORT_")
@@ -494,6 +496,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                 || cmd.hasPrefix("example:")
                 || cmd.hasPrefix("template:")
                 || cmd.hasPrefix("recent:")
+                || cmd.hasPrefix("transition:")
                 || cmd.hasPrefix("lang:")
         }
 
@@ -1145,6 +1148,12 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
         menu.addItem(item("Zoom In", command: "ZOOMIN"))
         menu.addItem(item("Zoom Out", command: "ZOOMOUT"))
+        menu.addItem(submenuItem(
+            "Hierarchy Transition",
+            items: HierarchyTransitionRegistry.shared.allPlugins.map {
+                item($0.displayName, command: "transition:\($0.id)")
+            }
+        ))
         menu.addItem(.separator())
 
         menu.addItem(item("Increase Base Font Size", command: "INCFONTSIZE"))

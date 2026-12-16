@@ -122,6 +122,9 @@ public struct CanvasRenderScene: Sendable {
     public var dragIndicator: DragDropIndicator?
     public var canvasBackground: UInt32
     public var inverted: Bool
+    /// Optional post-zoom-out landing pulse rect (in document coordinates) highlighting the exited cell.
+    public var landingPulseRect: CGRect?
+    public var landingPulseOpacity: Float
 
     public init(
         sheet: Sheet,
@@ -141,7 +144,9 @@ public struct CanvasRenderScene: Sendable {
         picturePreview: PictureResizePreview? = nil,
         dragIndicator: DragDropIndicator? = nil,
         canvasBackground: UInt32? = nil,
-        inverted: Bool = false
+        inverted: Bool = false,
+        landingPulseRect: CGRect? = nil,
+        landingPulseOpacity: Float = 0.0
     ) {
         self.sheet = sheet
         self.layoutRoot = layoutRoot
@@ -161,6 +166,8 @@ public struct CanvasRenderScene: Sendable {
         self.dragIndicator = dragIndicator
         self.canvasBackground = canvasBackground ?? sheet.root.background
         self.inverted = inverted
+        self.landingPulseRect = landingPulseRect
+        self.landingPulseOpacity = landingPulseOpacity
     }
 }
 
@@ -202,6 +209,7 @@ public final class TreeSheetsMetalRenderer {
 
     private final class FrameBufferSlot {
         let uniformBuffer: MTLBuffer
+        let transitionUniformBuffer: MTLBuffer
         var sdfBuffer: MTLBuffer?
         var sdfCapacity: Int = 0
         var glyphBuffer: MTLBuffer?
@@ -213,11 +221,17 @@ public final class TreeSheetsMetalRenderer {
             guard let uBuf = device.makeBuffer(
                 length: MemoryLayout<MetalUniforms>.stride,
                 options: .storageModeShared
+            ),
+            let tBuf = device.makeBuffer(
+                length: MemoryLayout<TransitionCompositeUniforms>.stride,
+                options: .storageModeShared
             ) else {
                 throw TreeSheetsMetalError.textureCreationFailed
             }
             uBuf.label = "TreeSheets.Uniforms.\(index)"
+            tBuf.label = "TreeSheets.TransitionUniforms.\(index)"
             self.uniformBuffer = uBuf
+            self.transitionUniformBuffer = tBuf
         }
 
         func uploadSDF(_ items: [SDFRectInstance], device: MTLDevice) -> MTLBuffer? {
@@ -353,8 +367,12 @@ public final class TreeSheetsMetalRenderer {
 
     private let frameSemaphore = DispatchSemaphore(value: ringBufferCount)
     private var ringSlots: [FrameBufferSlot] = []
+    private let outgoingTransitionSlot: FrameBufferSlot
     private var ringCursor: Int = 0
     private var cachedOffscreenTexture: MTLTexture? = nil
+    private var transitionOutgoingTexture: MTLTexture? = nil
+    private var transitionIncomingTexture: MTLTexture? = nil
+    private var cachedOutgoingTransitionToken: UUID? = nil
     private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     public private(set) var lastRenderStats: RenderFrameStats = RenderFrameStats()
@@ -371,6 +389,7 @@ public final class TreeSheetsMetalRenderer {
         self.pipelines = try TreeSheetsMetalPipelines(device: dev, pixelFormat: pixelFormat)
         self.glyphAtlas = try TreeSheetsGlyphAtlas(device: dev)
         self.imageCache = TreeSheetsImageTextureCache(device: dev, commandQueue: queue)
+        self.outgoingTransitionSlot = try FrameBufferSlot(device: dev, index: 99)
         for i in 0..<Self.ringBufferCount {
             self.ringSlots.append(try FrameBufferSlot(device: dev, index: i))
         }
@@ -430,6 +449,300 @@ public final class TreeSheetsMetalRenderer {
         )
         cmdBuf.present(drawable)
         cmdBuf.commit()
+    }
+
+    // MARK: - 120Hz GPU Hierarchy Transition Compositing
+
+    private func acquireTransitionTexture(
+        slot: inout MTLTexture?,
+        pixelW: Int,
+        pixelH: Int,
+        label: String
+    ) throws -> MTLTexture {
+        if let existing = slot,
+           existing.width == pixelW,
+           existing.height == pixelH {
+            return existing
+        }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: pixelW,
+            height: pixelH,
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        guard let tex = device.makeTexture(descriptor: desc) else {
+            throw TreeSheetsMetalError.textureCreationFailed
+        }
+        tex.label = "\(label).\(pixelW)x\(pixelH)"
+        slot = tex
+        return tex
+    }
+
+    public func invalidateTransitionCache() {
+        cachedOutgoingTransitionToken = nil
+    }
+
+    private func transitionBackdropRGBA(for scene: CanvasRenderScene) -> SIMD4<Float> {
+        let base = rgba(scene.canvasBackground, alpha: 1.0)
+        if scene.inverted {
+            return SIMD4<Float>(1.0 - base.x, 1.0 - base.y, 1.0 - base.z, 1.0)
+        }
+        return base
+    }
+
+    private func transitionFocusRingRGBA(for scene: CanvasRenderScene) -> SIMD4<Float> {
+        // Crisp macOS system accent blue (brightened slightly on dark/inverted canvases for clear contrast).
+        scene.inverted
+            ? SIMD4<Float>(0.32, 0.68, 1.0, 0.95)
+            : SIMD4<Float>(0.08, 0.48, 0.96, 0.92)
+    }
+
+    private func encodeTransitionCompositePass(
+        outgoingTexture: MTLTexture,
+        incomingTexture: MTLTexture,
+        incomingScene: CanvasRenderScene,
+        frame: HierarchyTransitionFrame,
+        direction: HierarchyTransitionDirection,
+        slot: FrameBufferSlot,
+        targetTexture: MTLTexture,
+        commandBuffer: MTLCommandBuffer
+    ) {
+        let backdrop = transitionBackdropRGBA(for: incomingScene)
+        var uniforms = TransitionCompositeUniforms(
+            viewportSize: incomingScene.viewportSize,
+            contentsScale: incomingScene.contentsScale,
+            frame: frame,
+            incomingOnTop: direction != .zoomOut,
+            focusRingColor: transitionFocusRingRGBA(for: incomingScene),
+            backdropColor: backdrop
+        )
+        memcpy(
+            slot.transitionUniformBuffer.contents(),
+            &uniforms,
+            MemoryLayout<TransitionCompositeUniforms>.stride
+        )
+
+        let rpd = MTLRenderPassDescriptor()
+        rpd.colorAttachments[0].texture = targetTexture
+        rpd.colorAttachments[0].loadAction = .clear
+        rpd.colorAttachments[0].storeAction = .store
+        rpd.colorAttachments[0].clearColor = MTLClearColor(
+            red: Double(backdrop.x),
+            green: Double(backdrop.y),
+            blue: Double(backdrop.z),
+            alpha: 1.0
+        )
+
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return }
+        encoder.label = "TreeSheets.HierarchyTransitionComposite"
+        encoder.setRenderPipelineState(pipelines.transitionPipeline)
+        encoder.setVertexBuffer(slot.transitionUniformBuffer, offset: 0, index: 0)
+        encoder.setFragmentBuffer(slot.transitionUniformBuffer, offset: 0, index: 0)
+        encoder.setFragmentTexture(outgoingTexture, index: 0)
+        encoder.setFragmentTexture(incomingTexture, index: 1)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.endEncoding()
+    }
+
+    /// Renders a 120Hz Metal GPU composited hierarchy transition frame directly to `drawable`.
+    /// The outgoing level is rendered once into a private GPU texture on the transition's first frame
+    /// and reused across all subsequent 120Hz frames with zero CPU readback.
+    public func renderTransition(
+        transitionToken: UUID,
+        outgoingScene: CanvasRenderScene,
+        incomingScene: CanvasRenderScene,
+        frame: HierarchyTransitionFrame,
+        direction: HierarchyTransitionDirection,
+        to drawable: CAMetalDrawable
+    ) {
+        let pixelW = max(1, drawable.texture.width)
+        let pixelH = max(1, drawable.texture.height)
+        guard let outTex = try? acquireTransitionTexture(
+            slot: &transitionOutgoingTexture,
+            pixelW: pixelW,
+            pixelH: pixelH,
+            label: "TreeSheets.TransitionOutgoing"
+        ),
+        let inTex = try? acquireTransitionTexture(
+            slot: &transitionIncomingTexture,
+            pixelW: pixelW,
+            pixelH: pixelH,
+            label: "TreeSheets.TransitionIncoming"
+        ) else {
+            render(scene: incomingScene, to: drawable)
+            return
+        }
+
+        frameSemaphore.wait()
+        let slotIndex = ringCursor
+        ringCursor = (ringCursor + 1) % Self.ringBufferCount
+        let slot = ringSlots[slotIndex]
+
+        let tPrepareStart = CACurrentMediaTime()
+        let needsOutgoingCapture = (cachedOutgoingTransitionToken != transitionToken)
+        let preparedOutgoing: PreparedFrame? = needsOutgoingCapture ? (try? buildPreparedFrame(for: outgoingScene)) : nil
+        guard let preparedIncoming = try? buildPreparedFrame(for: incomingScene),
+              let cmdBuf = commandQueue.makeCommandBuffer() else {
+            frameSemaphore.signal()
+            return
+        }
+        let cpuPrepareMs = (CACurrentMediaTime() - tPrepareStart) * 1000.0
+        lastRenderStats = RenderFrameStats(
+            cpuPrepareMs: cpuPrepareMs,
+            gpuExecutionMs: lastRenderStats.gpuExecutionMs,
+            sdfInstanceCount: preparedIncoming.sdfInstances.count,
+            glyphQuadCount: preparedIncoming.glyphInstances.count,
+            imageQuadCount: preparedIncoming.imageInstances.count,
+            drawBatchCount: preparedIncoming.batches.count + 1
+        )
+        cmdBuf.label = "TreeSheets.HierarchyTransitionFrame"
+        let sem = frameSemaphore
+        cmdBuf.addCompletedHandler { _ in
+            sem.signal()
+        }
+
+        if let preparedOutgoing {
+            encodeRenderPass(
+                scene: outgoingScene,
+                prepared: preparedOutgoing,
+                slot: outgoingTransitionSlot,
+                targetTexture: outTex,
+                commandBuffer: cmdBuf
+            )
+            cachedOutgoingTransitionToken = transitionToken
+        }
+
+        encodeRenderPass(
+            scene: incomingScene,
+            prepared: preparedIncoming,
+            slot: slot,
+            targetTexture: inTex,
+            commandBuffer: cmdBuf
+        )
+
+        encodeTransitionCompositePass(
+            outgoingTexture: outTex,
+            incomingTexture: inTex,
+            incomingScene: incomingScene,
+            frame: frame,
+            direction: direction,
+            slot: slot,
+            targetTexture: drawable.texture,
+            commandBuffer: cmdBuf
+        )
+
+        cmdBuf.present(drawable)
+        cmdBuf.commit()
+    }
+
+    /// Offscreen GPU transition renderer for deterministic pixel-level Metal tests.
+    public func renderTransitionOffscreen(
+        outgoingScene: CanvasRenderScene,
+        incomingScene: CanvasRenderScene,
+        frame: HierarchyTransitionFrame,
+        direction: HierarchyTransitionDirection
+    ) throws -> CGImage {
+        let pixelW = max(1, Int(ceil(incomingScene.viewportSize.width * incomingScene.contentsScale)))
+        let pixelH = max(1, Int(ceil(incomingScene.viewportSize.height * incomingScene.contentsScale)))
+        let outTex = try acquireTransitionTexture(
+            slot: &transitionOutgoingTexture,
+            pixelW: pixelW,
+            pixelH: pixelH,
+            label: "TreeSheets.OffscreenTransitionOutgoing"
+        )
+        let inTex = try acquireTransitionTexture(
+            slot: &transitionIncomingTexture,
+            pixelW: pixelW,
+            pixelH: pixelH,
+            label: "TreeSheets.OffscreenTransitionIncoming"
+        )
+        let finalTex = try acquireOffscreenTexture(pixelW: pixelW, pixelH: pixelH)
+
+        let preparedOut = try buildPreparedFrame(for: outgoingScene)
+        let preparedIn = try buildPreparedFrame(for: incomingScene)
+
+        frameSemaphore.wait()
+        let slotIndex = ringCursor
+        ringCursor = (ringCursor + 1) % Self.ringBufferCount
+        let slot = ringSlots[slotIndex]
+        defer { frameSemaphore.signal() }
+
+        guard let cmdBuf = commandQueue.makeCommandBuffer() else {
+            throw TreeSheetsMetalError.commandQueueCreationFailed
+        }
+        cmdBuf.label = "TreeSheets.OffscreenTransitionFrame"
+
+        encodeRenderPass(
+            scene: outgoingScene,
+            prepared: preparedOut,
+            slot: outgoingTransitionSlot,
+            targetTexture: outTex,
+            commandBuffer: cmdBuf
+        )
+        encodeRenderPass(
+            scene: incomingScene,
+            prepared: preparedIn,
+            slot: slot,
+            targetTexture: inTex,
+            commandBuffer: cmdBuf
+        )
+        encodeTransitionCompositePass(
+            outgoingTexture: outTex,
+            incomingTexture: inTex,
+            incomingScene: incomingScene,
+            frame: frame,
+            direction: direction,
+            slot: slot,
+            targetTexture: finalTex,
+            commandBuffer: cmdBuf
+        )
+
+        cmdBuf.commit()
+        cmdBuf.waitUntilCompleted()
+        cachedOutgoingTransitionToken = nil
+
+        let stride = pixelW * 4
+        let totalBytes = stride * pixelH
+        guard let rawPtr = malloc(totalBytes) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        finalTex.getBytes(
+            rawPtr,
+            bytesPerRow: stride,
+            from: MTLRegionMake2D(0, 0, pixelW, pixelH),
+            mipmapLevel: 0
+        )
+        guard let cfData = CFDataCreateWithBytesNoCopy(
+            kCFAllocatorDefault,
+            rawPtr.assumingMemoryBound(to: UInt8.self),
+            totalBytes,
+            kCFAllocatorMalloc
+        ) else {
+            free(rawPtr)
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        guard let provider = CGDataProvider(data: cfData) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        let bitmapInfo = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        guard let cgImage = CGImage(
+            width: pixelW,
+            height: pixelH,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: stride,
+            space: srgbColorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        ) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        return cgImage
     }
 
     // MARK: - Offscreen CGImage & PNG Export / GPU Pixel Testing
@@ -1144,6 +1457,25 @@ public final class TreeSheetsMetalRenderer {
 
         // Interactive badge hover highlights (`upstream/src/document.h:1746-1752`) — drawn after selections so hovered
         // fold/checkbox/note badges stay clearly highlighted even on the selected cell.
+        if let pulseRect = scene.landingPulseRect, !pulseRect.isEmpty, scene.landingPulseOpacity > 0.005 {
+            let alpha = min(1.0, max(0.0, scene.landingPulseOpacity))
+            let accent = SIMD4<Float>(0.08, 0.48, 0.96, alpha)
+            let fill = SIMD4<Float>(0.08, 0.48, 0.96, alpha * 0.14)
+            let shadow = SIMD4<Float>(0.08, 0.48, 0.96, alpha * 0.35)
+            frame.addSDF(
+                SDFRectInstance(
+                    rect: simdRect(pulseRect.insetBy(dx: -2.0, dy: -2.0)),
+                    fillColor: fill,
+                    strokeColor: accent,
+                    shadowColor: shadow,
+                    cornerRadius: 5.0,
+                    strokeWidth: 2.5,
+                    shadowBlur: 7.0,
+                    shadowOffsetY: 0.0
+                )
+            )
+        }
+
         let systemHighlight = SIMD4<Float>(0.0, 0.40, 0.80, 96.0 / 255.0)
         if let foldRect = scene.hoverFoldIconRect, !foldRect.isEmpty {
             frame.addSDF(

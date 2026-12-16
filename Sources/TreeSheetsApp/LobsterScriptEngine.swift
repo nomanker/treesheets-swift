@@ -4092,6 +4092,7 @@ final class AgentSocketServer {
             "defaultColumnWidth": workbench.settings.defaultColumnWidth,
             "printScaleWidthPixels": doc.printing.scaleWidthPixels,
             "roundness": workbench.settings.viewOptions.roundness,
+            "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,
             "tags": doc.doc.tags.map(\.name),

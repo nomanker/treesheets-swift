@@ -314,6 +314,14 @@ private struct NotebookPaneView: View {
                             }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if !workbench.launchConfig.headless {
+                            HierarchyOrientationHUD(
+                                workbench: workbench,
+                                localization: workbench.localization,
+                                document: doc
+                            )
+                        }
                     } else {
                         WorkbenchPalette.surface
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

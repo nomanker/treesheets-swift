@@ -78,6 +78,16 @@ struct ToolbarView: View {
                 }
                 .accessibilityHidden(true)
 
+                if let activeDepth = doc?.doc.view.count, activeDepth > 0 {
+                    Text("L\(activeDepth)")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(WorkbenchPalette.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(WorkbenchPalette.accent.opacity(0.12), in: Capsule())
+                        .accessibilityLabel(localization.tr("Level %d").replacingOccurrences(of: "%d", with: "\(activeDepth)"))
+                }
+
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 3) {

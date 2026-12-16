@@ -176,6 +176,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var filterUnion: Bool = false
     var defaultJPEG: Bool = false
     var flatCopy: Bool = false
+    /// Active `HierarchyTransitionPlugin` ID (`"heroZoom"`, `"spatialDepth"`, `"crossfade"`, `"none"`, or custom plugin ID).
+    var hierarchyTransitionPluginID: String = HeroZoomMorphTransitionPlugin.pluginID
     var cellColor: UInt32 = 0xffffff
     var textColor: UInt32 = 0x000000
     var borderColor: UInt32 = 0xa0a0a0
@@ -365,6 +367,9 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
             if let n = dict["roundness"] as? NSNumber, n.doubleValue.isFinite {
                 result.viewOptions.roundness = max(0.0, min(6.0, n.doubleValue))
             }
+        }
+        if let s = strVal("hierarchyTransitionPluginID"), !s.isEmpty {
+            result.hierarchyTransitionPluginID = s
         }
         result.viewOptions.search = ""
         return result
@@ -1280,7 +1285,9 @@ final class WorkbenchState: ObservableObject {
             defaultJPEG: settings.defaultJPEG,
             defaultColumnWidth: settings.defaultColumnWidth,
             isFocusedPane: doc.id == activeDocument?.id,
-            revisionToken: revisionToken
+            revisionToken: revisionToken,
+            hierarchyTransitionPluginID: settings.hierarchyTransitionPluginID,
+            animationsEnabled: !launchConfig.headless
         )
     }
 
@@ -4515,6 +4522,10 @@ final class WorkbenchState: ObservableObject {
         if id.hasPrefix("ROUND"), let n = Int(id.dropFirst(5)) {
             return Int(p.viewOptions.roundness) == n
         }
+        if id.hasPrefix("transition:") {
+            let pluginID = String(id.dropFirst("transition:".count))
+            return p.hierarchyTransitionPluginID == pluginID
+        }
         if id.hasPrefix("lang:") {
             let code = String(id.dropFirst(5))
             if code.isEmpty || p.languagePreference.isEmpty {
@@ -6114,6 +6125,11 @@ final class WorkbenchState: ObservableObject {
         default:
             if id.hasPrefix("ROUND"), let r = Int(id.dropFirst(5)), (0...6).contains(r) {
                 settings.viewOptions.roundness = Double(r)
+            } else if id.hasPrefix("transition:") {
+                let pluginID = String(id.dropFirst("transition:".count))
+                let plugin = HierarchyTransitionRegistry.shared.plugin(for: pluginID)
+                settings.hierarchyTransitionPluginID = plugin.id
+                statusMessage = "\(localization.tr("Hierarchy Transition")): \(localization.tr(plugin.displayName))"
             } else {
                 didToggle = false
             }

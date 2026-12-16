@@ -217,8 +217,33 @@ public final class CanvasInteractionController {
     private var lastObservedCentered: Bool
     private var lastObservedScaled: Bool
 
+    public struct ActiveHierarchyTransition {
+        public let token: UUID
+        public let pluginID: String
+        public let direction: HierarchyTransitionDirection
+        public let fromView: CellPath
+        public let toView: CellPath
+        public let outgoingScene: CanvasRenderScene
+        public let sourceRect: CGRect
+        public let targetRect: CGRect
+        public let startTime: CFTimeInterval
+        public let duration: TimeInterval
+        public var currentFrame: HierarchyTransitionFrame
+    }
+
+    public struct LandingCellPulse {
+        public let cellPath: CellPath
+        public let startTime: CFTimeInterval
+        public let duration: TimeInterval
+        public var opacity: Float
+    }
+
     private var cameraTransition: CameraTransition? = nil
     private var lastTransitionCamera: CanvasCamera? = nil
+
+    public private(set) var activeHierarchyTransition: ActiveHierarchyTransition? = nil
+    public private(set) var landingPulse: LandingCellPulse? = nil
+    private var lastStableSceneSnapshot: (docID: String, viewPath: CellPath, scene: CanvasRenderScene)? = nil
 
     private var pinchTicks: Double = 0.0
     private var wheelTicks: Double = 0.0
@@ -261,8 +286,20 @@ public final class CanvasInteractionController {
         CGPoint(x: overscrollX, y: overscrollY)
     }
 
+    public var lastKnownViewPath: CellPath {
+        lastObservedViewPath
+    }
+
     public var isAnimatingCamera: Bool {
         cameraTransition != nil
+    }
+
+    public var isAnimatingHierarchyTransition: Bool {
+        activeHierarchyTransition != nil
+    }
+
+    public var isAnimatingLandingPulse: Bool {
+        landingPulse != nil
     }
 
     public var isEdgeAutoScrolling: Bool {
@@ -297,7 +334,15 @@ public final class CanvasInteractionController {
             cancelActiveDrag(restoreSelection: false)
             imeState = nil
             hoveredPath = nil
+            activeHierarchyTransition = nil
+            landingPulse = nil
+            lastStableSceneSnapshot = nil
         }
+
+        let previousViewPath = lastObservedViewPath
+        let previousSnapshot = (!docChanged && lastStableSceneSnapshot?.docID == nextDocument.id && lastStableSceneSnapshot?.viewPath == previousViewPath)
+            ? lastStableSceneSnapshot
+            : nil
 
         self.document = nextDocument
         self.configuration = nextConfiguration
@@ -338,7 +383,18 @@ public final class CanvasInteractionController {
         lastObservedSelection = nextDocument.doc.selection
         lastReconciledSelection = nextDocument.doc.selection
 
-        if (selectionChanged || (viewChanged && !docChanged)) && !docChanged && !isDraggingSelectionOrPhoto {
+        if viewChanged && !docChanged {
+            if !isDraggingSelectionOrPhoto {
+                revealSelection(animated: false)
+            }
+            if let prev = previousSnapshot {
+                startHierarchyTransition(
+                    fromView: previousViewPath,
+                    outgoingScene: prev.scene,
+                    toView: nextDocument.doc.view
+                )
+            }
+        } else if selectionChanged && !docChanged && !isDraggingSelectionOrPhoto {
             revealSelection(animated: true)
         }
     }
@@ -504,6 +560,18 @@ public final class CanvasInteractionController {
     }
 
     public func buildRenderScene(caretVisible: Bool) -> CanvasRenderScene {
+        // Detect direct `document.doc.view` changes (e.g. standalone canvas key commands) before building scene.
+        if let snap = lastStableSceneSnapshot,
+           snap.docID == document.id,
+           snap.viewPath != document.doc.view,
+           activeHierarchyTransition == nil {
+            let oldView = snap.viewPath
+            currentViewportKey = ViewportStateKey(documentID: document.id, viewPath: document.doc.view)
+            lastObservedViewPath = document.doc.view
+            recomputeTargetCamera(clampScroll: true)
+            startHierarchyTransition(fromView: oldView, outgoingScene: snap.scene, toView: document.doc.view)
+        }
+
         let layoutRoot = currentLayout()
         let displaySheet = currentDisplaySheet()
 
@@ -514,7 +582,16 @@ public final class CanvasInteractionController {
             effectiveExtras = document.extraSelections
         }
 
-        return CanvasRenderScene(
+        var pulseRect: CGRect? = nil
+        var pulseOpacity: Float = 0.0
+        if let pulse = landingPulse,
+           pulse.opacity > 0.005,
+           let pulseBox = TreeSheetsLayout.box(for: pulse.cellPath, in: layoutRoot) {
+            pulseRect = pulseBox.frame
+            pulseOpacity = pulse.opacity
+        }
+
+        let scene = CanvasRenderScene(
             sheet: displaySheet,
             layoutRoot: layoutRoot,
             options: configuration.viewOptions,
@@ -532,8 +609,146 @@ public final class CanvasInteractionController {
             picturePreview: picturePreview,
             dragIndicator: dragIndicator ?? externalDragIndicator,
             canvasBackground: displaySheet.root.background,
+            inverted: configuration.inverted,
+            landingPulseRect: pulseRect,
+            landingPulseOpacity: pulseOpacity
+        )
+
+        if activeHierarchyTransition == nil {
+            lastStableSceneSnapshot = (document.id, document.doc.view, scene)
+        }
+        return scene
+    }
+
+    // MARK: - 120Hz Hierarchy Transition Lifecycle
+
+    private func visibleContentRectInViewport(for scene: CanvasRenderScene) -> CGRect {
+        let vpRect = CGRect(origin: .zero, size: scene.viewportSize)
+        let docRect = scene.camera.documentToScreen(scene.layoutRoot.frame)
+        let clipped = docRect.intersection(vpRect)
+        if !clipped.isNull && clipped.width >= 16.0 && clipped.height >= 16.0 {
+            return clipped
+        }
+        return vpRect
+    }
+
+    /// Starts a GPU-composited hierarchy transition using the active `HierarchyTransitionPlugin`.
+    public func startHierarchyTransition(
+        fromView: CellPath,
+        outgoingScene: CanvasRenderScene,
+        toView: CellPath,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        guard fromView != toView else { return }
+        // Clear stale snapshot immediately so post-transition `buildRenderScene` records the new view
+        // cleanly instead of thinking `doc.view` changed a second time!
+        lastStableSceneSnapshot = nil
+        guard configuration.animationsEnabled else {
+            activeHierarchyTransition = nil
+            landingPulse = nil
+            return
+        }
+
+        let plugin = HierarchyTransitionRegistry.shared.resolvedPlugin(
+            for: configuration.hierarchyTransitionPluginID
+        )
+        let direction: HierarchyTransitionDirection
+        if toView.count > fromView.count && toView.starts(with: fromView) {
+            direction = .zoomIn
+        } else if fromView.count > toView.count && fromView.starts(with: toView) {
+            direction = .zoomOut
+        } else {
+            direction = .lateral
+        }
+
+        let incomingLayout = currentLayout()
+        let incomingScenePreview = CanvasRenderScene(
+            sheet: currentDisplaySheet(),
+            layoutRoot: incomingLayout,
+            options: configuration.viewOptions,
+            viewportSize: viewportSize,
+            contentsScale: contentsScale,
+            camera: targetCamera,
+            canvasBackground: document.doc.root.background,
             inverted: configuration.inverted
         )
+
+        let sourceRect: CGRect
+        let targetRect: CGRect
+        var landingPath: CellPath? = nil
+
+        switch direction {
+        case .zoomIn:
+            if let heroBox = TreeSheetsLayout.box(for: toView, in: outgoingScene.layoutRoot) {
+                sourceRect = outgoingScene.camera.documentToScreen(heroBox.frame)
+            } else {
+                sourceRect = visibleContentRectInViewport(for: outgoingScene)
+            }
+            targetRect = visibleContentRectInViewport(for: incomingScenePreview)
+
+        case .zoomOut:
+            sourceRect = visibleContentRectInViewport(for: outgoingScene)
+            if let exitedBox = TreeSheetsLayout.box(for: fromView, in: incomingLayout) {
+                targetRect = targetCamera.documentToScreen(exitedBox.frame)
+                landingPath = fromView
+            } else {
+                targetRect = visibleContentRectInViewport(for: incomingScenePreview)
+            }
+
+        case .lateral:
+            sourceRect = visibleContentRectInViewport(for: outgoingScene)
+            targetRect = visibleContentRectInViewport(for: incomingScenePreview)
+            if let onePath = document.onePath {
+                landingPath = onePath
+            }
+        }
+
+        guard plugin.defaultDuration > 0.001 else {
+            activeHierarchyTransition = nil
+            if let lp = landingPath {
+                landingPulse = LandingCellPulse(cellPath: lp, startTime: now, duration: 0.36, opacity: 1.0)
+            } else {
+                landingPulse = nil
+            }
+            return
+        }
+
+        stopCameraAnimationImmediately()
+        let initialFrame = plugin.evaluate(
+            progress: 0.0,
+            direction: direction,
+            sourceRect: sourceRect,
+            targetRect: targetRect,
+            viewportSize: viewportSize
+        )
+        activeHierarchyTransition = ActiveHierarchyTransition(
+            token: UUID(),
+            pluginID: plugin.id,
+            direction: direction,
+            fromView: fromView,
+            toView: toView,
+            outgoingScene: outgoingScene,
+            sourceRect: sourceRect,
+            targetRect: targetRect,
+            startTime: now,
+            duration: plugin.defaultDuration,
+            currentFrame: initialFrame
+        )
+        if let lp = landingPath {
+            landingPulse = LandingCellPulse(
+                cellPath: lp,
+                startTime: now + plugin.defaultDuration * 0.72,
+                duration: 0.42,
+                opacity: 0.0
+            )
+        } else {
+            landingPulse = nil
+        }
+    }
+
+    public func cancelHierarchyTransition() {
+        activeHierarchyTransition = nil
+        landingPulse = nil
     }
 
     // MARK: - Camera Geometry, Centering, Fit-Scaling & Transitions
@@ -800,6 +1015,8 @@ public final class CanvasInteractionController {
         document.finish()
 
         let dir = steps > 0 ? 1 : -1
+        let initialView = document.doc.view
+        let initialOutgoingScene = buildRenderScene(caretVisible: false)
         var anyZoomed = false
         var lastStepAnchored = false
 
@@ -908,7 +1125,16 @@ public final class CanvasInteractionController {
             revealSelection(animated: false)
         }
 
-        if animated {
+        let resolvedPlugin = HierarchyTransitionRegistry.shared.resolvedPlugin(
+            for: configuration.hierarchyTransitionPluginID
+        )
+        if animated && configuration.animationsEnabled && resolvedPlugin.defaultDuration > 0.001 {
+            startHierarchyTransition(
+                fromView: initialView,
+                outgoingScene: initialOutgoingScene,
+                toView: document.doc.view
+            )
+        } else if animated && configuration.animationsEnabled && configuration.hierarchyTransitionPluginID != InstantTransitionPlugin.pluginID {
             let scaleFactor = dir > 0 ? 0.78 : 1.28
             let startZoom = max(0.05, min(64.0, targetCamera.zoom * scaleFactor))
             let ratio = startZoom / max(1e-6, targetCamera.zoom)
@@ -922,6 +1148,7 @@ public final class CanvasInteractionController {
             beginCameraTransition(from: startCam, to: targetCamera)
         } else {
             stopCameraAnimationImmediately()
+            activeHierarchyTransition = nil
         }
 
         return true
@@ -1105,6 +1332,44 @@ public final class CanvasInteractionController {
                 let zoom = trans.from.zoom + (trans.to.zoom - trans.from.zoom) * t
                 lastTransitionCamera = CanvasCamera(panX: panX, panY: panY, zoom: zoom)
                 didChange = true
+            }
+        }
+
+        if var hTrans = activeHierarchyTransition {
+            let elapsed = max(0.0, timestamp - hTrans.startTime)
+            let u = min(1.0, elapsed / max(0.001, hTrans.duration))
+            if u >= 1.0 {
+                activeHierarchyTransition = nil
+                didChange = true
+            } else {
+                let plugin = HierarchyTransitionRegistry.shared.plugin(for: hTrans.pluginID)
+                hTrans.currentFrame = plugin.evaluate(
+                    progress: u,
+                    direction: hTrans.direction,
+                    sourceRect: hTrans.sourceRect,
+                    targetRect: hTrans.targetRect,
+                    viewportSize: viewportSize
+                )
+                activeHierarchyTransition = hTrans
+                didChange = true
+            }
+        }
+
+        if var pulse = landingPulse {
+            let elapsed = timestamp - pulse.startTime
+            if elapsed >= pulse.duration {
+                landingPulse = nil
+                didChange = true
+            } else if elapsed >= 0.0 {
+                let u = elapsed / max(0.001, pulse.duration)
+                // Smooth rise + gentle exponential settle so the exited cell unmistakably catches your eye.
+                let env = sin(min(1.0, u / 0.28) * Double.pi * 0.5) * pow(1.0 - u, 1.8)
+                pulse.opacity = Float(max(0.0, min(1.0, env)))
+                landingPulse = pulse
+                didChange = true
+            } else {
+                pulse.opacity = 0.0
+                landingPulse = pulse
             }
         }
 

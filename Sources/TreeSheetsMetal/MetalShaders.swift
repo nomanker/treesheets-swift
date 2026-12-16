@@ -102,6 +102,66 @@ public struct ImageQuadInstance: Sendable {
     }
 }
 
+/// 16-byte SIMD4-aligned uniforms for the 120Hz Metal hierarchy transition compositor pass.
+public struct TransitionCompositeUniforms: Sendable {
+    /// `(viewportWidthPoints, viewportHeightPoints, outgoingDim, incomingOnTopFlag)`
+    public var viewportAndFlags: SIMD4<Float>
+    /// `(scale, offsetXPoints, offsetYPoints, opacity)`
+    public var outgoingTransform: SIMD4<Float>
+    /// `(scale, offsetXPoints, offsetYPoints, opacity)`
+    public var incomingTransform: SIMD4<Float>
+    /// `(x, y, w, h)` in viewport points.
+    public var focusRingRect: SIMD4<Float>
+    /// `(cornerRadius, strokeWidth, opacity, contentsScale)`
+    public var focusRingStyle: SIMD4<Float>
+    /// Straight RGBA color for the animated hero focus ring.
+    public var focusRingColor: SIMD4<Float>
+    /// Straight RGBA backdrop color behind transformed layers.
+    public var backdropColor: SIMD4<Float>
+
+    public init(
+        viewportSize: CGSize,
+        contentsScale: CGFloat,
+        frame: HierarchyTransitionFrame,
+        incomingOnTop: Bool,
+        focusRingColor: SIMD4<Float>,
+        backdropColor: SIMD4<Float>
+    ) {
+        self.viewportAndFlags = SIMD4<Float>(
+            Float(max(1.0, viewportSize.width)),
+            Float(max(1.0, viewportSize.height)),
+            frame.outgoingDim,
+            incomingOnTop ? 1.0 : 0.0
+        )
+        self.outgoingTransform = SIMD4<Float>(
+            frame.outgoingScale,
+            frame.outgoingOffset.x,
+            frame.outgoingOffset.y,
+            frame.outgoingOpacity
+        )
+        self.incomingTransform = SIMD4<Float>(
+            frame.incomingScale,
+            frame.incomingOffset.x,
+            frame.incomingOffset.y,
+            frame.incomingOpacity
+        )
+        self.focusRingRect = SIMD4<Float>(
+            Float(frame.focusRingRect.origin.x),
+            Float(frame.focusRingRect.origin.y),
+            Float(frame.focusRingRect.width),
+            Float(frame.focusRingRect.height)
+        )
+        self.focusRingStyle = SIMD4<Float>(
+            frame.focusRingCornerRadius,
+            frame.focusRingStrokeWidth,
+            frame.focusRingOpacity,
+            Float(max(1.0, contentsScale))
+        )
+        self.focusRingColor = focusRingColor
+        self.backdropColor = backdropColor
+    }
+}
+
 // MARK: - Runtime Metal Pipeline Compilation
 
 public enum TreeSheetsMetalError: LocalizedError {
@@ -132,6 +192,7 @@ public struct TreeSheetsMetalPipelines {
     public let monoGlyphPipeline: MTLRenderPipelineState
     public let colorGlyphPipeline: MTLRenderPipelineState
     public let imagePipeline: MTLRenderPipelineState
+    public let transitionPipeline: MTLRenderPipelineState
 
     public init(device: MTLDevice, pixelFormat: MTLPixelFormat = .bgra8Unorm) throws {
         let options = MTLCompileOptions()
@@ -190,6 +251,11 @@ public struct TreeSheetsMetalPipelines {
             vertexName: "ts_image_vertex",
             fragmentName: "ts_image_fragment",
             label: "TreeSheets.ImageQuadPipeline"
+        )
+        self.transitionPipeline = try makePipeline(
+            vertexName: "ts_transition_vertex",
+            fragmentName: "ts_transition_fragment",
+            label: "TreeSheets.HierarchyTransitionPipeline"
         )
     }
 }
@@ -534,6 +600,129 @@ public enum TreeSheetsMetalShaders {
             clipCov = 1.0 - smoothstep(-0.5 * in.pxSize, 0.5 * in.pxSize, d);
         }
         return premulTexel * (clipCov * in.opacity);
+    }
+
+    // =========================================================================
+    // 4. 120Hz Hierarchy Transition Compositor (Dual-Layer Morph + Focus Ring)
+    // =========================================================================
+
+    struct TransitionCompositeUniforms {
+        float4 viewportAndFlags;   // (vw, vh, outgoingDim, incomingOnTopFlag)
+        float4 outgoingTransform;  // (scale, offsetX, offsetY, opacity)
+        float4 incomingTransform;  // (scale, offsetX, offsetY, opacity)
+        float4 focusRingRect;      // (x, y, w, h) in viewport points
+        float4 focusRingStyle;     // (cornerRadius, strokeWidth, opacity, contentsScale)
+        float4 focusRingColor;     // straight RGBA
+        float4 backdropColor;      // straight RGBA
+    };
+
+    struct TransitionVaryings {
+        float4 position [[position]];
+        float2 viewPos; // top-left viewport points
+    };
+
+    vertex TransitionVaryings ts_transition_vertex(
+        uint vid [[vertex_id]],
+        constant TransitionCompositeUniforms &u [[buffer(0)]]
+    ) {
+        float2 c = quadCorner(vid);
+        TransitionVaryings out;
+        out.position = float4(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+        out.viewPos = c * u.viewportAndFlags.xy;
+        return out;
+    }
+
+    static inline float4 sampleTransformedLayer(
+        texture2d<float> tex,
+        sampler s,
+        float2 viewPos,
+        float2 viewportSize,
+        float4 transform,
+        float dimAmount
+    ) {
+        float scale = max(1e-4, transform.x);
+        float2 offset = transform.yz;
+        float opacity = clamp(transform.w, 0.0, 1.0);
+        if (opacity <= 0.001) {
+            return float4(0.0);
+        }
+        float2 srcPos = (viewPos - offset) / scale;
+        float2 uv = srcPos / max(float2(1.0), viewportSize);
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+            return float4(0.0);
+        }
+        // Soft 1.5pt edge feather when layer shrinks inside the viewport so edges stay crisp & silky.
+        float2 edgeDist = min(srcPos, viewportSize - srcPos);
+        float edgeMask = smoothstep(0.0, 1.5, min(edgeDist.x, edgeDist.y));
+        float4 sampled = tex.sample(s, uv);
+        if (dimAmount > 0.001) {
+            sampled.rgb *= (1.0 - clamp(dimAmount, 0.0, 0.85));
+        }
+        return sampled * (opacity * edgeMask);
+    }
+
+    fragment float4 ts_transition_fragment(
+        TransitionVaryings in [[stage_in]],
+        constant TransitionCompositeUniforms &u [[buffer(0)]],
+        texture2d<float> outgoingTex [[texture(0)]],
+        texture2d<float> incomingTex [[texture(1)]]
+    ) {
+        constexpr sampler layerSampler(
+            mag_filter::linear,
+            min_filter::linear,
+            address::clamp_to_edge
+        );
+
+        float2 vp = u.viewportAndFlags.xy;
+        float4 acc = float4(u.backdropColor.rgb, 1.0);
+
+        float4 outLayer = sampleTransformedLayer(
+            outgoingTex,
+            layerSampler,
+            in.viewPos,
+            vp,
+            u.outgoingTransform,
+            u.viewportAndFlags.z
+        );
+        float4 inLayer = sampleTransformedLayer(
+            incomingTex,
+            layerSampler,
+            in.viewPos,
+            vp,
+            u.incomingTransform,
+            0.0
+        );
+
+        if (u.viewportAndFlags.w > 0.5) {
+            // Zoom In / Lateral: incoming hero layer expands smoothly ON TOP of outgoing parent.
+            acc = outLayer + acc * (1.0 - outLayer.a);
+            acc = inLayer + acc * (1.0 - inLayer.a);
+        } else {
+            // Zoom Out: outgoing deep level shrinks cleanly INTO its exact slot on top of incoming parent.
+            acc = inLayer + acc * (1.0 - inLayer.a);
+            acc = outLayer + acc * (1.0 - outLayer.a);
+        }
+
+        // Animated translucent spatial focus ring tracing sourceRect -> targetRect.
+        float ringOpacity = clamp(u.focusRingStyle.z, 0.0, 1.0);
+        if (ringOpacity > 0.001 && u.focusRingRect.z > 1.0 && u.focusRingRect.w > 1.0) {
+            float2 center = u.focusRingRect.xy + 0.5 * u.focusRingRect.zw;
+            float2 halfSize = 0.5 * u.focusRingRect.zw;
+            float radius = clamp(u.focusRingStyle.x, 0.0, min(halfSize.x, halfSize.y));
+            float strokeW = max(1.0, u.focusRingStyle.y);
+            float px = 1.0 / max(1.0, u.focusRingStyle.w);
+            float d = sdRoundedBox(in.viewPos - center, halfSize, radius);
+
+            // Soft outer halo for spatial depth clarity
+            float halo = exp(-max(0.0, d) * 0.22) * (1.0 - smoothstep(-2.0, 0.0, d)) * 0.26;
+            float hw = 0.5 * strokeW;
+            float strokeCov = 1.0 - smoothstep(hw - 0.5 * px, hw + 0.5 * px, abs(d));
+            float a = clamp((strokeCov + halo) * ringOpacity * u.focusRingColor.a, 0.0, 1.0);
+            float4 ringPremul = float4(u.focusRingColor.rgb * a, a);
+            acc = ringPremul + acc * (1.0 - ringPremul.a);
+        }
+
+        return float4(acc.rgb, 1.0);
     }
     """#
 }
