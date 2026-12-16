@@ -52,14 +52,16 @@ final class Wave38HierarchyTransitionPluginTests: XCTestCase {
     func testPluginRegistryCustomRegistrationAndReduceMotionFallback() {
         let registry = HierarchyTransitionRegistry()
         let ids = registry.allPlugins.map(\.id)
-        XCTAssertEqual(ids, ["spatialGather", "heroZoom", "spatialDepth", "crossfade", "none"])
+        XCTAssertEqual(ids, ["spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"])
 
-        // Reduce motion maps animated gather/hero/spatial plugins to gentle crossfade, while keeping `none` instant.
+        // Reduce motion maps animated gather/hero/spatial/iris plugins to gentle crossfade, while keeping `none` instant.
         XCTAssertEqual(registry.resolvedPlugin(for: "spatialGather", reduceMotion: false).id, "spatialGather")
         XCTAssertEqual(registry.resolvedPlugin(for: "spatialGather", reduceMotion: true).id, "crossfade")
         XCTAssertEqual(registry.resolvedPlugin(for: "heroZoom", reduceMotion: false).id, "heroZoom")
         XCTAssertEqual(registry.resolvedPlugin(for: "heroZoom", reduceMotion: true).id, "crossfade")
         XCTAssertEqual(registry.resolvedPlugin(for: "spatialDepth", reduceMotion: true).id, "crossfade")
+        XCTAssertEqual(registry.resolvedPlugin(for: "radialIris", reduceMotion: false).id, "radialIris")
+        XCTAssertEqual(registry.resolvedPlugin(for: "radialIris", reduceMotion: true).id, "crossfade")
         XCTAssertEqual(registry.resolvedPlugin(for: "none", reduceMotion: true).id, "none")
 
         // Custom plugin registration & unregistration

@@ -1824,6 +1824,24 @@ final class AgentSocketServer {
             state["queuedFileDropCTSChoices"] = workbench.queuedFileDropCTSChoices.map(\.rawValue)
             return state
 
+        case "queueExternalConflictChoice":
+            if (args["clear"] as? Bool) == true {
+                workbench.clearQueuedExternalConflictChoices()
+            }
+            if let reload = args["reload"] as? Bool {
+                workbench.queueExternalConflictChoice(reload: reload)
+            } else if let choice = (args["choice"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                workbench.queueExternalConflictChoice(reload: choice == "yes" || choice == "reload" || choice == "true")
+            }
+            if let choices = args["choices"] as? [Bool] {
+                for c in choices {
+                    workbench.queueExternalConflictChoice(reload: c)
+                }
+            }
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["queuedExternalConflictChoices"] = workbench.queuedExternalConflictChoices
+            return state
+
         case "dropFiles":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
@@ -2961,6 +2979,8 @@ final class AgentSocketServer {
         case "dismissDialog":
             if case .openEncryptedPassword = workbench.activeDialog {
                 _ = workbench.cancelPendingEncryptedDialog()
+            } else if case .dirtyReloadConflict = workbench.activeDialog {
+                workbench.resolveActiveReloadConflict(reloadFromDisk: false)
             } else {
                 workbench.encryptedDialogErrorMessage = ""
                 workbench.activeDialog = nil
@@ -3755,8 +3775,10 @@ final class AgentSocketServer {
             ]
             switch dlg {
             case .dirtyReloadConflict(let docID, let url):
+                let prompt = workbench.externalReloadConflictPrompt(for: url)
                 info["documentID"] = docID
                 info["filePath"] = url.path
+                info["message"] = prompt.message
             case .openEncryptedPassword(let url, _, _, let isReload, let isRecoveredCopy, let asTemplate, _):
                 info["filePath"] = url.path
                 info["isReload"] = isReload
@@ -4083,6 +4105,10 @@ final class AgentSocketServer {
             "activeDialog": activeDialogDict,
             "dialogError": workbench.encryptedDialogErrorMessage,
             "queuedRecoveryChoices": workbench.queuedRecoveryChoices,
+            "isWaitingForExternalReloadConflictChoice": workbench.isWaitingForExternalReloadConflictChoice,
+            "queuedExternalConflictChoices": workbench.queuedExternalConflictChoices,
+            "lastExternalConflictTitle": workbench.lastExternalConflictPrompt?.title ?? NSNull(),
+            "lastExternalConflictMessage": workbench.lastExternalConflictPrompt?.message ?? NSNull(),
             "pendingSaveAs": workbench.hasPendingSaveAs,
             "filteredPaths": (doc.filtered ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
             "filteredRawPaths": (doc.filteredRaw ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
@@ -4094,6 +4120,11 @@ final class AgentSocketServer {
             "printScaleWidthPixels": doc.printing.scaleWidthPixels,
             "roundness": workbench.settings.viewOptions.roundness,
             "hierarchyTransitionPluginID": workbench.settings.hierarchyTransitionPluginID,
+            "pluginsDirectory": workbench.pluginsDirectoryURL().path,
+            "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
+            "loadedUserTransitionPlugins": HierarchyTransitionRegistry.shared.loadedUserPluginIDs,
+            "pluginLoadErrors": workbench.lastPluginLoadReport.errors,
+            "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,
             "tags": doc.doc.tags.map(\.name),

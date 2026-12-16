@@ -388,6 +388,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             populateTagsMenu(menu)
         case "DYNAMIC_SCRIPTS":
             populateScriptMenu(menu)
+        case "DYNAMIC_TRANSITIONS":
+            populateTransitionsMenu(menu)
         case "DYNAMIC_WINDOW":
             populateWindowMenu(menu)
         default:
@@ -491,7 +493,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
                     "HELP", "TUTORIAL", "HELP_OP_REF", "OPREF", "OPERATIONREFERENCE", "HELP_EXAMPLES",
                     "TUTORIALWEBPAGE", "SCRIPTREFERENCE", "CUSTKEY", "SETLANG", "SELECT_FONT",
                     "SET_FIXED_FONT", "COLORS", "DEFAULTMAXCOLWIDTH", "RESETPERSPECTIVE",
-                    "ADDSCRIPT"].contains(cmd)
+                    "ADDSCRIPT", "RELOADPLUGINS", "OPENPLUGINSFOLDER"].contains(cmd)
                 || Self.globalOptionToggleCommands.contains(cmd)
                 || cmd.hasPrefix("example:")
                 || cmd.hasPrefix("template:")
@@ -1148,12 +1150,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
         menu.addItem(item("Zoom In", command: "ZOOMIN"))
         menu.addItem(item("Zoom Out", command: "ZOOMOUT"))
-        menu.addItem(submenuItem(
-            "Hierarchy Transition",
-            items: HierarchyTransitionRegistry.shared.allPlugins.map {
-                item($0.displayName, command: "transition:\($0.id)")
-            }
-        ))
+        menu.addItem(submenuItem("Hierarchy Transition", items: [], dynamicIdentifier: "DYNAMIC_TRANSITIONS"))
         menu.addItem(.separator())
 
         menu.addItem(item("Increase Base Font Size", command: "INCFONTSIZE"))
@@ -1208,6 +1205,19 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
         root.submenu = menu
         return root
+    }
+
+    private func populateTransitionsMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for plugin in HierarchyTransitionRegistry.shared.allPlugins {
+            let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+            let mi = item(plugin.displayName, command: "transition:\(plugin.id)", verbatimTitle: !isBuiltIn)
+            mi.toolTip = plugin.descriptionText
+            menu.addItem(mi)
+        }
+        menu.addItem(.separator())
+        menu.addItem(item("Reload Plugins", command: "RELOADPLUGINS"))
+        menu.addItem(item("Open Plugins Folder…", command: "OPENPLUGINSFOLDER"))
     }
 
     // MARK: - 6. `Options` Menu (`tsframe.h` lines 740–844)

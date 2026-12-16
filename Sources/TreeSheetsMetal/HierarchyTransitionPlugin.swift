@@ -636,7 +636,179 @@ public struct SpatialDepthTransitionPlugin: HierarchyTransitionPlugin {
     }
 }
 
-/// 3. Minimal-motion Gentle Crossfade plugin (also used automatically when macOS Reduce Motion is active).
+/// 3. Built-in showcase runtime-compiled `.metal` shader plugin:
+/// Circular aperture / iris spotlight centered on the hero cell's `focusRingRect` at 120Hz.
+public struct RadialIrisTransitionPlugin: HierarchyTransitionPlugin {
+    public static let pluginID = "radialIris"
+    public let id = RadialIrisTransitionPlugin.pluginID
+    public let displayName = "Radial Spotlight Iris"
+    public let descriptionText = "Silky circular aperture spotlight expanding from or closing onto the hero cell at 120Hz."
+    public let defaultDuration: TimeInterval = 0.34
+    public let customFragmentFunctionName: String = "ts_radial_iris_transition_fragment"
+    public var customFragmentShaderSource: String? { Self.fragmentShaderMSL }
+
+    public init() {}
+
+    public static let fragmentShaderMSL: String = #"""
+    fragment float4 ts_radial_iris_transition_fragment(
+        TransitionVaryings in [[stage_in]],
+        constant TransitionCompositeUniforms &u [[buffer(0)]],
+        texture2d<float> outgoingTex [[texture(0)]],
+        texture2d<float> incomingTex [[texture(1)]]
+    ) {
+        constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+        float2 vp = max(float2(1.0), u.viewportAndFlags.xy);
+        float4 backdrop = float4(u.backdropColor.rgb, 1.0);
+
+        float t = clamp(u.timing.x, 0.0, 1.0);
+        float e = clamp(u.timing.y, 0.0, 1.0);
+        bool isZoomIn = (u.viewportAndFlags.w > 0.5);
+
+        float2 irisCenter = u.focusRingRect.xy + 0.5 * u.focusRingRect.zw;
+        float dist = length(in.viewPos - irisCenter);
+        float maxR = max(
+            max(length(irisCenter - float2(0.0, 0.0)), length(irisCenter - float2(vp.x, 0.0))),
+            max(length(irisCenter - float2(0.0, vp.y)), length(irisCenter - vp))
+        );
+        float minR = max(8.0, 0.32 * min(u.focusRingRect.z, u.focusRingRect.w));
+        float feather = max(14.0, 0.045 * maxR);
+
+        float4 outLayer = sampleTransformedLayer(outgoingTex, s, in.viewPos, vp, u.outgoingTransform, 0.0);
+        float4 inLayer = sampleTransformedLayer(incomingTex, s, in.viewPos, vp, u.incomingTransform, 0.0);
+        float3 outRGB = outLayer.rgb + backdrop.rgb * (1.0 - outLayer.a);
+        float3 inRGB = inLayer.rgb + backdrop.rgb * (1.0 - inLayer.a);
+
+        float radius;
+        float3 composited;
+        if (isZoomIn) {
+            radius = mix(minR, maxR * 1.14, e);
+            float insideIris = 1.0 - smoothstep(radius - feather, radius + feather, dist);
+            float revealFade = smoothstep(0.0, 0.12, t);
+            float mask = clamp(insideIris * revealFade, 0.0, 1.0);
+            float dimOutside = clamp(u.viewportAndFlags.z, 0.0, 0.65) * (1.0 - mask);
+            float3 dimmedOut = outRGB * (1.0 - dimOutside);
+            composited = mix(dimmedOut, inRGB, mask);
+        } else {
+            radius = mix(maxR * 1.14, minR, e);
+            float insideIris = 1.0 - smoothstep(radius - feather, radius + feather, dist);
+            float closeFade = 1.0 - smoothstep(0.84, 1.0, t);
+            float mask = clamp(insideIris * closeFade, 0.0, 1.0);
+            float outsideVignette = 0.14 * sin(3.14159265 * t) * (1.0 - mask);
+            float3 parentBase = inRGB * (1.0 - outsideVignette);
+            composited = mix(parentBase, outRGB, mask);
+        }
+
+        // Luminous circular aperture rim gliding smoothly around the spotlight frontier
+        float rimWidth = max(3.5, 0.012 * maxR);
+        float rimGlow = exp(-pow((dist - radius) / rimWidth, 2.0));
+        float rimEnvelope = sin(3.14159265 * t);
+        float rimAlpha = clamp(rimGlow * rimEnvelope * 0.58 * u.focusRingColor.a, 0.0, 0.85);
+        composited = mix(composited, u.focusRingColor.rgb, rimAlpha);
+
+        return float4(clamp(composited, 0.0, 1.0), 1.0);
+    }
+    """#
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect rawSource: CGRect,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize
+    ) -> HierarchyTransitionFrame {
+        let t = TransitionMath.clamp01(progress)
+        let e = TransitionMath.criticallyDampedSpring(t, omega: 6.0)
+        let src = TransitionMath.sanitizedRect(rawSource, viewportSize: viewportSize)
+        let dst = TransitionMath.sanitizedRect(rawTarget, viewportSize: viewportSize)
+        let focusRect = TransitionMath.lerpRect(src, dst, e)
+
+        switch direction {
+        case .zoomIn:
+            let outgoing = TransitionMath.pivotScaleTransform(
+                scale: TransitionMath.lerp(1.0, 1.16, e),
+                fromPivot: CGPoint(x: src.midX, y: src.midY),
+                toPivot: CGPoint(x: focusRect.midX, y: focusRect.midY)
+            )
+            let incoming = TransitionMath.pivotScaleTransform(
+                scale: TransitionMath.lerp(0.88, 1.0, e),
+                fromPivot: CGPoint(x: dst.midX, y: dst.midY),
+                toPivot: CGPoint(x: focusRect.midX, y: focusRect.midY)
+            )
+            return HierarchyTransitionFrame(
+                progress: t,
+                easedProgress: e,
+                outgoingScale: outgoing.scale,
+                outgoingOffset: outgoing.offset,
+                outgoingOpacity: Float(1.0 - TransitionMath.smoothstep(0.88, 1.0, t)),
+                outgoingDim: Float(0.24 * sin(Double.pi * t)),
+                incomingScale: incoming.scale,
+                incomingOffset: incoming.offset,
+                incomingOpacity: 1.0,
+                focusRingRect: focusRect,
+                focusRingOpacity: Float(sin(Double.pi * t) * 0.85),
+                focusRingCornerRadius: Float(TransitionMath.lerp(6.0, 12.0, e)),
+                focusRingStrokeWidth: 2.5
+            )
+
+        case .zoomOut:
+            let outgoing = TransitionMath.pivotScaleTransform(
+                scale: TransitionMath.lerp(1.0, 0.84, e),
+                fromPivot: CGPoint(x: src.midX, y: src.midY),
+                toPivot: CGPoint(x: focusRect.midX, y: focusRect.midY)
+            )
+            let incoming = TransitionMath.pivotScaleTransform(
+                scale: TransitionMath.lerp(1.12, 1.0, e),
+                fromPivot: CGPoint(x: dst.midX, y: dst.midY),
+                toPivot: CGPoint(x: focusRect.midX, y: focusRect.midY)
+            )
+            return HierarchyTransitionFrame(
+                progress: t,
+                easedProgress: e,
+                outgoingScale: outgoing.scale,
+                outgoingOffset: outgoing.offset,
+                outgoingOpacity: Float(1.0 - TransitionMath.smoothstep(0.84, 1.0, t)),
+                outgoingDim: 0.0,
+                incomingScale: incoming.scale,
+                incomingOffset: incoming.offset,
+                incomingOpacity: 1.0,
+                focusRingRect: focusRect,
+                focusRingOpacity: Float(sin(Double.pi * t) * 0.85),
+                focusRingCornerRadius: Float(TransitionMath.lerp(12.0, 6.0, e)),
+                focusRingStrokeWidth: 2.5
+            )
+
+        case .lateral:
+            let center = CGPoint(x: viewportSize.width * 0.5, y: viewportSize.height * 0.5)
+            let outgoing = TransitionMath.pivotScaleTransform(
+                scale: TransitionMath.lerp(1.0, 0.96, e),
+                fromPivot: center,
+                toPivot: center
+            )
+            let incoming = TransitionMath.pivotScaleTransform(
+                scale: TransitionMath.lerp(1.04, 1.0, e),
+                fromPivot: center,
+                toPivot: center
+            )
+            return HierarchyTransitionFrame(
+                progress: t,
+                easedProgress: e,
+                outgoingScale: outgoing.scale,
+                outgoingOffset: outgoing.offset,
+                outgoingOpacity: Float(1.0 - e),
+                outgoingDim: Float(0.12 * sin(Double.pi * t)),
+                incomingScale: incoming.scale,
+                incomingOffset: incoming.offset,
+                incomingOpacity: 1.0,
+                focusRingRect: dst,
+                focusRingOpacity: Float(sin(Double.pi * t) * 0.65),
+                focusRingCornerRadius: 8.0,
+                focusRingStrokeWidth: 2.0
+            )
+        }
+    }
+}
+
+/// 4. Minimal-motion Gentle Crossfade plugin (also used automatically when macOS Reduce Motion is active).
 public struct CrossfadeTransitionPlugin: HierarchyTransitionPlugin {
     public static let pluginID = "crossfade"
     public let id = CrossfadeTransitionPlugin.pluginID
@@ -715,7 +887,7 @@ public struct InstantTransitionPlugin: HierarchyTransitionPlugin {
     }
 }
 
-/// 5. Ready-to-use runtime-compiled custom `.metal` fragment shader plugin for third-party / user transitions.
+/// 6. Ready-to-use runtime-compiled custom `.metal` fragment shader plugin for third-party / user transitions.
 public struct CustomMetalTransitionPlugin: HierarchyTransitionPlugin {
     public let id: String
     public let displayName: String
@@ -732,7 +904,7 @@ public struct CustomMetalTransitionPlugin: HierarchyTransitionPlugin {
         descriptionText: String = "Custom runtime-compiled Metal shader hierarchy transition.",
         defaultDuration: TimeInterval = 0.28,
         respectsReduceMotionByFallingBackToCrossfade: Bool = true,
-        fragmentShaderSource: String,
+        fragmentShaderSource: String?,
         fragmentFunctionName: String = "ts_custom_transition_fragment",
         basePlugin: any HierarchyTransitionPlugin = HeroZoomMorphTransitionPlugin()
     ) {
@@ -769,14 +941,26 @@ public struct CustomMetalTransitionPlugin: HierarchyTransitionPlugin {
 public final class HierarchyTransitionRegistry: @unchecked Sendable {
     public static let shared = HierarchyTransitionRegistry()
 
+    /// Protected built-in transition plugin IDs that user manifests can never overwrite.
+    public static let builtInPluginIDs: Set<String> = [
+        SpatialGatherTransitionPlugin.pluginID,
+        HeroZoomMorphTransitionPlugin.pluginID,
+        SpatialDepthTransitionPlugin.pluginID,
+        RadialIrisTransitionPlugin.pluginID,
+        CrossfadeTransitionPlugin.pluginID,
+        InstantTransitionPlugin.pluginID
+    ]
+
     private let lock = NSLock()
     private var orderedIDs: [String] = []
     private var pluginsByID: [String: any HierarchyTransitionPlugin] = [:]
+    private var userPluginIDs: Set<String> = []
 
     public init() {
         register(SpatialGatherTransitionPlugin())
         register(HeroZoomMorphTransitionPlugin())
         register(SpatialDepthTransitionPlugin())
+        register(RadialIrisTransitionPlugin())
         register(CrossfadeTransitionPlugin())
         register(InstantTransitionPlugin())
     }
@@ -790,11 +974,54 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
         pluginsByID[plugin.id] = plugin
     }
 
+    /// Registers a drop-in user plugin while strictly refusing to clobber built-in plugin IDs.
+    @discardableResult
+    public func registerUserPlugin(_ plugin: any HierarchyTransitionPlugin) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !Self.builtInPluginIDs.contains(plugin.id) else {
+            return false
+        }
+        if pluginsByID[plugin.id] == nil {
+            orderedIDs.append(plugin.id)
+        }
+        pluginsByID[plugin.id] = plugin
+        userPluginIDs.insert(plugin.id)
+        return true
+    }
+
     public func unregister(id: String) {
         lock.lock()
         defer { lock.unlock() }
         pluginsByID.removeValue(forKey: id)
         orderedIDs.removeAll { $0 == id }
+        userPluginIDs.remove(id)
+    }
+
+    /// Removes every user-loaded plugin previously registered via `registerUserPlugin(_:)`
+    /// while leaving all built-in plugins untouched.
+    public func unregisterUserPlugins() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !userPluginIDs.isEmpty else { return }
+        let toRemove = userPluginIDs
+        for id in toRemove {
+            pluginsByID.removeValue(forKey: id)
+        }
+        orderedIDs.removeAll { toRemove.contains($0) }
+        userPluginIDs.removeAll()
+    }
+
+    public var loadedUserPluginIDs: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return orderedIDs.filter { userPluginIDs.contains($0) }
+    }
+
+    public func contains(id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pluginsByID[id] != nil
     }
 
     public var allPlugins: [any HierarchyTransitionPlugin] {
@@ -819,5 +1046,342 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
             return plugin(for: CrossfadeTransitionPlugin.pluginID)
         }
         return base
+    }
+}
+
+// MARK: - TreeSheetsPluginKit: Drop-In User Plugins Directory Loader
+
+/// Structured result of scanning and loading user transition plugins from disk.
+public struct PluginLoadReport: Sendable, Equatable {
+    public let loadedIDs: [String]
+    public let errors: [String]
+
+    public init(loadedIDs: [String] = [], errors: [String] = []) {
+        self.loadedIDs = loadedIDs
+        self.errors = errors
+    }
+}
+
+/// JSON manifest schema for drop-in `*.tsplugin.json` / `plugin.json` hierarchy transition plugins.
+public struct TransitionPluginManifest: Codable, Sendable, Equatable {
+    public let id: String
+    public let displayName: String
+    public let description: String?
+    public let duration: Double?
+    public let basePreset: String?
+    public let shaderFile: String?
+    public let fragmentFunction: String?
+    public let respectsReduceMotion: Bool?
+
+    public init(
+        id: String,
+        displayName: String,
+        description: String? = nil,
+        duration: Double? = nil,
+        basePreset: String? = nil,
+        shaderFile: String? = nil,
+        fragmentFunction: String? = nil,
+        respectsReduceMotion: Bool? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.description = description
+        self.duration = duration
+        self.basePreset = basePreset
+        self.shaderFile = shaderFile
+        self.fragmentFunction = fragmentFunction
+        self.respectsReduceMotion = respectsReduceMotion
+    }
+}
+
+/// Scans a user `plugins/` directory for drop-in `*.tsplugin.json` (and `<subfolder>/manifest.tsplugin.json`
+/// or `<subfolder>/plugin.json`) transition plugin manifests and loads them safely into `HierarchyTransitionRegistry`.
+public enum HierarchyTransitionPluginLoader {
+    /// Concise template written to `<userDataDirectory>/plugins/README.txt` when opened by the user.
+    public static let readmeTemplate: String = """
+    TreeSheetsPluginKit — Drop-In Hierarchy Transition Plugins
+    ==========================================================
+
+    Place transition plugin manifests directly in this folder (`*.tsplugin.json`)
+    or inside a subfolder (`<plugin-folder>/manifest.tsplugin.json` or `plugin.json`).
+    Then choose `View > Hierarchy Transition > Reload Plugins` inside TreeSheets.
+
+    Example manifest (`my_radial_zoom.tsplugin.json`):
+    ```json
+    {
+      "id": "myRadialZoom",
+      "displayName": "My Radial Zoom",
+      "description": "Custom radial spotlight transition",
+      "duration": 0.34,
+      "basePreset": "spatialGather",
+      "shaderFile": "my_shader.metal",
+      "fragmentFunction": "ts_custom_transition_fragment"
+    }
+    ```
+
+    Available `basePreset` values:
+      - "spatialGather" (default)
+      - "heroZoom"
+      - "spatialDepth"
+      - "radialIris"
+      - "crossfade"
+      - "none"
+
+    Notes:
+      - Built-in plugin IDs cannot be overwritten by user plugins.
+      - `shaderFile` must reside inside the same plugin directory (no path traversal).
+      - Custom `.metal` files receive `TransitionVaryings`, `TransitionCompositeUniforms`,
+        `sdRoundedBox`, and `sampleTransformedLayer` automatically if `#include <metal_stdlib>`
+        is omitted.
+    """
+
+    /// Discovers manifest URLs deterministically inside `directory`:
+    /// - Top-level `*.tsplugin.json`
+    /// - Direct child subfolder `manifest.tsplugin.json`, `plugin.json`, or `*.tsplugin.json`
+    public static func discoverManifestURLs(in directory: URL) -> [URL] {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
+            return []
+        }
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        let sortedEntries = entries.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        var manifests: [URL] = []
+
+        for entry in sortedEntries {
+            var childIsDir: ObjCBool = false
+            guard fm.fileExists(atPath: entry.path, isDirectory: &childIsDir) else { continue }
+            if childIsDir.boolValue {
+                guard let subEntries = try? fm.contentsOfDirectory(
+                    at: entry,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                ) else {
+                    continue
+                }
+                let sortedSub = subEntries.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                for sub in sortedSub {
+                    var subIsDir: ObjCBool = false
+                    guard fm.fileExists(atPath: sub.path, isDirectory: &subIsDir), !subIsDir.boolValue else {
+                        continue
+                    }
+                    let lower = sub.lastPathComponent.lowercased()
+                    if lower == "manifest.tsplugin.json" || lower == "plugin.json" || lower.hasSuffix(".tsplugin.json") {
+                        manifests.append(sub.standardizedFileURL)
+                    }
+                }
+            } else {
+                let lower = entry.lastPathComponent.lowercased()
+                if lower.hasSuffix(".tsplugin.json") {
+                    manifests.append(entry.standardizedFileURL)
+                }
+            }
+        }
+        return manifests
+    }
+
+    /// Cleanly unloads previously loaded user plugins from `registry`, scans `directory`,
+    /// validates & registers all valid manifests, and returns a `PluginLoadReport`.
+    @discardableResult
+    public static func reload(
+        from directory: URL,
+        into registry: HierarchyTransitionRegistry = .shared
+    ) -> PluginLoadReport {
+        registry.unregisterUserPlugins()
+
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
+            return PluginLoadReport(loadedIDs: [], errors: [])
+        }
+
+        let manifestURLs = discoverManifestURLs(in: directory)
+        var loadedIDs: [String] = []
+        var seenUserIDs = Set<String>()
+        var errors: [String] = []
+
+        for manifestURL in manifestURLs {
+            let label = relativeLabel(for: manifestURL, under: directory)
+            let data: Data
+            do {
+                data = try Data(contentsOf: manifestURL)
+            } catch {
+                errors.append("\(label): unreadable manifest (\(error.localizedDescription))")
+                continue
+            }
+
+            let manifest: TransitionPluginManifest
+            do {
+                manifest = try JSONDecoder().decode(TransitionPluginManifest.self, from: data)
+            } catch {
+                errors.append("\(label): malformed JSON manifest (\(error.localizedDescription))")
+                continue
+            }
+
+            let pluginID = manifest.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pluginID.isEmpty else {
+                errors.append("\(label): plugin 'id' must not be empty.")
+                continue
+            }
+
+            let displayName = manifest.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !displayName.isEmpty else {
+                errors.append("\(label): plugin '\(pluginID)' must specify a non-empty 'displayName'.")
+                continue
+            }
+
+            guard !HierarchyTransitionRegistry.builtInPluginIDs.contains(pluginID) else {
+                errors.append("\(label): plugin ID '\(pluginID)' is reserved for a built-in transition plugin.")
+                continue
+            }
+
+            guard seenUserIDs.insert(pluginID).inserted else {
+                errors.append("\(label): duplicate user plugin ID '\(pluginID)'.")
+                continue
+            }
+
+            let basePlugin = resolveBasePreset(manifest.basePreset)
+            let duration: TimeInterval
+            if let rawDuration = manifest.duration {
+                guard rawDuration.isFinite && rawDuration >= 0.0 else {
+                    errors.append("\(label): plugin '\(pluginID)' has invalid duration '\(rawDuration)'.")
+                    continue
+                }
+                duration = min(5.0, rawDuration)
+            } else {
+                duration = basePlugin.defaultDuration
+            }
+
+            let fragmentFnName = (manifest.fragmentFunction?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 }
+                ?? "ts_custom_transition_fragment"
+
+            var shaderSource: String? = nil
+            if let rawShaderFile = manifest.shaderFile {
+                let shaderRel = rawShaderFile.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !shaderRel.isEmpty else {
+                    errors.append("\(label): plugin '\(pluginID)' has empty 'shaderFile'.")
+                    continue
+                }
+                switch resolveContainedShaderURL(relativeShaderFile: shaderRel, manifestURL: manifestURL) {
+                case .failure(let reason):
+                    errors.append("\(label): \(reason)")
+                    continue
+                case .success(let shaderURL):
+                    guard fm.isReadableFile(atPath: shaderURL.path) else {
+                        errors.append("\(label): shader file '\(shaderRel)' does not exist or is unreadable.")
+                        continue
+                    }
+                    do {
+                        let source = try String(contentsOf: shaderURL, encoding: .utf8)
+                        if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            errors.append("\(label): shader file '\(shaderRel)' is empty.")
+                            continue
+                        }
+                        shaderSource = source
+                    } catch {
+                        errors.append("\(label): failed reading shader file '\(shaderRel)' (\(error.localizedDescription)).")
+                        continue
+                    }
+                }
+            }
+
+            let descriptionText = manifest.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let plugin = CustomMetalTransitionPlugin(
+                id: pluginID,
+                displayName: displayName,
+                descriptionText: (descriptionText?.isEmpty == false)
+                    ? descriptionText!
+                    : "User drop-in transition plugin (\(label)).",
+                defaultDuration: duration,
+                respectsReduceMotionByFallingBackToCrossfade: manifest.respectsReduceMotion ?? true,
+                fragmentShaderSource: shaderSource,
+                fragmentFunctionName: fragmentFnName,
+                basePlugin: basePlugin
+            )
+
+            if registry.registerUserPlugin(plugin) {
+                loadedIDs.append(pluginID)
+            } else {
+                errors.append("\(label): refused to overwrite built-in plugin '\(pluginID)'.")
+            }
+        }
+
+        return PluginLoadReport(loadedIDs: loadedIDs, errors: errors)
+    }
+
+    private static func resolveBasePreset(_ presetID: String?) -> any HierarchyTransitionPlugin {
+        switch presetID?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case HeroZoomMorphTransitionPlugin.pluginID:
+            return HeroZoomMorphTransitionPlugin()
+        case SpatialDepthTransitionPlugin.pluginID:
+            return SpatialDepthTransitionPlugin()
+        case RadialIrisTransitionPlugin.pluginID:
+            return RadialIrisTransitionPlugin()
+        case CrossfadeTransitionPlugin.pluginID:
+            return CrossfadeTransitionPlugin()
+        case InstantTransitionPlugin.pluginID:
+            return InstantTransitionPlugin()
+        default:
+            return SpatialGatherTransitionPlugin()
+        }
+    }
+
+    private static func relativeLabel(for url: URL, under directory: URL) -> String {
+        let dirPath = directory.standardizedFileURL.path
+        let filePath = url.standardizedFileURL.path
+        let prefix = dirPath.hasSuffix("/") ? dirPath : dirPath + "/"
+        if filePath.hasPrefix(prefix) {
+            return String(filePath.dropFirst(prefix.count))
+        }
+        return url.lastPathComponent
+    }
+
+    private enum ShaderPathError: Error, CustomStringConvertible {
+        case invalid(String)
+
+        var description: String {
+            switch self {
+            case .invalid(let msg): return msg
+            }
+        }
+    }
+
+    /// Verifies that `relativeShaderFile` resolves strictly inside the plugin's directory via
+    /// both lexical `.standardizedFileURL` and symlink-resolved `.resolvingSymlinksInPath().standardizedFileURL`.
+    private static func resolveContainedShaderURL(
+        relativeShaderFile: String,
+        manifestURL: URL
+    ) -> Result<URL, ShaderPathError> {
+        if (relativeShaderFile as NSString).isAbsolutePath || relativeShaderFile.hasPrefix("/") || relativeShaderFile.hasPrefix("~") {
+            return .failure(.invalid("path traversal rejected: shaderFile '\(relativeShaderFile)' must be relative to the plugin directory."))
+        }
+
+        let pluginDirStd = manifestURL.deletingLastPathComponent().standardizedFileURL
+        let candidateStd = pluginDirStd.appendingPathComponent(relativeShaderFile).standardizedFileURL
+        guard isStrictlyInside(candidate: candidateStd, directory: pluginDirStd) else {
+            return .failure(.invalid("path traversal rejected: shaderFile '\(relativeShaderFile)' escapes plugin directory."))
+        }
+
+        let pluginDirReal = pluginDirStd.resolvingSymlinksInPath().standardizedFileURL
+        let candidateReal = candidateStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: candidateReal, directory: pluginDirReal) else {
+            return .failure(.invalid("path traversal rejected: symlinked shaderFile '\(relativeShaderFile)' escapes plugin directory."))
+        }
+
+        return .success(candidateStd)
+    }
+
+    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
+        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        let candPath = candidate.path
+        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
     }
 }

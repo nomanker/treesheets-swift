@@ -629,7 +629,7 @@ enum WorkbenchDialog: Identifiable {
             let base = localization.tr("Run Lobster code")
             let trimmed = initialFile.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? base : "\(base) - \(trimmed)"
-        case .dirtyReloadConflict: return localization.tr("External File Modification")
+        case .dirtyReloadConflict: return localization.tr("File modification conflict!")
         case .about: return localization.tr("About TreeSheets")
         }
     }
@@ -1032,6 +1032,19 @@ final class WorkbenchState: ObservableObject {
     var queuedRecoveryChoices: [String] = []
     /// Scripted 3-choice `"TSFF"` file paste/drop choices dequeued in `handleDroppedFiles` for deterministic headless testing.
     var queuedFileDropCTSChoices: [FileDropCTSChoice] = []
+    /// Scripted Yes/No external file modification conflict choices (`true` = discard & reload, `false` = keep local edits)
+    /// dequeued in `performAutoReloadCheck()` / `RELOAD` for deterministic headless testing (`upstream/src/tsframe.h:2188-2206`).
+    var queuedExternalConflictChoices: [Bool] = []
+    /// Re-entrancy guard matching C++ `watcherwaitingforuser` (`upstream/src/tsframe.h:2173, 2201-2204`).
+    private(set) var isWaitingForExternalReloadConflictChoice: Bool = false
+    /// Records the most recent localized conflict prompt title & body for diagnostics and headless tests.
+    private(set) var lastExternalConflictPrompt: (title: String, message: String)? = nil
+    /// Optional plugins directory override for isolated testing (defaults to `<userDataDirectory>/plugins/`).
+    var pluginsDirectoryOverride: URL? = nil
+    /// Most recent `HierarchyTransitionPluginLoader.reload` report.
+    private(set) var lastPluginLoadReport: PluginLoadReport = PluginLoadReport()
+    /// Records the last plugins folder opened by `OPENPLUGINSFOLDER` (for headless test verification).
+    private(set) var lastOpenedPluginsFolderURL: URL? = nil
     /// Optional docs directory override for deterministic `TUTORIALWEBPAGE` / `SCRIPTREFERENCE` testing.
     var docsDirectoryOverride: URL? = nil
     /// Last help document URL resolved by `TUTORIALWEBPAGE` or `SCRIPTREFERENCE`.
@@ -1122,6 +1135,23 @@ final class WorkbenchState: ObservableObject {
         queuedFileDropCTSChoices.removeAll()
     }
 
+    func queueExternalConflictChoice(reload: Bool) {
+        queuedExternalConflictChoices.append(reload)
+    }
+
+    func clearQueuedExternalConflictChoices() {
+        queuedExternalConflictChoices.removeAll()
+    }
+
+    /// Formats the exact C++ `OnFileSystemEvent` conflict prompt title & body (`upstream/src/tsframe.h:2198-2203`).
+    func externalReloadConflictPrompt(for fileURL: URL) -> (title: String, message: String) {
+        let title = localization.tr("File modification conflict!")
+        let message = localization.tr(
+            "%s\nhas been modified on disk by another program / computer:\nWould you like to discard your changes and re-load from disk?"
+        ).replacingOccurrences(of: "%s", with: fileURL.path)
+        return (title, message)
+    }
+
     /// Returns `true` if the file at `url` begins with the 4-byte TreeSheets binary magic `"TSFF"` (`upstream/src/document.h:4251-4253`).
     nonisolated static func hasTSFFMagic(at url: URL) -> Bool {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
@@ -1140,6 +1170,7 @@ final class WorkbenchState: ObservableObject {
         ensureDirectories()
         loadPreferences()
         resolvedLocalization.setLanguage(settings.languagePreference)
+        _ = reloadUserTransitionPlugins(emitStatus: false)
         globalHotKeyController.onTrigger = { [weak self] in
             self?.toggleWindowViaGlobalHotKey()
         }
@@ -1560,6 +1591,67 @@ final class WorkbenchState: ObservableObject {
 
     private var templatesDirectoryURL: URL {
         launchConfig.userDataDirectory.appendingPathComponent("templates", isDirectory: true)
+    }
+
+    func pluginsDirectoryURL() -> URL {
+        (pluginsDirectoryOverride ?? launchConfig.userDataDirectory.appendingPathComponent("plugins", isDirectory: true))
+            .standardizedFileURL
+    }
+
+    /// Scans `<userDataDirectory>/plugins/` (or override), unloads removed user plugins,
+    /// registers valid drop-in `.tsplugin.json` + `.metal` plugins, and refreshes macOS menus.
+    @discardableResult
+    func reloadUserTransitionPlugins(emitStatus: Bool = true) -> PluginLoadReport {
+        let report = HierarchyTransitionPluginLoader.reload(
+            from: pluginsDirectoryURL(),
+            into: HierarchyTransitionRegistry.shared
+        )
+        lastPluginLoadReport = report
+        if !HierarchyTransitionRegistry.shared.contains(id: settings.hierarchyTransitionPluginID) {
+            settings.hierarchyTransitionPluginID = SpatialGatherTransitionPlugin.pluginID
+        }
+        rebuildMenus?()
+        if emitStatus {
+            if !report.errors.isEmpty {
+                let template = localization.tr("Loaded %d transition plugin(s) (%d error(s)).")
+                let formatted = Self.replaceFormatInts(template, [report.loadedIDs.count, report.errors.count])
+                statusMessage = "\(formatted) \(report.errors.first ?? "")"
+            } else if report.loadedIDs.isEmpty {
+                statusMessage = localization.tr("No user transition plugins found.")
+            } else {
+                let template = localization.tr("Loaded %d transition plugin(s).")
+                statusMessage = Self.replaceFormatInts(template, [report.loadedIDs.count])
+            }
+            bumpRevision()
+        }
+        return report
+    }
+
+    /// Ensures `<userDataDirectory>/plugins/` exists with a concise `README.txt` template and opens it in Finder.
+    func openPluginsFolder() {
+        let dir = pluginsDirectoryURL()
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let readmeURL = dir.appendingPathComponent("README.txt")
+        if !fm.fileExists(atPath: readmeURL.path) {
+            try? Data(HierarchyTransitionPluginLoader.readmeTemplate.utf8).write(to: readmeURL, options: .atomic)
+        }
+        lastOpenedPluginsFolderURL = dir
+        if !launchConfig.headless {
+            NSWorkspace.shared.open(dir)
+        }
+        statusMessage = localization.tr("Plugins folder: %s").replacingOccurrences(of: "%s", with: dir.path)
+        bumpRevision()
+    }
+
+    private static func replaceFormatInts(_ template: String, _ values: [Int]) -> String {
+        var result = template
+        for val in values {
+            if let range = result.range(of: "%d") {
+                result.replaceSubrange(range, with: String(val))
+            }
+        }
+        return result
     }
 
     private func ensureDirectories() {
@@ -2220,7 +2312,11 @@ final class WorkbenchState: ObservableObject {
     }
 
     func performAutoReloadCheck() {
-        guard settings.autoReloadFiles, activeDialog == nil else { return }
+        guard settings.autoReloadFiles,
+              !isWaitingForExternalReloadConflictChoice,
+              activeDialog == nil else {
+            return
+        }
         var checkedClusters = Set<String>()
         for doc in documents {
             let cluster = linkedClusterID(for: doc.id)
@@ -2243,6 +2339,17 @@ final class WorkbenchState: ObservableObject {
             if doc.dirty {
                 guard !pendingConflictPaths.contains(canonicalPath) else { continue }
                 pendingConflictPaths.insert(canonicalPath)
+                isWaitingForExternalReloadConflictChoice = true
+                lastExternalConflictPrompt = externalReloadConflictPrompt(for: fileURL)
+                if !queuedExternalConflictChoices.isEmpty {
+                    let shouldReload = queuedExternalConflictChoices.removeFirst()
+                    resolveDirtyReloadConflict(
+                        documentID: doc.id,
+                        fileURL: fileURL,
+                        reloadFromDisk: shouldReload
+                    )
+                    continue
+                }
                 activeDialog = .dirtyReloadConflict(documentID: doc.id, fileURL: fileURL)
                 bumpRevision()
                 break
@@ -2262,6 +2369,7 @@ final class WorkbenchState: ObservableObject {
         let canonicalPath = Self.canonicalFileURL(fileURL).path
         pendingConflictPaths.remove(canonicalPath)
         pendingConflictPaths.remove(fileURL.standardizedFileURL.path)
+        isWaitingForExternalReloadConflictChoice = false
         if case .dirtyReloadConflict(let activeID, _) = activeDialog, activeID == documentID {
             activeDialog = nil
         }
@@ -5427,6 +5535,12 @@ final class WorkbenchState: ObservableObject {
         case "FULLSCREEN":
             toggleFullScreen()
             return
+        case "RELOADPLUGINS":
+            _ = reloadUserTransitionPlugins(emitStatus: true)
+            return
+        case "OPENPLUGINSFOLDER":
+            openPluginsFolder()
+            return
         default:
             break
         }
@@ -5457,7 +5571,14 @@ final class WorkbenchState: ObservableObject {
             }
             let digest = Self.sha256Hex(diskData)
             if doc.dirty {
-                activeDialog = .dirtyReloadConflict(documentID: doc.id, fileURL: fileURL)
+                isWaitingForExternalReloadConflictChoice = true
+                lastExternalConflictPrompt = externalReloadConflictPrompt(for: fileURL)
+                if !queuedExternalConflictChoices.isEmpty {
+                    let shouldReload = queuedExternalConflictChoices.removeFirst()
+                    resolveDirtyReloadConflict(documentID: doc.id, fileURL: fileURL, reloadFromDisk: shouldReload)
+                } else {
+                    activeDialog = .dirtyReloadConflict(documentID: doc.id, fileURL: fileURL)
+                }
             } else {
                 reloadDocumentFromDisk(doc, fileURL: fileURL, diskData: diskData, digest: digest)
             }
@@ -6110,6 +6231,9 @@ final class WorkbenchState: ObservableObject {
         case "FSWATCH":
             settings.autoReloadFiles.toggle()
             pendingConflictPaths.removeAll()
+            if activeDialog == nil {
+                isWaitingForExternalReloadConflictChoice = false
+            }
             if settings.autoReloadFiles {
                 for doc in documents {
                     if let url = doc.fileURL?.standardizedFileURL,

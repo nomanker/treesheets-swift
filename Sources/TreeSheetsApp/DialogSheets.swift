@@ -937,19 +937,21 @@ struct WorkbenchDialogSheetView: View {
             }
 
         case .dirtyReloadConflict(let documentID, let fileURL):
-            Text(localization.tr("External File Modification"))
+            let prompt = workbench.externalReloadConflictPrompt(for: fileURL)
+            Text(prompt.title)
                 .font(.headline)
-            Text(localization.tr("\"%s\" was modified on disk while you have unsaved local edits.").replacingOccurrences(of: "%s", with: fileURL.lastPathComponent))
+            Text(prompt.message)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button(localization.tr("Keep Local Edits"), role: .cancel) {
+                Button(localization.tr("No"), role: .cancel) {
                     workbench.resolveDirtyReloadConflict(documentID: documentID, fileURL: fileURL, reloadFromDisk: false)
                     closeSheet()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button(localization.tr("Reload Disk Version"), role: .destructive) {
+                Button(localization.tr("Yes"), role: .destructive) {
                     workbench.resolveDirtyReloadConflict(documentID: documentID, fileURL: fileURL, reloadFromDisk: true)
                     closeSheet()
                 }
