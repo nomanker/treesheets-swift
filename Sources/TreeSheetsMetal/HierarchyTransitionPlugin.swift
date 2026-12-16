@@ -217,12 +217,40 @@ public protocol HierarchyTransitionPlugin: Sendable {
         targetRect: CGRect,
         viewportSize: CGSize
     ) -> HierarchyTransitionFrame
+
+    /// Optional directional-aware evaluation for `.lateral` transitions between sibling subgrids.
+    /// Default extension forwards to the 5-argument `evaluate(...)` so existing and third-party plugins remain 100% compatible.
+    func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect: CGRect,
+        targetRect: CGRect,
+        viewportSize: CGSize,
+        lateralDirection: SIMD2<Float>
+    ) -> HierarchyTransitionFrame
 }
 
 public extension HierarchyTransitionPlugin {
     var respectsReduceMotionByFallingBackToCrossfade: Bool { true }
     var customFragmentShaderSource: String? { nil }
     var customFragmentFunctionName: String { "ts_custom_transition_fragment" }
+
+    func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect: CGRect,
+        targetRect: CGRect,
+        viewportSize: CGSize,
+        lateralDirection: SIMD2<Float>
+    ) -> HierarchyTransitionFrame {
+        evaluate(
+            progress: progress,
+            direction: direction,
+            sourceRect: sourceRect,
+            targetRect: targetRect,
+            viewportSize: viewportSize
+        )
+    }
 }
 
 // MARK: - Math Helpers for Spatially-Anchored Morphing
@@ -318,6 +346,109 @@ private enum TransitionMath {
         let cx = max(-vw * 0.5, min(vw * 1.5, Double(rect.midX)))
         let cy = max(-vh * 0.5, min(vh * 1.5, Double(rect.midY)))
         return CGRect(x: cx - w * 0.5, y: cy - h * 0.5, width: w, height: h)
+    }
+
+    /// Evaluates a directional 120Hz lateral slide-morph between sibling views along `lateralDirection`:
+    /// - Outgoing glides opposite `lateralDirection` (`0 -> -slideOffset`), scaling `1.0 -> 0.94` & fading out.
+    /// - Incoming glides in from `+lateralDirection` (`+slideOffset -> 0`), scaling `0.94 -> 1.0` & fading in.
+    /// - Uses critically-damped spring (`ω = 6.2`) with exact zero-jump boundary identity at `t = 0` and `t = 1`.
+    static func evaluateDirectionalLateral(
+        progress: Double,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize,
+        lateralDirection: SIMD2<Float>
+    ) -> HierarchyTransitionFrame {
+        let t = clamp01(progress)
+        let s = criticallyDampedSpring(t, omega: 6.2)
+        let dst = sanitizedRect(rawTarget, viewportSize: viewportSize)
+        let vpW = max(1.0, Double(viewportSize.width))
+        let vpH = max(1.0, Double(viewportSize.height))
+        let center = CGPoint(x: vpW * 0.5, y: vpH * 0.5)
+
+        let rawLen = simd_length(lateralDirection)
+        guard rawLen.isFinite && rawLen > 0.01 else {
+            return evaluateCenteredLateralCrossfade(progress: t, targetRect: dst, viewportSize: viewportSize)
+        }
+        let dir = lateralDirection / rawLen
+        guard dir.x.isFinite && dir.y.isFinite else {
+            return evaluateCenteredLateralCrossfade(progress: t, targetRect: dst, viewportSize: viewportSize)
+        }
+
+        // Slide travel is 18% of viewport along the sibling vector (always exceeding the 3% center shift from 0.94 scale
+        // so outgoingOffset and incomingOffset strictly oppose each other in sign throughout 0 < t < 1).
+        let slideX = max(48.0, vpW * 0.18)
+        let slideY = max(40.0, vpH * 0.18)
+
+        let outScale = lerp(1.0, 0.94, s)
+        let outPivot = CGPoint(
+            x: center.x - Double(dir.x) * slideX * s,
+            y: center.y - Double(dir.y) * slideY * s
+        )
+        let outgoing = pivotScaleTransform(scale: outScale, fromPivot: center, toPivot: outPivot)
+
+        let inScale = lerp(0.94, 1.0, s)
+        let inPivot = CGPoint(
+            x: center.x + Double(dir.x) * slideX * (1.0 - s),
+            y: center.y + Double(dir.y) * slideY * (1.0 - s)
+        )
+        let incoming = pivotScaleTransform(scale: inScale, fromPivot: center, toPivot: inPivot)
+
+        let outOpacity: Float = (t <= 0.0) ? 1.0 : ((t >= 1.0) ? 0.0 : Float(1.0 - smoothstep(0.0, 0.92, t)))
+        let inOpacity: Float = (t <= 0.0) ? 0.0 : ((t >= 1.0) ? 1.0 : Float(smoothstep(0.0, 0.78, t)))
+        let ringOpacity: Float = (t <= 0.0 || t >= 1.0) ? 0.0 : Float(sin(Double.pi * t) * 0.42)
+
+        return HierarchyTransitionFrame(
+            progress: t,
+            easedProgress: s,
+            outgoingScale: outgoing.scale,
+            outgoingOffset: outgoing.offset,
+            outgoingOpacity: outOpacity,
+            outgoingDim: Float(0.08 * s),
+            incomingScale: incoming.scale,
+            incomingOffset: incoming.offset,
+            incomingOpacity: inOpacity,
+            focusRingRect: dst,
+            focusRingOpacity: ringOpacity,
+            focusRingCornerRadius: 6.0,
+            focusRingStrokeWidth: 2.0
+        )
+    }
+
+    static func evaluateCenteredLateralCrossfade(
+        progress: Double,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize
+    ) -> HierarchyTransitionFrame {
+        let t = clamp01(progress)
+        let e = easeOutQuart(t)
+        let dst = sanitizedRect(rawTarget, viewportSize: viewportSize)
+        let center = CGPoint(x: viewportSize.width * 0.5, y: viewportSize.height * 0.5)
+        let outgoing = pivotScaleTransform(
+            scale: lerp(1.0, 0.94, e),
+            fromPivot: center,
+            toPivot: center
+        )
+        let incoming = pivotScaleTransform(
+            scale: lerp(1.05, 1.0, e),
+            fromPivot: center,
+            toPivot: center
+        )
+        let ringOpacity: Float = (t <= 0.0 || t >= 1.0) ? 0.0 : Float(sin(Double.pi * t) * 0.45)
+        return HierarchyTransitionFrame(
+            progress: t,
+            easedProgress: e,
+            outgoingScale: outgoing.scale,
+            outgoingOffset: outgoing.offset,
+            outgoingOpacity: Float(1.0 - e),
+            outgoingDim: Float(0.08 * e),
+            incomingScale: incoming.scale,
+            incomingOffset: incoming.offset,
+            incomingOpacity: Float(e),
+            focusRingRect: dst,
+            focusRingOpacity: ringOpacity,
+            focusRingCornerRadius: 6.0,
+            focusRingStrokeWidth: 2.0
+        )
     }
 }
 
@@ -447,14 +578,37 @@ public struct SpatialGatherTransitionPlugin: HierarchyTransitionPlugin {
             )
 
         case .lateral:
-            return HeroZoomMorphTransitionPlugin().evaluate(
+            return TransitionMath.evaluateCenteredLateralCrossfade(
                 progress: t,
-                direction: .lateral,
-                sourceRect: src,
                 targetRect: dst,
                 viewportSize: viewportSize
             )
         }
+    }
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect rawSource: CGRect,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize,
+        lateralDirection: SIMD2<Float>
+    ) -> HierarchyTransitionFrame {
+        if direction == .lateral && simd_length(lateralDirection) > 0.01 {
+            return TransitionMath.evaluateDirectionalLateral(
+                progress: progress,
+                targetRect: rawTarget,
+                viewportSize: viewportSize,
+                lateralDirection: lateralDirection
+            )
+        }
+        return evaluate(
+            progress: progress,
+            direction: direction,
+            sourceRect: rawSource,
+            targetRect: rawTarget,
+            viewportSize: viewportSize
+        )
     }
 }
 
@@ -560,33 +714,37 @@ public struct HeroZoomMorphTransitionPlugin: HierarchyTransitionPlugin {
             )
 
         case .lateral:
-            let center = CGPoint(x: viewportSize.width * 0.5, y: viewportSize.height * 0.5)
-            let outgoing = TransitionMath.pivotScaleTransform(
-                scale: TransitionMath.lerp(1.0, 0.94, e),
-                fromPivot: center,
-                toPivot: center
-            )
-            let incoming = TransitionMath.pivotScaleTransform(
-                scale: TransitionMath.lerp(1.05, 1.0, e),
-                fromPivot: center,
-                toPivot: center
-            )
-            return HierarchyTransitionFrame(
+            return TransitionMath.evaluateCenteredLateralCrossfade(
                 progress: t,
-                easedProgress: e,
-                outgoingScale: outgoing.scale,
-                outgoingOffset: outgoing.offset,
-                outgoingOpacity: Float(1.0 - e),
-                outgoingDim: Float(0.08 * e),
-                incomingScale: incoming.scale,
-                incomingOffset: incoming.offset,
-                incomingOpacity: Float(e),
-                focusRingRect: dst,
-                focusRingOpacity: Float(sin(Double.pi * t) * 0.45),
-                focusRingCornerRadius: 6.0,
-                focusRingStrokeWidth: 2.0
+                targetRect: dst,
+                viewportSize: viewportSize
             )
         }
+    }
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect rawSource: CGRect,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize,
+        lateralDirection: SIMD2<Float>
+    ) -> HierarchyTransitionFrame {
+        if direction == .lateral && simd_length(lateralDirection) > 0.01 {
+            return TransitionMath.evaluateDirectionalLateral(
+                progress: progress,
+                targetRect: rawTarget,
+                viewportSize: viewportSize,
+                lateralDirection: lateralDirection
+            )
+        }
+        return evaluate(
+            progress: progress,
+            direction: direction,
+            sourceRect: rawSource,
+            targetRect: rawTarget,
+            viewportSize: viewportSize
+        )
     }
 }
 
@@ -673,14 +831,37 @@ public struct SpatialDepthTransitionPlugin: HierarchyTransitionPlugin {
             )
 
         case .lateral:
-            return HeroZoomMorphTransitionPlugin().evaluate(
+            return TransitionMath.evaluateCenteredLateralCrossfade(
                 progress: t,
-                direction: .lateral,
-                sourceRect: src,
                 targetRect: dst,
                 viewportSize: viewportSize
             )
         }
+    }
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect rawSource: CGRect,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize,
+        lateralDirection: SIMD2<Float>
+    ) -> HierarchyTransitionFrame {
+        if direction == .lateral && simd_length(lateralDirection) > 0.01 {
+            return TransitionMath.evaluateDirectionalLateral(
+                progress: progress,
+                targetRect: rawTarget,
+                viewportSize: viewportSize,
+                lateralDirection: lateralDirection
+            )
+        }
+        return evaluate(
+            progress: progress,
+            direction: direction,
+            sourceRect: rawSource,
+            targetRect: rawTarget,
+            viewportSize: viewportSize
+        )
     }
 }
 
@@ -979,6 +1160,24 @@ public struct CustomMetalTransitionPlugin: HierarchyTransitionPlugin {
             sourceRect: sourceRect,
             targetRect: targetRect,
             viewportSize: viewportSize
+        )
+    }
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect: CGRect,
+        targetRect: CGRect,
+        viewportSize: CGSize,
+        lateralDirection: SIMD2<Float>
+    ) -> HierarchyTransitionFrame {
+        basePlugin.evaluate(
+            progress: progress,
+            direction: direction,
+            sourceRect: sourceRect,
+            targetRect: targetRect,
+            viewportSize: viewportSize,
+            lateralDirection: lateralDirection
         )
     }
 }

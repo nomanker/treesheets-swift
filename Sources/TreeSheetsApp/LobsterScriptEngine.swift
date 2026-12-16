@@ -1516,6 +1516,8 @@ final class AgentSocketServer {
                 if clientFD < 0 { break }
                 var noSigPipe: Int32 = 1
                 _ = setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+                var sendBufSize: Int32 = 262_144
+                _ = setsockopt(clientFD, SOL_SOCKET, SO_SNDBUF, &sendBufSize, socklen_t(MemoryLayout<Int32>.size))
                 let cFlags = fcntl(clientFD, F_GETFL, 0)
                 if cFlags >= 0 {
                     _ = fcntl(clientFD, F_SETFL, cFlags | O_NONBLOCK)
@@ -1655,7 +1657,7 @@ final class AgentSocketServer {
                 let written = Darwin.write(fd, base.advanced(by: sent), chunkLen)
                 if written > 0 {
                     sent += written
-                } else if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                } else if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOBUFS) {
                     usleep(1000)
                 } else {
                     break
@@ -2480,7 +2482,9 @@ final class AgentSocketServer {
             state["defaultShortcuts"] = AppMenuController.defaultShortcuts
             state["customizableCommands"] = AppMenuController.customizableCommands(
                 localization: workbench.localization,
-                scriptPlugins: workbench.enabledScriptPlugins
+                scriptPlugins: workbench.enabledScriptPlugins,
+                transitionPlugins: HierarchyTransitionRegistry.shared.allPlugins,
+                themePlugins: workbench.allThemePlugins
             ).map { entry -> [String: Any] in
                 let shortcut = workbench.effectiveShortcut(for: entry.id)
                 return [
@@ -4131,6 +4135,7 @@ final class AgentSocketServer {
                 info["transitionPlugins"] = HierarchyTransitionRegistry.shared.allPlugins.map { plugin -> [String: Any] in
                     let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
                     let manifestPath = isBuiltIn ? nil : HierarchyTransitionRegistry.shared.userPluginManifestURL(for: plugin.id)?.path
+                    let boundShortcut = workbench.effectiveShortcut(for: "transition:\(plugin.id)")
                     return [
                         "id": plugin.id,
                         "displayName": plugin.displayName,
@@ -4141,7 +4146,9 @@ final class AgentSocketServer {
                         "hasCustomMetal": plugin.customFragmentShaderSource != nil,
                         "active": workbench.settings.hierarchyTransitionPluginID == plugin.id,
                         "canPreview": plugin.defaultDuration > 0.001 && workbench.activeDocument != nil,
-                        "manifestURL": manifestPath ?? NSNull()
+                        "manifestURL": manifestPath ?? NSNull(),
+                        "shortcut": boundShortcut,
+                        "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
                     ]
                 }
                 info["scriptPlugins"] = workbench.loadedScriptPlugins.map { plugin -> [String: Any] in
@@ -4163,7 +4170,8 @@ final class AgentSocketServer {
                 let activeThemeID = workbench.activeMatchingThemePluginID
                 info["activeThemePluginID"] = activeThemeID ?? NSNull()
                 info["themePlugins"] = workbench.allThemePlugins.map { theme -> [String: Any] in
-                    [
+                    let boundShortcut = workbench.effectiveShortcut(for: "theme:\(theme.id)")
+                    return [
                         "id": theme.id,
                         "displayName": theme.isBuiltIn ? workbench.localization.tr(theme.displayName) : theme.displayName,
                         "description": theme.isBuiltIn ? workbench.localization.tr(theme.descriptionText) : theme.descriptionText,
@@ -4171,7 +4179,9 @@ final class AgentSocketServer {
                         "manifestURL": theme.manifestURL?.path ?? NSNull(),
                         "version": theme.version,
                         "author": theme.author,
-                        "active": activeThemeID == theme.id
+                        "active": activeThemeID == theme.id,
+                        "shortcut": boundShortcut,
+                        "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
                     ]
                 }
                 info["disabledScriptPluginIDs"] = workbench.settings.disabledScriptPluginIDs.sorted()
@@ -4179,7 +4189,9 @@ final class AgentSocketServer {
             case .customizeShortcuts:
                 info["customizableCommands"] = AppMenuController.customizableCommands(
                     localization: workbench.localization,
-                    scriptPlugins: workbench.enabledScriptPlugins
+                    scriptPlugins: workbench.enabledScriptPlugins,
+                    transitionPlugins: HierarchyTransitionRegistry.shared.allPlugins,
+                    themePlugins: workbench.allThemePlugins
                 ).map { entry -> [String: Any] in
                     let shortcut = workbench.effectiveShortcut(for: entry.id)
                     return [
@@ -4237,7 +4249,8 @@ final class AgentSocketServer {
         let disabledScriptPluginIDsSorted = workbench.settings.disabledScriptPluginIDs.sorted()
         let activeThemePluginID = workbench.activeMatchingThemePluginID
         let themePluginsInspection: [[String: Any]] = workbench.allThemePlugins.map { theme in
-            [
+            let boundShortcut = workbench.effectiveShortcut(for: "theme:\(theme.id)")
+            return [
                 "id": theme.id,
                 "displayName": theme.isBuiltIn ? workbench.localization.tr(theme.displayName) : theme.displayName,
                 "rawDisplayName": theme.displayName,
@@ -4248,6 +4261,8 @@ final class AgentSocketServer {
                 "manifestLabel": theme.manifestLabel,
                 "manifestURL": theme.manifestURL?.path ?? NSNull(),
                 "active": activeThemePluginID == theme.id,
+                "shortcut": boundShortcut,
+                "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut),
                 "colors": [
                     "cursorColor": Int(theme.colors.cursorColor),
                     "hoverShadowColor": Int(theme.colors.hoverShadowColor),
@@ -4267,7 +4282,8 @@ final class AgentSocketServer {
         let transitionPluginsInspection: [[String: Any]] = HierarchyTransitionRegistry.shared.allPlugins
             .filter { !HierarchyTransitionRegistry.builtInPluginIDs.contains($0.id) }
             .map { plugin in
-                [
+                let boundShortcut = workbench.effectiveShortcut(for: "transition:\(plugin.id)")
+                return [
                     "id": plugin.id,
                     "displayName": plugin.displayName,
                     "description": plugin.descriptionText,
@@ -4275,7 +4291,9 @@ final class AgentSocketServer {
                     "isBuiltIn": false,
                     "hasCustomMetal": plugin.customFragmentShaderSource != nil,
                     "shaderSource": plugin.customFragmentShaderSource ?? NSNull(),
-                    "manifestURL": HierarchyTransitionRegistry.shared.userPluginManifestURL(for: plugin.id)?.path ?? NSNull()
+                    "manifestURL": HierarchyTransitionRegistry.shared.userPluginManifestURL(for: plugin.id)?.path ?? NSNull(),
+                    "shortcut": boundShortcut,
+                    "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
                 ]
             }
 

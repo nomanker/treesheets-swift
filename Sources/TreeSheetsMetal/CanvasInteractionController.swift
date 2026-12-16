@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import QuartzCore
+import simd
 import TreeSheetsCore
 
 private typealias Picture = TreeSheetsCore.Picture
@@ -222,6 +223,7 @@ public final class CanvasInteractionController {
         public let token: UUID
         public let pluginID: String
         public let direction: HierarchyTransitionDirection
+        public let lateralDirection: SIMD2<Float>
         public let fromView: CellPath
         public let toView: CellPath
         public let outgoingScene: CanvasRenderScene
@@ -678,6 +680,38 @@ public final class CanvasInteractionController {
         return vpRect
     }
 
+    /// Computes the normalized 2D sibling direction vector `(dx, dy)` between `fromView` and `toView`
+    /// inside their deepest common ancestor grid (e.g. moving right -> `(+1, 0)`, down -> `(0, +1)`).
+    /// Returns `.zero` when either path is empty, identical, or no common grid slot can be resolved.
+    public func computeLateralDirection(from fromView: CellPath, to toView: CellPath) -> SIMD2<Float> {
+        var commonLen = 0
+        while commonLen < fromView.count && commonLen < toView.count && fromView[commonLen] == toView[commonLen] {
+            commonLen += 1
+        }
+        guard commonLen < fromView.count, commonLen < toView.count else {
+            return .zero
+        }
+        let commonAncestorPath = Array(fromView.prefix(commonLen))
+        guard let commonGrid = document.doc.cell(at: commonAncestorPath)?.grid,
+              commonGrid.cols > 0 else {
+            return .zero
+        }
+        let oldIndex = fromView[commonLen]
+        let newIndex = toView[commonLen]
+        guard oldIndex >= 0, oldIndex < commonGrid.cells.count,
+              newIndex >= 0, newIndex < commonGrid.cells.count,
+              oldIndex != newIndex else {
+            return .zero
+        }
+        let oldCol = oldIndex % commonGrid.cols
+        let oldRow = oldIndex / commonGrid.cols
+        let newCol = newIndex % commonGrid.cols
+        let newRow = newIndex / commonGrid.cols
+        let raw = SIMD2<Float>(Float(newCol - oldCol), Float(newRow - oldRow))
+        let len = simd_length(raw)
+        return len > 1e-4 ? (raw / len) : .zero
+    }
+
     /// Starts a GPU-composited hierarchy transition using the active `HierarchyTransitionPlugin`.
     public func startHierarchyTransition(
         fromView: CellPath,
@@ -699,12 +733,16 @@ public final class CanvasInteractionController {
             for: configuration.hierarchyTransitionPluginID
         )
         let direction: HierarchyTransitionDirection
+        let lateralDirection: SIMD2<Float>
         if toView.count > fromView.count && toView.starts(with: fromView) {
             direction = .zoomIn
+            lateralDirection = .zero
         } else if fromView.count > toView.count && fromView.starts(with: toView) {
             direction = .zoomOut
+            lateralDirection = .zero
         } else {
             direction = .lateral
+            lateralDirection = computeLateralDirection(from: fromView, to: toView)
         }
 
         let incomingLayout = currentLayout()
@@ -773,12 +811,14 @@ public final class CanvasInteractionController {
             direction: direction,
             sourceRect: sourceRect,
             targetRect: targetRect,
-            viewportSize: viewportSize
+            viewportSize: viewportSize,
+            lateralDirection: lateralDirection
         )
         activeHierarchyTransition = ActiveHierarchyTransition(
             token: UUID(),
             pluginID: plugin.id,
             direction: direction,
+            lateralDirection: lateralDirection,
             fromView: fromView,
             toView: toView,
             outgoingScene: outgoingScene,
@@ -891,12 +931,14 @@ public final class CanvasInteractionController {
             direction: direction,
             sourceRect: sourceRect,
             targetRect: targetRect,
-            viewportSize: viewportSize
+            viewportSize: viewportSize,
+            lateralDirection: .zero
         )
         activeHierarchyTransition = ActiveHierarchyTransition(
             token: UUID(),
             pluginID: plugin.id,
             direction: direction,
+            lateralDirection: .zero,
             fromView: document.doc.view,
             toView: document.doc.view,
             outgoingScene: currentScene,
@@ -1520,7 +1562,8 @@ public final class CanvasInteractionController {
                     direction: hTrans.direction,
                     sourceRect: hTrans.sourceRect,
                     targetRect: hTrans.targetRect,
-                    viewportSize: viewportSize
+                    viewportSize: viewportSize,
+                    lateralDirection: hTrans.lateralDirection
                 )
                 activeHierarchyTransition = hTrans
                 didChange = true

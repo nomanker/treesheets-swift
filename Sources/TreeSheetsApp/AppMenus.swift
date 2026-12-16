@@ -172,7 +172,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
     static func customizableCommands(
         localization: AppLocalization,
-        scriptPlugins: [ScriptPlugin] = []
+        scriptPlugins: [ScriptPlugin] = [],
+        transitionPlugins: [any HierarchyTransitionPlugin] = HierarchyTransitionRegistry.shared.allPlugins,
+        themePlugins: [ThemePlugin] = ThemePlugin.builtInThemes
     ) -> [(id: String, title: String)] {
         let pairs: [(String, String)] = [
             ("NEW", "New"),
@@ -236,6 +238,19 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         for plugin in scriptPlugins {
             let title = pluginFormat.replacingOccurrences(of: "%s", with: plugin.displayName)
             result.append(("pluginscript:\(plugin.id)", title))
+        }
+        let transitionFormat = localization.tr("Transition: %s")
+        for plugin in transitionPlugins {
+            let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+            let name = isBuiltIn ? localization.tr(plugin.displayName) : plugin.displayName
+            let title = transitionFormat.replacingOccurrences(of: "%s", with: name)
+            result.append(("transition:\(plugin.id)", title))
+        }
+        let themeFormat = localization.tr("Theme: %s")
+        for theme in themePlugins {
+            let name = theme.isBuiltIn ? localization.tr(theme.displayName) : theme.displayName
+            let title = themeFormat.replacingOccurrences(of: "%s", with: name)
+            result.append(("theme:\(theme.id)", title))
         }
         return result
     }
@@ -442,6 +457,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         if Self.checkableCommands.contains(cmd)
             || cmd.hasPrefix("ROUND")
             || cmd.hasPrefix("transition:")
+            || cmd.hasPrefix("theme:")
             || Self.isBorderSpacingCommand(cmd)
             || TreeSheetsEditCommands.cellTypeCommands.contains(cmd)
             || cmd.hasPrefix("AUTOEXPORT_")
@@ -532,6 +548,14 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             let pluginID = String(cmd.dropFirst("pluginscript:".count))
             return workbench.loadedScriptPlugins.contains(where: { $0.id == pluginID })
                 && workbench.isScriptPluginEnabled(pluginID)
+        }
+        if cmd.hasPrefix("transition:") {
+            let pluginID = String(cmd.dropFirst("transition:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return HierarchyTransitionRegistry.shared.contains(id: pluginID)
+        }
+        if cmd.hasPrefix("theme:") {
+            let themeID = String(cmd.dropFirst("theme:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return workbench.allThemePlugins.contains(where: { $0.id == themeID })
         }
         if Self.isBorderSpacingCommand(cmd) {
             return hasSel
@@ -1232,8 +1256,16 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.removeAllItems()
         for plugin in HierarchyTransitionRegistry.shared.allPlugins {
             let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
-            let mi = item(plugin.displayName, command: "transition:\(plugin.id)", verbatimTitle: !isBuiltIn)
-            mi.toolTip = plugin.descriptionText
+            let cmdID = "transition:\(plugin.id)"
+            let effective = workbench.effectiveShortcut(for: cmdID)
+            let mi = item(plugin.displayName, command: cmdID, verbatimTitle: !isBuiltIn)
+            let desc = isBuiltIn ? workbench.localization.tr(plugin.descriptionText) : plugin.descriptionText
+            if !effective.isEmpty && !ShortcutManager.shouldBindOnMainMenuItem(for: effective) {
+                let badge = ShortcutManager.displayString(for: effective)
+                mi.toolTip = desc.isEmpty ? badge : "\(desc) (\(badge))"
+            } else {
+                mi.toolTip = desc
+            }
             menu.addItem(mi)
         }
         menu.addItem(.separator())

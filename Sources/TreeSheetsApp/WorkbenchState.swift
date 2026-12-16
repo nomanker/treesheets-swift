@@ -1636,6 +1636,14 @@ final class WorkbenchState: ObservableObject {
                 let pluginID = String(cmdID.dropFirst("pluginscript:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 return loadedScriptPlugins.contains(where: { $0.id == pluginID }) && isScriptPluginEnabled(pluginID)
             }
+            if cmdID.hasPrefix("transition:") {
+                let pluginID = String(cmdID.dropFirst("transition:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return HierarchyTransitionRegistry.shared.contains(id: pluginID)
+            }
+            if cmdID.hasPrefix("theme:") {
+                let themeID = String(cmdID.dropFirst("theme:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return allThemePlugins.contains(where: { $0.id == themeID })
+            }
             return true
         })?.key {
             return customHit

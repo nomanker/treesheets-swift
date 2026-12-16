@@ -91,8 +91,15 @@ struct WorkbenchDialogSheetView: View {
     @State private var prefViewColor: Color = .green
     @State private var prefCustomColor: Color = .white
     @State private var scriptCode: String = ""
+    @State private var pluginFilterQuery: String = ""
     @State private var errorBanner: String = ""
     @State private var isRunningScript: Bool = false
+
+    static func pluginMatchesFilter(query: String, fields: [String]) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        return fields.contains { !$0.isEmpty && $0.localizedCaseInsensitiveContains(trimmed) }
+    }
 
     private var isOpenEncryptedDialog: Bool {
         if case .openEncryptedPassword = dialog { return true }
@@ -291,7 +298,9 @@ struct WorkbenchDialogSheetView: View {
                     errorMessage: ""
                 )
             }
-        case .dirtyReloadConflict, .pluginManager, .about:
+        case .pluginManager:
+            pluginFilterQuery = ""
+        case .dirtyReloadConflict, .about:
             break
         }
     }
@@ -744,7 +753,9 @@ struct WorkbenchDialogSheetView: View {
         case .customizeShortcuts:
             let commands = AppMenuController.customizableCommands(
                 localization: localization,
-                scriptPlugins: workbench.enabledScriptPlugins
+                scriptPlugins: workbench.enabledScriptPlugins,
+                transitionPlugins: HierarchyTransitionRegistry.shared.allPlugins,
+                themePlugins: workbench.allThemePlugins
             )
             Text(localization.tr("Customize Shortcuts…"))
                 .font(.headline)
@@ -1045,22 +1056,121 @@ struct WorkbenchDialogSheetView: View {
         let durationScale = HierarchyTransitionSpeedPreset.clampDurationScale(
             workbench.settings.hierarchyTransitionDurationScale
         )
+        let trimmedFilter = pluginFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFiltering = !trimmedFilter.isEmpty
+        let filteredTransitions = transitionPlugins.filter { plugin in
+            let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+            let localizedTitle = isBuiltIn ? localization.tr(plugin.displayName) : plugin.displayName
+            let localizedDesc = isBuiltIn ? localization.tr(plugin.descriptionText) : plugin.descriptionText
+            return Self.pluginMatchesFilter(
+                query: trimmedFilter,
+                fields: [localizedTitle, plugin.displayName, plugin.id, localizedDesc, plugin.descriptionText]
+            )
+        }
+        let filteredScripts = scriptPlugins.filter { plugin in
+            Self.pluginMatchesFilter(
+                query: trimmedFilter,
+                fields: [plugin.displayName, plugin.id, plugin.descriptionText, plugin.author]
+            )
+        }
+        let filteredThemes = themePlugins.filter { theme in
+            let localizedTitle = theme.isBuiltIn ? localization.tr(theme.displayName) : theme.displayName
+            let localizedDesc = theme.isBuiltIn ? localization.tr(theme.descriptionText) : theme.descriptionText
+            return Self.pluginMatchesFilter(
+                query: trimmedFilter,
+                fields: [localizedTitle, theme.displayName, theme.id, localizedDesc, theme.descriptionText, theme.author]
+            )
+        }
+        let summaryCountText = String(
+            format: localization.tr("%d transitions · %d scripts · %d themes"),
+            filteredTransitions.count,
+            filteredScripts.count,
+            filteredThemes.count
+        )
 
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(localization.tr("Plugins"))
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Text(workbench.pluginsDirectoryURL().path)
-                    .font(.caption)
-                    .foregroundStyle(WorkbenchPalette.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(localization.tr("Plugins"))
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(workbench.pluginsDirectoryURL().path)
+                        .font(.caption)
+                        .foregroundStyle(WorkbenchPalette.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                pluginBadge(summaryCountText, tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
+                    .fixedSize()
             }
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(WorkbenchPalette.secondary)
+                TextField(localization.tr("Filter plugins…"), text: $pluginFilterQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .focused($focusedField, equals: .primary)
+                    .accessibilityLabel(localization.tr("Filter plugins…"))
+                if !pluginFilterQuery.isEmpty {
+                    Button {
+                        pluginFilterQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(WorkbenchPalette.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(localization.tr("Clear"))
+                    .accessibilityLabel(localization.tr("Clear"))
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(WorkbenchPalette.chrome)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(WorkbenchPalette.line.opacity(0.85), lineWidth: 1)
+            )
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if isFiltering && filteredTransitions.isEmpty && filteredScripts.isEmpty && filteredThemes.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(WorkbenchPalette.secondary)
+                            Text(
+                                localization.tr("No plugins match \"%s\".")
+                                    .replacingOccurrences(of: "%s", with: trimmedFilter)
+                            )
+                            .font(.caption)
+                            .foregroundStyle(WorkbenchPalette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button(localization.tr("Clear")) {
+                                pluginFilterQuery = ""
+                            }
+                            .controlSize(.small)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(WorkbenchPalette.chrome)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(WorkbenchPalette.line.opacity(0.75), lineWidth: 1)
+                        )
+                    }
+
                     // Section 1: Hierarchy Transition Plugins + Speed Multiplier
+                    if !isFiltering || !filteredTransitions.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 10) {
                             Text(localization.tr("Hierarchy Transition Plugins"))
@@ -1128,7 +1238,7 @@ struct WorkbenchDialogSheetView: View {
                         }
 
                         VStack(spacing: 6) {
-                            ForEach(transitionPlugins, id: \.id) { plugin in
+                            ForEach(filteredTransitions, id: \.id) { plugin in
                                 let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
                                 let isActive = workbench.settings.hierarchyTransitionPluginID == plugin.id
                                 let effectiveMs = Int((plugin.defaultDuration * durationScale * 1000.0).rounded())
@@ -1137,6 +1247,8 @@ struct WorkbenchDialogSheetView: View {
                                     : "\(effectiveMs)ms"
                                 let title = isBuiltIn ? localization.tr(plugin.displayName) : plugin.displayName
                                 let desc = isBuiltIn ? localization.tr(plugin.descriptionText) : plugin.descriptionText
+                                let boundShortcut = workbench.effectiveShortcut(for: "transition:\(plugin.id)")
+                                let shortcutBadge = ShortcutManager.displayString(for: boundShortcut)
 
                                 HStack(alignment: .center, spacing: 10) {
                                     VStack(alignment: .leading, spacing: 3) {
@@ -1149,6 +1261,9 @@ struct WorkbenchDialogSheetView: View {
                                                 tint: isBuiltIn ? WorkbenchPalette.secondary : WorkbenchPalette.accent,
                                                 fill: isBuiltIn ? WorkbenchPalette.subtle : WorkbenchPalette.tint
                                             )
+                                            if !shortcutBadge.isEmpty {
+                                                pluginBadge(shortcutBadge, tint: WorkbenchPalette.accent, fill: WorkbenchPalette.tint)
+                                            }
                                             if plugin.customFragmentShaderSource != nil {
                                                 pluginBadge(
                                                     localization.tr("Custom Metal"),
@@ -1235,13 +1350,15 @@ struct WorkbenchDialogSheetView: View {
                             }
                         }
                     }
+                    }
 
                     // Section 2: Command / Script Plugins
+                    if !isFiltering || !filteredScripts.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(localization.tr("Command / Script Plugins"))
                             .font(.subheadline.weight(.semibold))
 
-                        if scriptPlugins.isEmpty {
+                        if filteredScripts.isEmpty {
                             HStack(spacing: 8) {
                                 Image(systemName: "puzzlepiece.extension")
                                     .foregroundStyle(WorkbenchPalette.secondary)
@@ -1262,7 +1379,7 @@ struct WorkbenchDialogSheetView: View {
                             )
                         } else {
                             VStack(spacing: 6) {
-                                ForEach(scriptPlugins) { plugin in
+                                ForEach(filteredScripts) { plugin in
                                     let isEnabled = workbench.isScriptPluginEnabled(plugin.id)
                                     let canRun = workbench.activeDocument != nil && isEnabled && !isRunningScript
                                     let boundShortcut = workbench.effectiveShortcut(for: "pluginscript:\(plugin.id)")
@@ -1353,8 +1470,10 @@ struct WorkbenchDialogSheetView: View {
                             }
                         }
                     }
+                    }
 
                     // Section 3: Color Palette Themes
+                    if !isFiltering || !filteredThemes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 8) {
                             Text(localization.tr("Color Palette Themes"))
@@ -1367,10 +1486,12 @@ struct WorkbenchDialogSheetView: View {
                         }
 
                         VStack(spacing: 6) {
-                            ForEach(themePlugins) { theme in
+                            ForEach(filteredThemes) { theme in
                                 let isActive = (activeThemeID == theme.id)
                                 let title = theme.isBuiltIn ? localization.tr(theme.displayName) : theme.displayName
                                 let desc = theme.isBuiltIn ? localization.tr(theme.descriptionText) : theme.descriptionText
+                                let boundShortcut = workbench.effectiveShortcut(for: "theme:\(theme.id)")
+                                let shortcutBadge = ShortcutManager.displayString(for: boundShortcut)
 
                                 HStack(alignment: .center, spacing: 10) {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -1384,6 +1505,9 @@ struct WorkbenchDialogSheetView: View {
                                             )
                                             if !theme.version.isEmpty {
                                                 pluginBadge("v\(theme.version)", tint: WorkbenchPalette.secondary, fill: WorkbenchPalette.subtle)
+                                            }
+                                            if !shortcutBadge.isEmpty {
+                                                pluginBadge(shortcutBadge, tint: WorkbenchPalette.accent, fill: WorkbenchPalette.tint)
                                             }
                                             if !theme.author.isEmpty {
                                                 Text("\(localization.tr("by")) \(theme.author)")
@@ -1469,6 +1593,7 @@ struct WorkbenchDialogSheetView: View {
                                 )
                             }
                         }
+                    }
                     }
 
                     // Section 4: Diagnostics (only when load errors are present)
