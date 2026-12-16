@@ -1111,6 +1111,8 @@ final class WorkbenchState: ObservableObject {
     private(set) var lastThemePluginLoadReport: ThemePluginLoadReport = ThemePluginLoadReport()
     /// Unified deduplicated load errors across transition, script, and theme drop-in plugins.
     @Published private(set) var lastPluginLoadErrors: [String] = []
+    /// Per-plugin live Metal shader compilation diagnostics keyed by transition plugin ID.
+    @Published private(set) var pluginShaderErrorsByID: [String: String] = [:]
     /// Most recent `StarterPluginInstaller.install` report (for headless tests & diagnostics).
     private(set) var lastStarterPluginsInstallReport: StarterPluginsInstallReport? = nil
     /// Most recent `PluginBundleImporter.installPlugin` result (for headless tests & diagnostics).
@@ -2578,6 +2580,7 @@ final class WorkbenchState: ObservableObject {
         lastThemePluginLoadReport = unified.themeReport
         loadedThemePlugins = unified.themeReport.plugins
         lastPluginLoadErrors = unified.errors
+        pluginShaderErrorsByID = unified.shaderErrorsByPluginID
         if !HierarchyTransitionRegistry.shared.contains(id: settings.hierarchyTransitionPluginID) {
             settings.hierarchyTransitionPluginID = SpatialGatherTransitionPlugin.pluginID
         }

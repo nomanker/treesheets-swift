@@ -1009,4 +1009,142 @@ public enum TreeSheetsMetalShaders {
         return sampled * (opacity * edgeMask);
     }
     """#
+
+    // MARK: - Live Custom Transition MSL Compile Validation & Caching
+
+    private struct CustomShaderValidationCacheKey: Hashable {
+        let deviceRegistryID: UInt64
+        let sourceHash: UInt64
+        let sourceLength: Int
+        let entryPoint: String
+    }
+
+    private final class CustomShaderValidationCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [CustomShaderValidationCacheKey: String?] = [:]
+
+        func lookup(_ key: CustomShaderValidationCacheKey) -> String?? {
+            lock.lock()
+            defer { lock.unlock() }
+            return entries[key]
+        }
+
+        func store(_ result: String?, for key: CustomShaderValidationCacheKey) {
+            lock.lock()
+            defer { lock.unlock() }
+            if entries.count >= 256 {
+                entries.removeAll(keepingCapacity: true)
+            }
+            entries[key] = result
+        }
+
+        func clear() {
+            lock.lock()
+            defer { lock.unlock() }
+            entries.removeAll(keepingCapacity: false)
+        }
+    }
+
+    private static let customShaderValidationCache = CustomShaderValidationCache()
+
+    private static func fnv1a64(_ string: String) -> UInt64 {
+        var hash: UInt64 = 14695981039346656037
+        for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return hash
+    }
+
+    /// Assembles the exact Metal Shading Language source compiled by `TreeSheetsMetalRenderer`
+    /// for custom `.metal` transition fragment plugins, automatically prepending `customTransitionPrelude`
+    /// whenever the raw source omits `#include <metal_stdlib>`.
+    public static func assembledCustomTransitionShaderSource(_ rawSource: String) -> String {
+        let trimmed = rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("#include <metal_stdlib>") {
+            return rawSource
+        }
+        return customTransitionPrelude + "\n" + rawSource
+    }
+
+    /// Clears the in-memory MSL validation cache (primarily for unit tests).
+    public static func clearCustomTransitionShaderValidationCache() {
+        customShaderValidationCache.clear()
+    }
+
+    /// Validates a custom `.metal` transition fragment shader against `device` using the exact same
+    /// prelude assembly and entry-point check as `TreeSheetsMetalRenderer.compileCustomTransitionPipeline(for:)`.
+    /// Results are cached by `(deviceRegistryID, FNV-1a(source), byteLength, entryPoint)` so unchanged
+    /// `.metal` files do not recompile on unrelated plugin reloads while edits re-validate immediately.
+    ///
+    /// - Returns: `nil` when valid (or when `device == nil` in a GPU-less environment), or a concise,
+    ///   actionable compiler/entry-point diagnostic message.
+    public static func validateCustomTransitionShader(
+        source rawSource: String,
+        entryPoint rawEntryPoint: String,
+        device: MTLDevice? = MTLCreateSystemDefaultDevice()
+    ) -> String? {
+        let trimmedSource = rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSource.isEmpty else {
+            return "Custom transition shader source is empty."
+        }
+        let entryPoint = rawEntryPoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !entryPoint.isEmpty else {
+            return "Missing custom transition fragment function name."
+        }
+        guard let device else {
+            // Gracefully skip GPU compilation when no Metal device is available.
+            return nil
+        }
+
+        let cacheKey = CustomShaderValidationCacheKey(
+            deviceRegistryID: device.registryID,
+            sourceHash: fnv1a64(rawSource),
+            sourceLength: rawSource.utf8.count,
+            entryPoint: entryPoint
+        )
+        if let cached = customShaderValidationCache.lookup(cacheKey) {
+            return cached
+        }
+
+        let fullSource = assembledCustomTransitionShaderSource(rawSource)
+        do {
+            let options = MTLCompileOptions()
+            let library = try device.makeLibrary(source: fullSource, options: options)
+            guard let fragFn = library.makeFunction(name: entryPoint) else {
+                let available = library.functionNames.sorted()
+                let hint = available.isEmpty
+                    ? "no compiled functions found"
+                    : "available: \(available.joined(separator: ", "))"
+                let message = "Missing custom transition fragment function '\(entryPoint)' (\(hint))."
+                customShaderValidationCache.store(message, for: cacheKey)
+                return message
+            }
+            guard fragFn.functionType == .fragment else {
+                let message = "Entry point '\(entryPoint)' is not a Metal fragment function."
+                customShaderValidationCache.store(message, for: cacheKey)
+                return message
+            }
+            customShaderValidationCache.store(nil, for: cacheKey)
+            return nil
+        } catch {
+            let message = conciseShaderCompilerError(error.localizedDescription)
+            customShaderValidationCache.store(message, for: cacheKey)
+            return message
+        }
+    }
+
+    private static func conciseShaderCompilerError(_ raw: String) -> String {
+        let lines = raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let firstErrorLine = lines.first(where: { $0.localizedCaseInsensitiveContains("error:") }) {
+            return firstErrorLine
+        }
+        if let firstLine = lines.first, !firstLine.isEmpty {
+            return firstLine
+        }
+        return "Metal shader compilation failed."
+    }
 }

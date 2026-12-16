@@ -318,6 +318,11 @@ public final class CanvasInteractionController {
         return false
     }
 
+    public var isPanning: Bool {
+        if case .panning = activeDrag { return true }
+        return false
+    }
+
     public var presentedCamera: CanvasCamera {
         lastTransitionCamera ?? targetCamera
     }

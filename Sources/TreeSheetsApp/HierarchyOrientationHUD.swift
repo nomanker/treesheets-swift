@@ -73,15 +73,24 @@ struct HierarchyOrientationHUD: View {
     var body: some View {
         let _ = workbench.revisionToken
         let depth = currentViewPath.count
-        let showDepthHUD = workbench.settings.showSpatialDepthHUD
+        let showDepthHUD = !workbench.launchConfig.headless && workbench.settings.showSpatialDepthHUD
         let showMinimap = !workbench.launchConfig.headless && workbench.settings.showSpatialMinimap && depth > 0
         let crumbs = (showDepthHUD || showMinimap) ? buildCrumbs(for: currentViewPath) : []
 
         ZStack(alignment: .top) {
-            // 1. Persistent unobtrusive top-left depth anchor pill when zoomed into a sub-level (`depth > 0`)
+            // 1. Persistent unobtrusive top-left depth anchor pill when zoomed (`depth > 0`),
+            //    or minimal Overview History pill when at `depth == 0` with forward view history available (`⌘]`).
             if showDepthHUD && depth > 0 {
                 HStack {
                     zoomedDepthAnchorPill(depth: depth, crumbs: crumbs)
+                    Spacer()
+                }
+                .padding(.top, 10)
+                .padding(.leading, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if showDepthHUD && depth == 0 && document.canNavigateViewForward {
+                HStack {
+                    overviewHistoryAnchorPill()
                     Spacer()
                 }
                 .padding(.top, 10)
@@ -133,8 +142,8 @@ struct HierarchyOrientationHUD: View {
                 lastViewPath = nextPath
             }
             hoveredMinimapCellIndex = nil
-            // Only show transition banner when Spatial Depth HUD is enabled and switching hierarchy levels within the SAME document.
-            guard workbench.settings.showSpatialDepthHUD, nextDocID == lastDocID, nextPath != lastViewPath else { return }
+            // Only show transition banner when Spatial Depth HUD is enabled, non-headless, and switching hierarchy levels within the SAME document.
+            guard !workbench.launchConfig.headless, workbench.settings.showSpatialDepthHUD, nextDocID == lastDocID, nextPath != lastViewPath else { return }
 
             let dir: HierarchyTransitionDirection
             if nextPath.count > lastViewPath.count && nextPath.starts(with: lastViewPath) {
@@ -282,6 +291,18 @@ struct HierarchyOrientationHUD: View {
                     .accessibilityHint(localization.tr("Switch to the next sibling subgrid"))
                 }
             }
+
+            if document.canNavigateViewBack || document.canNavigateViewForward {
+                Rectangle()
+                    .fill(WorkbenchPalette.line)
+                    .frame(width: 1, height: 14)
+
+                viewHistoryButtons(
+                    canBack: document.canNavigateViewBack,
+                    canForward: document.canNavigateViewForward,
+                    showBackWhenUnavailable: true
+                )
+            }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
@@ -293,6 +314,94 @@ struct HierarchyOrientationHUD: View {
         .shadow(color: Color.black.opacity(0.10), radius: 6, x: 0, y: 2)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(localization.tr("Show Spatial Depth HUD"))
+    }
+
+    @ViewBuilder
+    private func overviewHistoryAnchorPill() -> some View {
+        let canBack = document.canNavigateViewBack
+        let canForward = document.canNavigateViewForward
+
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Text("L0")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(WorkbenchPalette.accent)
+                Text("·")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(WorkbenchPalette.secondary)
+                Text(localization.tr("Overview"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(WorkbenchPalette.text)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+
+            Rectangle()
+                .fill(WorkbenchPalette.line)
+                .frame(width: 1, height: 14)
+
+            viewHistoryButtons(
+                canBack: canBack,
+                canForward: canForward,
+                showBackWhenUnavailable: false
+            )
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(WorkbenchPalette.accent.opacity(0.28), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.10), radius: 6, x: 0, y: 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localization.tr("View History"))
+    }
+
+    @ViewBuilder
+    private func viewHistoryButtons(
+        canBack: Bool,
+        canForward: Bool,
+        showBackWhenUnavailable: Bool
+    ) -> some View {
+        HStack(spacing: 1) {
+            if showBackWhenUnavailable || canBack {
+                Button {
+                    _ = workbench.navigateViewBack(in: document)
+                    workbench.focusActiveCanvas()
+                } label: {
+                    Image(systemName: "arrow.backward")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(canBack ? WorkbenchPalette.accent : WorkbenchPalette.secondary.opacity(0.35))
+                        .frame(width: 20, height: 22)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canBack)
+                .help("\(localization.tr("Back in View History")) (⌘[)")
+                .accessibilityLabel(localization.tr("Back in View History"))
+                .accessibilityValue(canBack ? "\(document.viewHistoryBack.count)" : localization.tr("Unavailable"))
+                .accessibilityHint(localization.tr("Return to the previous view in navigation history"))
+            }
+
+            Button {
+                _ = workbench.navigateViewForward(in: document)
+                workbench.focusActiveCanvas()
+            } label: {
+                Image(systemName: "arrow.forward")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(canForward ? WorkbenchPalette.accent : WorkbenchPalette.secondary.opacity(0.35))
+                    .frame(width: 20, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canForward)
+            .help("\(localization.tr("Forward in View History")) (⌘])")
+            .accessibilityLabel(localization.tr("Forward in View History"))
+            .accessibilityValue(canForward ? "\(document.viewHistoryForward.count)" : localization.tr("Unavailable"))
+            .accessibilityHint(localization.tr("Advance to the next view in navigation history"))
+        }
     }
 
     @ViewBuilder

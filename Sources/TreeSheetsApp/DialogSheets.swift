@@ -1274,6 +1274,7 @@ struct WorkbenchDialogSheetView: View {
                                 let desc = isBuiltIn ? localization.tr(plugin.descriptionText) : plugin.descriptionText
                                 let boundShortcut = workbench.effectiveShortcut(for: "transition:\(plugin.id)")
                                 let shortcutBadge = ShortcutManager.displayString(for: boundShortcut)
+                                let shaderError = workbench.pluginShaderErrorsByID[plugin.id]
 
                                 HStack(alignment: .center, spacing: 10) {
                                     VStack(alignment: .leading, spacing: 3) {
@@ -1296,11 +1297,34 @@ struct WorkbenchDialogSheetView: View {
                                                     fill: Color.purple.opacity(0.12)
                                                 )
                                             }
+                                            if let shaderError {
+                                                HStack(spacing: 3) {
+                                                    Image(systemName: "exclamationmark.triangle.fill")
+                                                        .font(.system(size: 9.5, weight: .semibold))
+                                                    Text(localization.tr("Shader Error"))
+                                                        .font(.system(size: 10, weight: .semibold))
+                                                }
+                                                .foregroundStyle(Color.orange)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.orange.opacity(0.14), in: Capsule())
+                                                .help(shaderError)
+                                                .accessibilityElement(children: .combine)
+                                                .accessibilityLabel("\(localization.tr("Shader Error")): \(shaderError)")
+                                            }
                                         }
                                         Text(desc)
                                             .font(.caption)
                                             .foregroundStyle(WorkbenchPalette.secondary)
                                             .fixedSize(horizontal: false, vertical: true)
+                                        if let shaderError {
+                                            Text(shaderError)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(Color.orange)
+                                                .lineLimit(2)
+                                                .truncationMode(.tail)
+                                                .help(shaderError)
+                                        }
                                     }
                                     Spacer(minLength: 8)
                                     HStack(spacing: 6) {
@@ -1389,7 +1413,12 @@ struct WorkbenchDialogSheetView: View {
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 8)
-                                        .stroke(isActive ? WorkbenchPalette.accent.opacity(0.45) : WorkbenchPalette.line.opacity(0.75), lineWidth: 1)
+                                        .stroke(
+                                            shaderError != nil
+                                                ? Color.orange.opacity(0.60)
+                                                : (isActive ? WorkbenchPalette.accent.opacity(0.45) : WorkbenchPalette.line.opacity(0.75)),
+                                            lineWidth: 1
+                                        )
                                 )
                             }
                         }

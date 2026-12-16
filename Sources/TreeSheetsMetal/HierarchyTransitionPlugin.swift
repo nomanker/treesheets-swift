@@ -1321,10 +1321,16 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
 public struct PluginLoadReport: Sendable, Equatable {
     public let loadedIDs: [String]
     public let errors: [String]
+    public let shaderErrorsByPluginID: [String: String]
 
-    public init(loadedIDs: [String] = [], errors: [String] = []) {
+    public init(
+        loadedIDs: [String] = [],
+        errors: [String] = [],
+        shaderErrorsByPluginID: [String: String] = [:]
+    ) {
         self.loadedIDs = loadedIDs
         self.errors = errors
+        self.shaderErrorsByPluginID = shaderErrorsByPluginID
     }
 }
 
@@ -1578,6 +1584,7 @@ public enum HierarchyTransitionPluginLoader {
         var loadedIDs: [String] = []
         var seenUserIDs = Set<String>()
         var errors: [String] = []
+        var shaderErrorsByPluginID: [String: String] = [:]
 
         for manifestURL in manifestURLs {
             let label = relativeLabel(for: manifestURL, under: directory)
@@ -1662,6 +1669,7 @@ public enum HierarchyTransitionPluginLoader {
                 ?? "ts_custom_transition_fragment"
 
             var shaderSource: String? = nil
+            var shaderFileLabel: String? = nil
             if let rawShaderFile = manifest.shaderFile {
                 let shaderRel = rawShaderFile.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !shaderRel.isEmpty else {
@@ -1684,6 +1692,7 @@ public enum HierarchyTransitionPluginLoader {
                             continue
                         }
                         shaderSource = source
+                        shaderFileLabel = relativeLabel(for: shaderURL, under: directory)
                     } catch {
                         errors.append("\(label): failed reading shader file '\(shaderRel)' (\(error.localizedDescription)).")
                         continue
@@ -1707,12 +1716,27 @@ public enum HierarchyTransitionPluginLoader {
 
             if registry.registerUserPlugin(plugin, manifestURL: manifestURL) {
                 loadedIDs.append(pluginID)
+                // Validate custom Metal fragment shaders eagerly on reload so plugin authors see live
+                // compile diagnostics in the Plugins Manager while preserving zero-crash runtime fallback.
+                if let src = shaderSource,
+                   let shaderErr = TreeSheetsMetalShaders.validateCustomTransitionShader(
+                       source: src,
+                       entryPoint: fragmentFnName
+                   ) {
+                    shaderErrorsByPluginID[pluginID] = shaderErr
+                    let diagLabel = shaderFileLabel ?? label
+                    errors.append("\(diagLabel): Metal shader compile error — \(shaderErr)")
+                }
             } else {
                 errors.append("\(label): refused to overwrite built-in plugin '\(pluginID)'.")
             }
         }
 
-        return PluginLoadReport(loadedIDs: loadedIDs, errors: errors)
+        return PluginLoadReport(
+            loadedIDs: loadedIDs,
+            errors: errors,
+            shaderErrorsByPluginID: shaderErrorsByPluginID
+        )
     }
 
     /// Convenience lookup for the manifest URL of a user-loaded transition plugin.

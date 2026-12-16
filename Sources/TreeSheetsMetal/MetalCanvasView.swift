@@ -683,15 +683,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         refreshCursor(at: pt, modifiers: event.modifierFlags)
     }
 
-    override public func mouseMoved(with event: NSEvent) {
-        let pt = topLeftViewPoint(for: event)
-        let hadBadgeHover = controller.hasBadgeHover
-        let changed = controller.updateHover(at: pt)
-        let nextTooltip = controller.tooltip(at: pt)
-        if self.toolTip != nextTooltip {
-            self.toolTip = nextTooltip
-        }
-        refreshCursor(at: pt, modifiers: event.modifierFlags)
+    private func notifyHoverIfNeeded() {
         // `upstream/src/tscanvas.h:102-104`, `tsframe.h:2431-2462`:
         // notify live hover status bar preview only when entering a different non-thin cell
         // (never thrashing within the same cell, and leaving status bar untouched over thin borders).
@@ -705,6 +697,18 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             lastNotifiedHoverSelection = nil
             delegate?.canvas(document, didHoverSelection: nil)
         }
+    }
+
+    override public func mouseMoved(with event: NSEvent) {
+        let pt = topLeftViewPoint(for: event)
+        let hadBadgeHover = controller.hasBadgeHover
+        let changed = controller.updateHover(at: pt)
+        let nextTooltip = controller.tooltip(at: pt)
+        if self.toolTip != nextTooltip {
+            self.toolTip = nextTooltip
+        }
+        refreshCursor(at: pt, modifiers: event.modifierFlags)
+        notifyHoverIfNeeded()
         // `upstream/src/document.h:1746-1752`: badge hover highlights repaint even when `hoverShadow` is off.
         if changed && (configuration.viewOptions.hoverShadow || controller.dragIndicator != nil || hadBadgeHover || controller.hasBadgeHover) {
             requestRender()
@@ -843,7 +847,49 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         requestRender()
     }
 
+    /// Handles macOS 5-button mouse navigation side buttons (`buttonNumber == 3` -> `VIEWBACK`,
+    /// `buttonNumber == 4` -> `VIEWFORWARD`). Returns `true` when handled as view-history navigation,
+    /// leaving middle mouse button (`buttonNumber == 2`) for canvas panning.
+    @discardableResult
+    public func handleNavigationButton(_ buttonNumber: Int) -> Bool {
+        switch buttonNumber {
+        case 3:
+            window?.makeFirstResponder(self)
+            delegate?.canvasDidActivate(document)
+            dispatchOrExecuteEditCommand("VIEWBACK", recursive: false)
+            return true
+        case 4:
+            window?.makeFirstResponder(self)
+            delegate?.canvasDidActivate(document)
+            dispatchOrExecuteEditCommand("VIEWFORWARD", recursive: false)
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Handles macOS horizontal swipe gestures (`deltaX > 0` -> `VIEWBACK`, `deltaX < 0` -> `VIEWFORWARD`).
+    /// Returns `true` when a view-history navigation command was dispatched.
+    @discardableResult
+    public func handleHorizontalSwipe(deltaX: CGFloat) -> Bool {
+        if deltaX > 0 {
+            window?.makeFirstResponder(self)
+            delegate?.canvasDidActivate(document)
+            dispatchOrExecuteEditCommand("VIEWBACK", recursive: false)
+            return true
+        } else if deltaX < 0 {
+            window?.makeFirstResponder(self)
+            delegate?.canvasDidActivate(document)
+            dispatchOrExecuteEditCommand("VIEWFORWARD", recursive: false)
+            return true
+        }
+        return false
+    }
+
     override public func otherMouseDown(with event: NSEvent) {
+        if handleNavigationButton(event.buttonNumber) {
+            return
+        }
         window?.makeFirstResponder(self)
         delegate?.canvasDidActivate(document)
         let pt = topLeftViewPoint(for: event)
@@ -852,6 +898,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
     }
 
     override public func otherMouseDragged(with event: NSEvent) {
+        guard event.buttonNumber != 3 && event.buttonNumber != 4, controller.isPanning else {
+            return
+        }
         let pt = topLeftViewPoint(for: event)
         if controller.handlePointerDragged(at: pt) {
             refreshCursor(at: pt)
@@ -860,10 +909,19 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
     }
 
     override public func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber != 3 && event.buttonNumber != 4, controller.isPanning else {
+            return
+        }
         let pt = topLeftViewPoint(for: event)
         _ = controller.handlePointerUp(at: pt, timestamp: event.timestamp)
         refreshCursor(at: pt)
         requestRender()
+    }
+
+    override public func swipe(with event: NSEvent) {
+        if !handleHorizontalSwipe(deltaX: event.deltaX) {
+            super.swipe(with: event)
+        }
     }
 
     override public func scrollWheel(with event: NSEvent) {
@@ -882,7 +940,16 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             }
             return
         }
-        if outcome != .panned {
+        if outcome == .panned {
+            // `upstream/src/tscanvas.h:391-394` (`CursorScroll`): cells moved beneath a stationary pointer,
+            // so immediately refresh tooltip, Hover Status Bar (`Edited`/`Width`/`Size`), and cursor shape.
+            let nextTooltip = controller.tooltip(at: pt)
+            if self.toolTip != nextTooltip {
+                self.toolTip = nextTooltip
+            }
+            notifyHoverIfNeeded()
+            refreshCursor(at: pt, modifiers: event.modifierFlags)
+        } else {
             delegate?.canvasDidActivate(document)
             if case .adjustedFontSize(let steps) = outcome {
                 let cmdID = steps > 0 ? "INCFONTSIZE" : "DECFONTSIZE"

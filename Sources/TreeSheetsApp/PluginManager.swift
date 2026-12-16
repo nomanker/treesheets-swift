@@ -89,6 +89,10 @@ struct UnifiedPluginLoadReport: Sendable, Equatable {
         transitionReport.loadedIDs.count + scriptReport.plugins.count + themeReport.plugins.count
     }
 
+    var shaderErrorsByPluginID: [String: String] {
+        transitionReport.shaderErrorsByPluginID
+    }
+
     /// Merges errors from all three loaders without duplicating identical unreadable or malformed-JSON diagnostics
     /// for the same manifest file.
     private static func mergeErrors(

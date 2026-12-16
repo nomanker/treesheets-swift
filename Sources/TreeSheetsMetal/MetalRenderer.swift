@@ -552,12 +552,7 @@ public final class TreeSheetsMetalRenderer {
             return .failure(err)
         }
 
-        let fullSource: String
-        if trimmed.contains("#include <metal_stdlib>") {
-            fullSource = rawSource
-        } else {
-            fullSource = TreeSheetsMetalShaders.customTransitionPrelude + "\n" + rawSource
-        }
+        let fullSource = TreeSheetsMetalShaders.assembledCustomTransitionShaderSource(rawSource)
 
         do {
             let options = MTLCompileOptions()

@@ -4199,6 +4199,7 @@ final class AgentSocketServer {
                         "effectiveDurationMs": Int((plugin.defaultDuration * durationScale * 1000.0).rounded()),
                         "isBuiltIn": isBuiltIn,
                         "hasCustomMetal": plugin.customFragmentShaderSource != nil,
+                        "shaderError": workbench.pluginShaderErrorsByID[plugin.id] ?? NSNull(),
                         "active": workbench.settings.hierarchyTransitionPluginID == plugin.id,
                         "canPreview": plugin.defaultDuration > 0.001 && workbench.activeDocument != nil,
                         "manifestURL": manifestPath ?? NSNull(),
@@ -4241,6 +4242,9 @@ final class AgentSocketServer {
                 }
                 info["disabledScriptPluginIDs"] = workbench.settings.disabledScriptPluginIDs.sorted()
                 info["diagnostics"] = workbench.lastPluginLoadErrors
+                info["pluginDiagnostics"] = workbench.lastPluginLoadErrors
+                info["pluginShaderErrors"] = workbench.pluginShaderErrorsByID
+                info["shaderErrorBadge"] = workbench.localization.tr("Shader Error")
             case .quickJump:
                 let entries = workbench.activeDocument.map {
                     workbench.quickJumpEntries(for: $0, query: "")
@@ -4356,6 +4360,7 @@ final class AgentSocketServer {
                     "durationMs": Int((plugin.defaultDuration * 1000.0).rounded()),
                     "isBuiltIn": false,
                     "hasCustomMetal": plugin.customFragmentShaderSource != nil,
+                    "shaderError": workbench.pluginShaderErrorsByID[plugin.id] ?? NSNull(),
                     "shaderSource": plugin.customFragmentShaderSource ?? NSNull(),
                     "manifestURL": HierarchyTransitionRegistry.shared.userPluginManifestURL(for: plugin.id)?.path ?? NSNull(),
                     "shortcut": boundShortcut,
@@ -4406,6 +4411,8 @@ final class AgentSocketServer {
                 "pluginPipelineCacheInvalidationCount": workbench.pluginPipelineCacheInvalidationCount,
                 "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
                 "pluginLoadErrors": workbench.lastPluginLoadErrors,
+                "pluginDiagnostics": workbench.lastPluginLoadErrors,
+                "pluginShaderErrors": workbench.pluginShaderErrorsByID,
                 "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
                 "lastRevealedPluginManifestURL": workbench.lastRevealedPluginManifestURL?.path ?? NSNull(),
                 "lastExportedPluginArchiveURL": workbench.lastExportedPluginArchiveURL?.path ?? NSNull(),
@@ -4658,6 +4665,21 @@ final class AgentSocketServer {
             "canNavigateViewForward": doc.canNavigateViewForward,
             "viewHistoryBackCount": doc.viewHistoryBack.count,
             "viewHistoryForwardCount": doc.viewHistoryForward.count,
+            "hudShowsZoomedDepthPill": workbench.settings.showSpatialDepthHUD && !doc.doc.view.isEmpty,
+            "hudShowsOverviewHistoryPill": workbench.settings.showSpatialDepthHUD && doc.doc.view.isEmpty && doc.canNavigateViewForward,
+            "hudShowsViewHistoryControls": workbench.settings.showSpatialDepthHUD
+                && ((!doc.doc.view.isEmpty && (doc.canNavigateViewBack || doc.canNavigateViewForward))
+                    || (doc.doc.view.isEmpty && doc.canNavigateViewForward)),
+            "hudHeadlessSuppressed": workbench.launchConfig.headless,
+            "hudHistoryLabels": [
+                "viewHistory": workbench.localization.tr("View History"),
+                "backTitle": workbench.localization.tr("Back in View History"),
+                "forwardTitle": workbench.localization.tr("Forward in View History"),
+                "backHint": workbench.localization.tr("Return to the previous view in navigation history"),
+                "forwardHint": workbench.localization.tr("Advance to the next view in navigation history"),
+                "unavailable": workbench.localization.tr("Unavailable"),
+                "shaderError": workbench.localization.tr("Shader Error")
+            ],
             "pluginsDirectory": workbench.pluginsDirectoryURL().path,
             "transitionPluginIDs": HierarchyTransitionRegistry.shared.allPlugins.map(\.id),
             "transitionPlugins": transitionPluginsInspection,
@@ -4675,6 +4697,8 @@ final class AgentSocketServer {
             "pluginPipelineCacheInvalidationCount": workbench.pluginPipelineCacheInvalidationCount,
             "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
             "pluginLoadErrors": workbench.lastPluginLoadErrors,
+            "pluginDiagnostics": workbench.lastPluginLoadErrors,
+            "pluginShaderErrors": workbench.pluginShaderErrorsByID,
             "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
             "lastRevealedPluginManifestURL": workbench.lastRevealedPluginManifestURL?.path ?? NSNull(),
             "lastExportedPluginArchiveURL": workbench.lastExportedPluginArchiveURL?.path ?? NSNull(),
