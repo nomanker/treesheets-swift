@@ -1478,8 +1478,12 @@ public final class SheetDocument {
     }
 
     public func applyWithPath(recursive: Bool = false, _ fn: (inout Cell, CellPath) throws -> Void) throws {
-        guard let s = doc.selection, s.w > 0, s.h > 0 else {
-            throw TreeSheetsError.invalidDimensions("No cells selected.")
+        // `upstream/src/document.h:1264, 1321`: disambiguate missing selection (`NoSel()`) vs thin selection (`NoThin()`).
+        guard let s = doc.selection else {
+            throw TreeSheetsError.missingSelection
+        }
+        guard !s.isThin else {
+            throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
         }
         try change {
             func visitCell(_ cell: inout Cell, path: CellPath) throws {
@@ -1788,6 +1792,11 @@ public final class SheetDocument {
         lastInsertedPicture = picture
     }
 
+    /// Mirrors `A_LASTIMAGE` (`upstream/src/document.h:3519-3561`):
+    /// - When `lastPicture == nil`, clean zero-undo no-op.
+    /// - On thin selections (`s.isThin` with no non-thin multi-selection targets), `loopallcellssel(c, true)` visits 0 cells
+    ///   (clean zero-undo no-op, matching C++ where `A_LASTIMAGE` does not return `NoThin()`).
+    /// - Otherwise applies `picture` recursively to all selected cells and nested subgrid cells in one atomic undo step.
     public func repeatLastPicture(_ explicitPicture: Picture? = nil) {
         guard let picture = explicitPicture ?? lastInsertedPicture else { return }
         let targets = multiSelectedCellPaths(recursive: true)
@@ -1801,6 +1810,11 @@ public final class SheetDocument {
     }
 
     /// Adjusts the view-level display scale of images in the selection (`IMAGESCF` / `IMAGESCN`) without altering outer thumbnails (`R084`).
+    /// Matches `upstream/src/document.h:3664-3672, 4745-4767`:
+    /// - When no images exist in selection (including nested subgrids), or no image scale changes, returns as a clean zero-undo, zero-dirty no-op.
+    /// - On `IMAGESCN` (`percent == nil`), resets display scale to `1.0`, matching C++ `sys->frame->FromDIP(1.0)` on macOS:
+    ///   under `wxOSX` / Cocoa, logical coordinates ARE DIPs so `FromDIP(1.0)` returns `1.0` (whereas `GetContentScaleFactor()` is `2.0` on Retina;
+    ///   see `upstream/src/tsframe.h:2355` and `upstream/src/image.h:38-46`).
     public func scaleSelectedPicturesInView(percent: Double? = nil) {
         guard let s = doc.selection, s.w > 0, s.h > 0, let g = grid else { return }
         let baseDepth = s.grid.count + 1
@@ -1821,7 +1835,7 @@ public final class SheetDocument {
                         let maxScale = TreeSheetsPictures.maximumPictureScale(original, pathDepth: depth, viewDepth: viewDepth)
                         next = min(maxScale, max(1.0 / 16.0, current * 100.0 / percent))
                     } else {
-                        next = 1.0 // IMAGESCN reset
+                        next = 1.0 // IMAGESCN reset (`sys->frame->FromDIP(1.0)` == 1.0 on macOS)
                     }
                     if next != current {
                         let resized = TreeSheetsPictures.resizePictureInView(
@@ -2033,8 +2047,9 @@ public final class SheetDocument {
         variables: [String: Cell] = [:],
         flatHidden: ((Cell, CellPath) -> Bool)? = nil
     ) throws -> StructuredClipboard {
+        // `upstream/src/document.h:3047`: missing selection -> `NoSel()`.
         guard let s = doc.selection, let g = grid else {
-            throw TreeSheetsError.invalidDimensions("No cells selected.")
+            throw TreeSheetsError.missingSelection
         }
         // `upstream/src/document.h:3109-3111`: reject thin selections with exact C++ `NoThin()`.
         if s.isThin {

@@ -849,8 +849,9 @@ public enum TreeSheetsEditCommands {
             }
 
         case "TRANSPOSE":
-            guard s.w > 0 && s.h > 0 else {
-                throw TreeSheetsError.invalidDimensions("No cells selected.")
+            // `upstream/src/document.h:3790`: `if (selected.Thin()) { return NoThin(); }`
+            guard !s.isThin else {
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
             }
             d.change {
                 if s.w == g.cols && s.h == g.rows {
@@ -968,7 +969,7 @@ public enum TreeSheetsEditCommands {
             // `upstream/src/document.h:3538-3547`: resets cell/run/border colors recursively AND resets tag colors
             // to `{g_cellcolor_default (0xffffff), g_tagtextcolor_default (0xff0000)}` when a cell matches an existing tag.
             guard !s.isThin else {
-                throw TreeSheetsError.invalidDimensions("No cells selected.")
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
             }
             d.change {
                 let existingTagNames = Set(d.doc.tags.map(\.name))
@@ -1010,17 +1011,19 @@ public enum TreeSheetsEditCommands {
             }
 
         case "TAGADD", "TAGREMOVE":
-            // `upstream/src/document.h:3774-3787`: ignore empty cells and avoid recording no-op undo snapshots.
+            // `upstream/src/document.h:3047, 3774-3787`:
+            // - Missing selection (`selected.grid == nullptr`) throws `NoSel()` at the top of `execute`.
+            // - Thin selection (`selected.Thin()`) iterates 0 cells via `loopallcellssel(c, false)` and returns
+            //   cleanly with zero undo and no error.
+            // - `A_TAGADD` stores `{c->cellcolor, c->textcolor}` verbatim (`document.h:3777`), ignoring empty cells
+            //   and avoiding no-op undo snapshots.
             let targetPaths = d.multiSelectedCellPaths(recursive: false)
-            guard !targetPaths.isEmpty else {
-                throw TreeSheetsError.missingSelection
-            }
             var nextTags = d.doc.tags
             var mutated = false
             for entry in targetPaths {
                 guard let k = d.doc.cell(at: entry.path), !k.text.isEmpty else { continue }
                 if id == "TAGADD" {
-                    let fg: UInt32 = (k.color == 0) ? 0xff0000 : k.color
+                    let fg: UInt32 = k.color
                     if let idx = nextTags.firstIndex(where: { $0.name == k.text }) {
                         if nextTags[idx].background != k.background || nextTags[idx].foreground != fg {
                             nextTags[idx].background = k.background

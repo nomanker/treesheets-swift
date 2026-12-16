@@ -578,16 +578,23 @@ final class Wave26UpstreamCppParityTests: XCTestCase {
         XCTAssertEqual(d.doc.root.grid![2, 0].text, "=10+20")
         XCTAssertEqual(d.doc.root.grid![2, 0].type, 6)
 
-        // 4D. `TAGADD` / `TAGREMOVE` return NoSel() on missing/thin selections
+        // 4D. `TAGADD` / `TAGREMOVE` return NoSel() on missing selection (`document.h:3047`),
+        //     and iterate 0 cells cleanly with zero undo on thin selection (`document.h:3774-3787`).
         var opts = EditCommandOptions()
         d.choose(nil)
         XCTAssertThrowsError(try TreeSheetsEditCommands.execute("TAGADD", on: d, options: &opts)) { err in
             XCTAssertEqual(err as? TreeSheetsError, .missingSelection)
         }
-        d.choose(GridSelection(grid: [], x: 0, y: 0, w: 0, h: 1))
         XCTAssertThrowsError(try TreeSheetsEditCommands.execute("TAGREMOVE", on: d, options: &opts)) { err in
             XCTAssertEqual(err as? TreeSheetsError, .missingSelection)
         }
+        d.choose(GridSelection(grid: [], x: 0, y: 0, w: 0, h: 1))
+        let revBeforeThinTag = d.revision
+        let tagsBeforeThinTag = d.doc.tags
+        XCTAssertNoThrow(try TreeSheetsEditCommands.execute("TAGADD", on: d, options: &opts))
+        XCTAssertNoThrow(try TreeSheetsEditCommands.execute("TAGREMOVE", on: d, options: &opts))
+        XCTAssertEqual(d.revision, revBeforeThinTag, "TAGADD/TAGREMOVE on thin selection must be zero-undo no-ops")
+        XCTAssertEqual(d.doc.tags, tagsBeforeThinTag)
     }
 
     // MARK: - 5. AddImageToList Scale Clamping on .cts Load, Construction & Import

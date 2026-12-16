@@ -406,16 +406,12 @@ struct WorkbenchDialogSheetView: View {
             }
 
         case .scaleOrResampleImage(let mode, _):
-            let title: String = {
-                switch mode {
-                case .viewScalePercent: return localization.tr("Scale Image in Current View (%)…")
-                case .resampleWidth: return localization.tr("Resample Image Pixels (Width)…")
-                case .resamplePercent: return localization.tr("Resample Image Pixels (%)…")
-                }
-            }()
-            Text(title)
+            Text(localization.tr(mode.titleKey))
                 .font(.headline)
-            TextField(mode == .resampleWidth ? localization.tr("Width (px)") : "%", text: $textFieldInput)
+            Text(localization.tr(mode.promptKey))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField(localization.tr(mode.fieldLabelKey), text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
                 .focused($focusedField, equals: .primary)
                 .onSubmit { submitScaleOrResample(mode: mode) }
@@ -605,9 +601,14 @@ struct WorkbenchDialogSheetView: View {
             }
 
         case .numberPrompt(let kind, _):
-            Text(kind == .defaultColumnWidth ? localization.tr("Default Column Width…") : localization.tr("Print scale width (px, 0 = auto fit)"))
+            Text(kind == .defaultColumnWidth ? localization.tr("Default Column Width…") : localization.tr("Set Print Scale"))
                 .font(.headline)
-            TextField("", text: $textFieldInput)
+            if kind == .printScaleWidth {
+                Text(localization.tr("How many pixels wide should a page be? (0 for auto fit)"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            TextField(kind == .printScaleWidth ? localization.tr("scale:") : "", text: $textFieldInput)
                 .textFieldStyle(.roundedBorder)
                 .focused($focusedField, equals: .primary)
                 .onSubmit { submitNumberPrompt(kind: kind) }
@@ -1059,16 +1060,20 @@ struct WorkbenchDialogSheetView: View {
     }
 
     private func submitNumberPrompt(kind: NumberPromptKind) {
-        if let val = Int(textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            if kind == .defaultColumnWidth {
-                workbench.setDefaultColumnWidth(val)
-            } else {
-                workbench.activeDocument?.printing.scaleWidthPixels = Double(max(0, min(5000, val)))
-                workbench.bumpRevision()
-            }
+        guard let val = Int(textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            errorBanner = localization.tr("Enter a valid whole number.")
+            return
+        }
+        if kind == .defaultColumnWidth {
+            workbench.setDefaultColumnWidth(val)
             closeSheet()
         } else {
-            errorBanner = "Enter a valid whole number."
+            do {
+                try workbench.applyPrintScaleDialog(value: val)
+                closeSheet()
+            } catch {
+                errorBanner = error.localizedDescription
+            }
         }
     }
 
@@ -1166,22 +1171,12 @@ struct WorkbenchDialogSheetView: View {
 
     private func submitScaleOrResample(mode: ImageSizePromptMode) {
         guard let doc = workbench.activeDocument,
-              let val = Double(textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)),
-              val > 0 else {
-            errorBanner = "Enter a positive number."
+              let val = Int(textFieldInput.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            errorBanner = localization.tr("Enter a valid whole number.")
             return
         }
         do {
-            switch mode {
-            case .viewScalePercent:
-                doc.scaleSelectedPicturesInView(percent: val)
-            case .resampleWidth:
-                try workbench.resampleSelectedImages(in: doc, targetWidth: max(1, Int(val.rounded())))
-            case .resamplePercent:
-                try workbench.resampleSelectedImages(in: doc, percent: val)
-            }
-            workbench.syncLinkedViews(from: doc)
-            workbench.bumpRevision()
+            try workbench.applyScaleOrResampleImageDialog(mode: mode, value: val, for: doc)
             closeSheet()
         } catch {
             errorBanner = error.localizedDescription

@@ -562,7 +562,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
              "ENTERGRID", "ENTERGRIDN":
             return hasSel
         case "LASTIMAGE":
-            return hasSel && (workbench.lastPicture != nil || doc.lastInsertedPicture != nil)
+            return hasCells && (workbench.lastPicture != nil || doc.lastInsertedPicture != nil)
         case "COLLAPSE":
             return doc.doc.selection.map { !$0.isThin && $0.w * $0.h >= 2 } ?? false
         case "SORT", "SORTD":

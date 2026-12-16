@@ -3087,6 +3087,46 @@ final class AgentSocketServer {
         case "cancelFilterByTagsDialog":
             workbench.cancelFilterByTagsDialog()
 
+        case "submitScaleOrResampleImageDialog":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let mode: ImageSizePromptMode
+            if let modeStr = args["mode"] as? String, let parsed = ImageSizePromptMode(rawValue: modeStr) {
+                mode = parsed
+            } else if case .scaleOrResampleImage(let activeMode, _) = workbench.activeDialog {
+                mode = activeMode
+            } else {
+                throw TreeSheetsError.scriptError("No scaleOrResampleImage dialog active.")
+            }
+            guard let value = (args["value"] as? NSNumber)?.intValue else {
+                throw TreeSheetsError.scriptError("Missing integer value.")
+            }
+            do {
+                try workbench.applyScaleOrResampleImageDialog(mode: mode, value: value, for: doc)
+            } catch {
+                workbench.statusMessage = workbench.localization.tr(error.localizedDescription)
+                workbench.bumpRevision()
+            }
+
+        case "submitPrintScaleDialog":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            guard let value = (args["value"] as? NSNumber)?.intValue else {
+                throw TreeSheetsError.scriptError("Missing integer value.")
+            }
+            do {
+                try workbench.applyPrintScaleDialog(value: value, for: doc)
+            } catch {
+                workbench.statusMessage = workbench.localization.tr(error.localizedDescription)
+                workbench.bumpRevision()
+            }
+
+        case "cancelActiveDialog":
+            workbench.activeDialog = nil
+            workbench.bumpRevision()
+
         case "setHoverSelection":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
@@ -3738,6 +3778,22 @@ final class AgentSocketServer {
             case .languagePrompt(let currentPref):
                 info["currentPreference"] = currentPref
                 info["options"] = workbench.localization.supportedLanguageOptions().map(\.code)
+            case .scaleOrResampleImage(let mode, let initialValue):
+                info["mode"] = mode.rawValue
+                info["initialValue"] = initialValue
+                info["prompt"] = workbench.localization.tr(mode.promptKey)
+                info["fieldLabel"] = workbench.localization.tr(mode.fieldLabelKey)
+                info["minValue"] = mode.bounds.lowerBound
+                info["maxValue"] = mode.bounds.upperBound
+            case .numberPrompt(let kind, let currentValue):
+                info["numberKind"] = kind.rawValue
+                info["initialValue"] = currentValue
+                if kind == .printScaleWidth {
+                    info["prompt"] = workbench.localization.tr("How many pixels wide should a page be? (0 for auto fit)")
+                    info["fieldLabel"] = workbench.localization.tr("scale:")
+                    info["minValue"] = WorkbenchState.printScaleBounds.lowerBound
+                    info["maxValue"] = WorkbenchState.printScaleBounds.upperBound
+                }
             case .filterByTag(let tags, let preselected):
                 info["tags"] = tags
                 info["preselected"] = preselected
@@ -4024,6 +4080,7 @@ final class AgentSocketServer {
             "baseSize": workbench.settings.viewOptions.baseSize,
             "defaultBaseSize": workbench.settings.defaultBaseSize,
             "defaultColumnWidth": workbench.settings.defaultColumnWidth,
+            "printScaleWidthPixels": doc.printing.scaleWidthPixels,
             "roundness": workbench.settings.viewOptions.roundness,
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,

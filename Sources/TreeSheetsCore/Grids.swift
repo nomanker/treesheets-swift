@@ -502,8 +502,8 @@ public enum TreeSheetsGrids {
         guard let g = doc.root.cell(at: s.grid)?.grid else {
             throw TreeSheetsError.missingSelection
         }
-        guard s.w > 0 && s.h > 0 else {
-            throw TreeSheetsError.invalidDimensions("No cells selected.")
+        guard !s.isThin else {
+            throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
         }
         var out = try Grid(
             cols: s.w,

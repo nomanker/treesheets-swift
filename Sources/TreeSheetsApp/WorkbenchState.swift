@@ -599,18 +599,14 @@ enum WorkbenchDialog: Identifiable {
         case .editNote: return localization.tr("Edit Note…")
         case .resizeImageInView: return localization.tr("Resize in this view…")
         case .scaleOrResampleImage(let mode, _):
-            switch mode {
-            case .viewScalePercent: return localization.tr("Scale Image in Current View (%)…")
-            case .resampleWidth: return localization.tr("Resample Image Pixels (Width)…")
-            case .resamplePercent: return localization.tr("Resample Image Pixels (%)…")
-            }
+            return localization.tr(mode.titleKey)
         case .filterDateRange: return localization.tr("Filter by Date Range…")
         case .filterByTag: return localization.tr("Filter by Tag…")
         case .applyTagPrompt: return localization.tr("Apply Tag…")
         case .gridSizePrompt(let isSubgrid): return isSubgrid ? localization.tr("New subgrid") : localization.tr("New Sheet")
         case .pageSetup: return localization.tr("Page setup")
         case .numberPrompt(let kind, _):
-            return kind == .defaultColumnWidth ? localization.tr("Default Column Width…") : localization.tr("Print scale width (px, 0 = auto fit)")
+            return kind == .defaultColumnWidth ? localization.tr("Default Column Width…") : localization.tr("Set Print Scale")
         case .backgroundColorPrompt: return localization.tr("Document Background Color…")
         case .colorsPreferences: return localization.tr("Colors")
         case .customColorPrompt: return localization.tr("Colors…")
@@ -874,6 +870,43 @@ enum ImageSizePromptMode: String, Sendable {
     case viewScalePercent
     case resampleWidth
     case resamplePercent
+
+    /// Exact C++ `wxGetNumberFromUser` default (`upstream/src/document.h:3639-3646`).
+    var defaultValue: Int {
+        switch self {
+        case .resampleWidth: return 500
+        case .resamplePercent, .viewScalePercent: return 50
+        }
+    }
+
+    /// Exact C++ `wxGetNumberFromUser` `[min, max]` bounds (`upstream/src/document.h:3639-3646`).
+    var bounds: ClosedRange<Int> {
+        switch self {
+        case .resampleWidth: return 10...4000
+        case .resamplePercent, .viewScalePercent: return 5...400
+        }
+    }
+
+    /// Exact C++ dialog title (`upstream/src/document.h:3641, 3645`).
+    var titleKey: String {
+        "Image Resize"
+    }
+
+    /// Exact C++ prompt text (`upstream/src/document.h:3640, 3644`).
+    var promptKey: String {
+        switch self {
+        case .resampleWidth: return "Please enter the new image width:"
+        case .resamplePercent, .viewScalePercent: return "Please enter the percentage you want the image scaled by:"
+        }
+    }
+
+    /// Exact C++ field caption (`upstream/src/document.h:3640, 3644`).
+    var fieldLabelKey: String {
+        switch self {
+        case .resampleWidth: return "Width"
+        case .resamplePercent, .viewScalePercent: return "%"
+        }
+    }
 }
 
 enum NumberPromptKind: String, Sendable {
@@ -5767,6 +5800,11 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "LASTIMAGE":
+            // `upstream/src/document.h:3047, 3519-3561`: missing selection -> `NoSel()`;
+            // nil `lastPicture` or thin selection -> clean zero-undo no-op; otherwise recursive apply in 1 undo step.
+            guard doc.doc.selection != nil else {
+                throw TreeSheetsError.missingSelection
+            }
             doc.repeatLastPicture(lastPicture)
             return
         case "IMGRESIZE":
@@ -5781,33 +5819,45 @@ final class WorkbenchState: ObservableObject {
             activeDialog = .resizeImageInView(currentWidth: metrics.shownWidth, minWidth: minW, maxWidth: maxW)
             return
         case "IMAGESCF":
-            // `upstream/src/document.h:3638`: `if (!AnyImagesInSelection()) { return wxEmptyString; }`
+            // `upstream/src/document.h:3047, 3638, 3643-3645`: default 50, bounds 5...400.
+            guard doc.doc.selection != nil else {
+                throw TreeSheetsError.missingSelection
+            }
             guard doc.doc.selectedCells(recursive: true).contains(where: { $0.image >= 0 && $0.image < doc.doc.images.count }) else {
-                statusMessage = localization.tr("There are no images in the selection.")
+                statusMessage = ""
                 return
             }
-            activeDialog = .scaleOrResampleImage(mode: .viewScalePercent, initialValue: 50)
+            activeDialog = .scaleOrResampleImage(mode: .viewScalePercent, initialValue: ImageSizePromptMode.viewScalePercent.defaultValue)
             return
         case "IMAGESCN":
+            // `upstream/src/document.h:3047, 3664-3672, 4745-4767`: no-image selection is a clean zero-undo no-op;
+            // resets display scale to `FromDIP(1.0)` (`1.0` on macOS).
+            guard doc.doc.selection != nil else {
+                throw TreeSheetsError.missingSelection
+            }
             doc.scaleSelectedPicturesInView(percent: nil)
             return
         case "IMGRESAMPLE", "IMAGESCW":
+            // `upstream/src/document.h:3047, 3638-3641`: default 500, bounds 10...4000.
+            guard doc.doc.selection != nil else {
+                throw TreeSheetsError.missingSelection
+            }
             guard doc.doc.selectedCells(recursive: true).contains(where: { $0.image >= 0 && $0.image < doc.doc.images.count }) else {
-                statusMessage = localization.tr("There are no images in the selection.")
+                statusMessage = ""
                 return
             }
-            let defaultW: Int = {
-                if let path = doc.onePath, let m = photoMetrics(in: doc, at: path) { return max(16, m.pixelWidth / 2) }
-                return 400
-            }()
-            activeDialog = .scaleOrResampleImage(mode: .resampleWidth, initialValue: defaultW)
+            activeDialog = .scaleOrResampleImage(mode: .resampleWidth, initialValue: ImageSizePromptMode.resampleWidth.defaultValue)
             return
         case "IMAGESCP":
+            // `upstream/src/document.h:3047, 3638, 3643-3645`: default 50, bounds 5...400.
+            guard doc.doc.selection != nil else {
+                throw TreeSheetsError.missingSelection
+            }
             guard doc.doc.selectedCells(recursive: true).contains(where: { $0.image >= 0 && $0.image < doc.doc.images.count }) else {
-                statusMessage = localization.tr("There are no images in the selection.")
+                statusMessage = ""
                 return
             }
-            activeDialog = .scaleOrResampleImage(mode: .resamplePercent, initialValue: 50)
+            activeDialog = .scaleOrResampleImage(mode: .resamplePercent, initialValue: ImageSizePromptMode.resamplePercent.defaultValue)
             return
         case "SAVE_AS_PNG", "SAVE_AS_JPEG":
             try convertSelectedImages(in: doc, to: id == "SAVE_AS_PNG" ? .png : .jpeg)
@@ -5863,7 +5913,9 @@ final class WorkbenchState: ObservableObject {
             activeDialog = .numberPrompt(kind: .defaultColumnWidth, currentValue: settings.defaultColumnWidth)
             return
         case "PRINTSCALE":
-            activeDialog = .numberPrompt(kind: .printScaleWidth, currentValue: Int(doc.printing.scaleWidthPixels))
+            // `upstream/src/document.h:2761-2766`: default `0`, bounds `0...5000`, title `"Set Print Scale"`,
+            // prompt `"How many pixels wide should a page be? (0 for auto fit)"`.
+            activeDialog = .numberPrompt(kind: .printScaleWidth, currentValue: Self.printScaleDefaultValue)
             return
         case "DEFBGCOL":
             activeDialog = .backgroundColorPrompt(currentColor: doc.doc.root.background)
@@ -6255,6 +6307,58 @@ final class WorkbenchState: ObservableObject {
         statusMessage = localization.tr("Image(s) have been saved to disk.")
         bumpRevision()
         return written
+    }
+
+    /// Exact C++ `A_PRINTSCALE` default and bounds (`upstream/src/document.h:2761-2766`).
+    static let printScaleDefaultValue: Int = 0
+    static let printScaleBounds: ClosedRange<Int> = 0...5000
+
+    /// Shared dialog commit path for `A_IMAGESCW` (`10...4000`), `A_IMAGESCP` (`5...400`), and `A_IMAGESCF` (`5...400`)
+    /// (`upstream/src/document.h:3634-3662`). Used by both `DialogSheets` and headless tests.
+    func applyScaleOrResampleImageDialog(
+        mode: ImageSizePromptMode,
+        value: Int,
+        for doc: SheetDocument? = nil
+    ) throws {
+        guard let targetDoc = doc ?? activeDocument else {
+            throw TreeSheetsError.scriptError("No document open.")
+        }
+        guard mode.bounds.contains(value) else {
+            throw TreeSheetsError.invalidDimensions(
+                "Enter a value between \(mode.bounds.lowerBound) and \(mode.bounds.upperBound)."
+            )
+        }
+        switch mode {
+        case .viewScalePercent:
+            targetDoc.scaleSelectedPicturesInView(percent: Double(value))
+        case .resampleWidth:
+            try resampleSelectedImages(in: targetDoc, targetWidth: value)
+        case .resamplePercent:
+            try resampleSelectedImages(in: targetDoc, percent: Double(value))
+        }
+        syncLinkedViews(from: targetDoc)
+        if case .scaleOrResampleImage = activeDialog {
+            activeDialog = nil
+        }
+        bumpRevision()
+    }
+
+    /// Shared dialog commit path for `A_PRINTSCALE` (`0...5000`, `upstream/src/document.h:2761-2766`).
+    /// Used by both `DialogSheets` and headless tests.
+    func applyPrintScaleDialog(value: Int, for doc: SheetDocument? = nil) throws {
+        guard let targetDoc = doc ?? activeDocument else {
+            throw TreeSheetsError.scriptError("No document open.")
+        }
+        guard Self.printScaleBounds.contains(value) else {
+            throw TreeSheetsError.invalidDimensions(
+                "Enter a value between \(Self.printScaleBounds.lowerBound) and \(Self.printScaleBounds.upperBound)."
+            )
+        }
+        targetDoc.printing.scaleWidthPixels = Double(value)
+        if case .numberPrompt(kind: .printScaleWidth, _) = activeDialog {
+            activeDialog = nil
+        }
+        bumpRevision()
     }
 
     func resampleSelectedImages(in doc: SheetDocument, targetWidth: Int? = nil, percent: Double? = nil) throws {
