@@ -1003,6 +1003,7 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
     private var orderedIDs: [String] = []
     private var pluginsByID: [String: any HierarchyTransitionPlugin] = [:]
     private var userPluginIDs: Set<String> = []
+    private var userPluginManifestURLs: [String: URL] = [:]
 
     public init() {
         register(SpatialGatherTransitionPlugin())
@@ -1024,7 +1025,10 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
 
     /// Registers a drop-in user plugin while strictly refusing to clobber built-in plugin IDs.
     @discardableResult
-    public func registerUserPlugin(_ plugin: any HierarchyTransitionPlugin) -> Bool {
+    public func registerUserPlugin(
+        _ plugin: any HierarchyTransitionPlugin,
+        manifestURL: URL? = nil
+    ) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard !Self.builtInPluginIDs.contains(plugin.id) else {
@@ -1035,7 +1039,20 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
         }
         pluginsByID[plugin.id] = plugin
         userPluginIDs.insert(plugin.id)
+        if let manifestURL {
+            userPluginManifestURLs[plugin.id] = manifestURL.standardizedFileURL
+        } else {
+            userPluginManifestURLs.removeValue(forKey: plugin.id)
+        }
         return true
+    }
+
+    /// Returns the source manifest URL for a user-loaded transition plugin, or `nil` for built-ins / unknown IDs.
+    public func userPluginManifestURL(for id: String) -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard userPluginIDs.contains(id) else { return nil }
+        return userPluginManifestURLs[id]
     }
 
     public func unregister(id: String) {
@@ -1044,6 +1061,7 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
         pluginsByID.removeValue(forKey: id)
         orderedIDs.removeAll { $0 == id }
         userPluginIDs.remove(id)
+        userPluginManifestURLs.removeValue(forKey: id)
     }
 
     /// Removes every user-loaded plugin previously registered via `registerUserPlugin(_:)`
@@ -1058,6 +1076,7 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
         }
         orderedIDs.removeAll { toRemove.contains($0) }
         userPluginIDs.removeAll()
+        userPluginManifestURLs.removeAll()
     }
 
     public var loadedUserPluginIDs: [String] {
@@ -1487,7 +1506,7 @@ public enum HierarchyTransitionPluginLoader {
                 basePlugin: basePlugin
             )
 
-            if registry.registerUserPlugin(plugin) {
+            if registry.registerUserPlugin(plugin, manifestURL: manifestURL) {
                 loadedIDs.append(pluginID)
             } else {
                 errors.append("\(label): refused to overwrite built-in plugin '\(pluginID)'.")
@@ -1495,6 +1514,14 @@ public enum HierarchyTransitionPluginLoader {
         }
 
         return PluginLoadReport(loadedIDs: loadedIDs, errors: errors)
+    }
+
+    /// Convenience lookup for the manifest URL of a user-loaded transition plugin.
+    public static func userPluginManifestURL(
+        for id: String,
+        in registry: HierarchyTransitionRegistry = .shared
+    ) -> URL? {
+        registry.userPluginManifestURL(for: id)
     }
 
     private static func resolveBasePreset(_ presetID: String?) -> any HierarchyTransitionPlugin {

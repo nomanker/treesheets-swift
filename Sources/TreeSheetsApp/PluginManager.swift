@@ -41,6 +41,7 @@ struct ScriptPlugin: Identifiable, Sendable, Equatable {
     let descriptionText: String
     let scriptFile: String
     let scriptURL: URL
+    let manifestURL: URL
     let version: String
     let author: String
     let manifestLabel: String
@@ -177,6 +178,7 @@ struct ThemePlugin: Identifiable, Sendable, Equatable {
     let version: String
     let author: String
     let manifestLabel: String
+    let manifestURL: URL?
 
     /// Compact 5-color swatch dots displayed in the Plugins Manager card.
     var previewSwatches: [UInt32] {
@@ -203,7 +205,8 @@ struct ThemePlugin: Identifiable, Sendable, Equatable {
             isBuiltIn: true,
             version: "",
             author: "",
-            manifestLabel: "built-in"
+            manifestLabel: "built-in",
+            manifestURL: nil
         ),
         ThemePlugin(
             id: warmPaperID,
@@ -223,7 +226,8 @@ struct ThemePlugin: Identifiable, Sendable, Equatable {
             isBuiltIn: true,
             version: "",
             author: "",
-            manifestLabel: "built-in"
+            manifestLabel: "built-in",
+            manifestURL: nil
         ),
         ThemePlugin(
             id: nordicSlateID,
@@ -243,7 +247,8 @@ struct ThemePlugin: Identifiable, Sendable, Equatable {
             isBuiltIn: true,
             version: "",
             author: "",
-            manifestLabel: "built-in"
+            manifestLabel: "built-in",
+            manifestURL: nil
         )
     ]
 }
@@ -388,7 +393,8 @@ enum ThemePluginLoader {
                     isBuiltIn: false,
                     version: version,
                     author: author,
-                    manifestLabel: label
+                    manifestLabel: label,
+                    manifestURL: manifestURL.standardizedFileURL
                 )
             )
         }
@@ -691,6 +697,7 @@ enum ScriptPluginLoader {
                         descriptionText: description,
                         scriptFile: scriptRel,
                         scriptURL: scriptURL,
+                        manifestURL: manifestURL.standardizedFileURL,
                         version: version,
                         author: author,
                         manifestLabel: label
@@ -1401,6 +1408,337 @@ enum PluginBundleImporter {
             components.append(s)
         }
         return components.joined(separator: "/")
+    }
+
+    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
+        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        let candPath = candidate.path
+        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
+    }
+}
+
+// MARK: - Safe Sandboxed User Plugin Uninstaller
+
+struct UninstalledPluginResult: Sendable, Equatable {
+    let removedURLs: [URL]
+    let removedContainingDirectory: Bool
+}
+
+enum PluginBundleUninstallError: LocalizedError, Equatable {
+    case builtInPluginProtected(String)
+    case pluginNotFound(String)
+    case pathOutsidePluginsDirectory(String)
+    case removeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .builtInPluginProtected(let msg),
+             .pluginNotFound(let msg),
+             .pathOutsidePluginsDirectory(let msg),
+             .removeFailed(let msg):
+            return msg
+        }
+    }
+}
+
+/// Safely uninstalls user drop-in plugins strictly inside `<userDataDirectory>/plugins/`:
+/// - Refuses built-in transition & theme plugin IDs.
+/// - Verifies lexical & symlink-resolved containment strictly inside `pluginsDirectory` (never removing
+///   `pluginsDirectory` itself or anything outside it).
+/// - Removes a dedicated plugin subfolder when no other plugin manifests share that folder, or removes
+///   a top-level manifest plus its unshared sibling `shaderFile` / `scriptFile`.
+enum PluginBundleUninstaller {
+    @discardableResult
+    static func uninstallUserPlugin(
+        manifestURL: URL,
+        pluginsDirectory: URL,
+        kind: PluginKind? = nil,
+        pluginID: String? = nil
+    ) throws -> UninstalledPluginResult {
+        if let rawID = pluginID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawID.isEmpty {
+            try assertNotBuiltIn(id: rawID, kind: kind)
+        }
+
+        let fm = FileManager.default
+        let pluginsDirStd = pluginsDirectory.standardizedFileURL
+        var pluginsIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsDirStd.path, isDirectory: &pluginsIsDir),
+              pluginsIsDir.boolValue else {
+            throw PluginBundleUninstallError.pathOutsidePluginsDirectory(
+                "Plugins directory does not exist: \(pluginsDirStd.path)"
+            )
+        }
+        let pluginsDirReal = pluginsDirStd.resolvingSymlinksInPath().standardizedFileURL
+
+        let manifestStd = manifestURL.standardizedFileURL
+        guard isStrictlyInside(candidate: manifestStd, directory: pluginsDirStd) else {
+            throw PluginBundleUninstallError.pathOutsidePluginsDirectory(
+                "Refused uninstall: target '\(manifestStd.path)' is not strictly inside plugins directory."
+            )
+        }
+
+        // Catch symlinks (including dangling ones) whose destination escapes `pluginsDirectory`.
+        if let symDest = try? fm.destinationOfSymbolicLink(atPath: manifestStd.path) {
+            let resolvedDest: URL
+            if (symDest as NSString).isAbsolutePath {
+                resolvedDest = URL(fileURLWithPath: symDest).standardizedFileURL
+            } else {
+                resolvedDest = manifestStd.deletingLastPathComponent().appendingPathComponent(symDest).standardizedFileURL
+            }
+            let resolvedDestReal = resolvedDest.resolvingSymlinksInPath().standardizedFileURL
+            guard isStrictlyInside(candidate: resolvedDestReal, directory: pluginsDirReal) else {
+                throw PluginBundleUninstallError.pathOutsidePluginsDirectory(
+                    "Refused uninstall: symlinked manifest escapes plugins directory."
+                )
+            }
+        }
+
+        let manifestReal = manifestStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: manifestReal, directory: pluginsDirReal) else {
+            throw PluginBundleUninstallError.pathOutsidePluginsDirectory(
+                "Refused uninstall: resolved manifest path escapes plugins directory."
+            )
+        }
+
+        var manifestIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir),
+              !manifestIsDir.boolValue else {
+            throw PluginBundleUninstallError.pluginNotFound(
+                "Plugin manifest not found: \(manifestStd.lastPathComponent)"
+            )
+        }
+
+        // Parse manifest JSON (best-effort) to double-check built-in ID protection and discover sibling assets.
+        let parsedManifest = parseManifestMetadata(at: manifestStd)
+        if let manifestID = parsedManifest.id {
+            try assertNotBuiltIn(id: manifestID, kind: parsedManifest.kind ?? kind)
+        }
+
+        let parentDirStd = manifestStd.deletingLastPathComponent().standardizedFileURL
+        let parentDirReal = parentDirStd.resolvingSymlinksInPath().standardizedFileURL
+
+        // Dedicated plugin subdirectory: if `parentDir` sits strictly inside `pluginsDirectory` and holds
+        // no other plugin manifests anywhere inside it, remove the entire plugin folder cleanly.
+        if parentDirReal != pluginsDirReal
+            && isStrictlyInside(candidate: parentDirStd, directory: pluginsDirStd)
+            && isStrictlyInside(candidate: parentDirReal, directory: pluginsDirReal) {
+            let manifestsInSubtree = discoverAllManifestURLs(in: parentDirStd, rootReal: pluginsDirReal, fm: fm)
+            let otherManifests = manifestsInSubtree.filter {
+                $0.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path != manifestReal.path
+            }
+            if otherManifests.isEmpty {
+                do {
+                    try fm.removeItem(at: parentDirStd)
+                } catch {
+                    throw PluginBundleUninstallError.removeFailed(
+                        "Failed removing plugin folder '\(parentDirStd.lastPathComponent)': \(error.localizedDescription)"
+                    )
+                }
+                return UninstalledPluginResult(removedURLs: [parentDirStd], removedContainingDirectory: true)
+            }
+        }
+
+        // Top-level manifest (`plugins/foo.tsplugin.json`) or shared folder:
+        // collect assets referenced by OTHER manifests in `pluginsDirectory` so shared files are preserved.
+        let allManifests = discoverAllManifestURLs(in: pluginsDirStd, rootReal: pluginsDirReal, fm: fm)
+        var otherReferencedCanonicalPaths = Set<String>()
+        for otherURL in allManifests {
+            let otherReal = otherURL.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+            if otherReal.path == manifestReal.path { continue }
+            let otherMeta = parseManifestMetadata(at: otherURL)
+            let otherBaseDir = otherURL.deletingLastPathComponent().standardizedFileURL
+            for relAsset in otherMeta.referencedRelativeFiles {
+                if let assetURL = resolveContainedAsset(
+                    relativePath: relAsset,
+                    baseDirStd: otherBaseDir,
+                    pluginsDirStd: pluginsDirStd,
+                    pluginsDirReal: pluginsDirReal,
+                    fm: fm
+                ) {
+                    otherReferencedCanonicalPaths.insert(
+                        assetURL.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
+                    )
+                }
+            }
+        }
+
+        var removedURLs: [URL] = []
+        do {
+            try fm.removeItem(at: manifestStd)
+            removedURLs.append(manifestStd)
+        } catch {
+            throw PluginBundleUninstallError.removeFailed(
+                "Failed removing plugin manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        for relAsset in parsedManifest.referencedRelativeFiles {
+            guard let assetURL = resolveContainedAsset(
+                relativePath: relAsset,
+                baseDirStd: parentDirStd,
+                pluginsDirStd: pluginsDirStd,
+                pluginsDirReal: pluginsDirReal,
+                fm: fm
+            ) else {
+                continue
+            }
+            let assetRealPath = assetURL.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
+            guard !otherReferencedCanonicalPaths.contains(assetRealPath) else {
+                continue
+            }
+            var assetIsDir: ObjCBool = false
+            guard fm.fileExists(atPath: assetURL.path, isDirectory: &assetIsDir),
+                  !assetIsDir.boolValue else {
+                continue
+            }
+            do {
+                try fm.removeItem(at: assetURL)
+                removedURLs.append(assetURL)
+            } catch {
+                // Manifest is already removed; report removal failure cleanly if sibling deletion errors.
+                throw PluginBundleUninstallError.removeFailed(
+                    "Failed removing plugin asset '\(assetURL.lastPathComponent)': \(error.localizedDescription)"
+                )
+            }
+        }
+
+        return UninstalledPluginResult(removedURLs: removedURLs, removedContainingDirectory: false)
+    }
+
+    private struct ManifestMetadata {
+        let kind: PluginKind?
+        let id: String?
+        let referencedRelativeFiles: [String]
+    }
+
+    private static func assertNotBuiltIn(id: String, kind: PluginKind?) throws {
+        switch kind {
+        case .transition:
+            if HierarchyTransitionRegistry.builtInPluginIDs.contains(id) {
+                throw PluginBundleUninstallError.builtInPluginProtected(
+                    "Built-in transition plugin '\(id)' cannot be uninstalled."
+                )
+            }
+        case .theme:
+            if ThemePlugin.builtInThemeIDs.contains(id) {
+                throw PluginBundleUninstallError.builtInPluginProtected(
+                    "Built-in theme plugin '\(id)' cannot be uninstalled."
+                )
+            }
+        case .script:
+            break
+        case nil:
+            if HierarchyTransitionRegistry.builtInPluginIDs.contains(id)
+                || ThemePlugin.builtInThemeIDs.contains(id) {
+                throw PluginBundleUninstallError.builtInPluginProtected(
+                    "Built-in plugin '\(id)' cannot be uninstalled."
+                )
+            }
+        }
+    }
+
+    private static func parseManifestMetadata(at manifestURL: URL) -> ManifestMetadata {
+        guard let data = try? Data(contentsOf: manifestURL),
+              let dict = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any] else {
+            return ManifestMetadata(kind: nil, id: nil, referencedRelativeFiles: [])
+        }
+        let kind: PluginKind?
+        if let rawKind = dict["kind"] as? String {
+            let norm = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if norm.isEmpty || norm == "transition" {
+                kind = .transition
+            } else if norm == "script" {
+                kind = .script
+            } else if norm == "theme" {
+                kind = .theme
+            } else {
+                kind = nil
+            }
+        } else {
+            kind = .transition
+        }
+        let id = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var refs: [String] = []
+        if let shader = (dict["shaderFile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !shader.isEmpty {
+            refs.append(shader)
+        }
+        if let script = (dict["scriptFile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !script.isEmpty {
+            refs.append(script)
+        }
+        return ManifestMetadata(kind: kind, id: id?.isEmpty == false ? id : nil, referencedRelativeFiles: refs)
+    }
+
+    private static func resolveContainedAsset(
+        relativePath: String,
+        baseDirStd: URL,
+        pluginsDirStd: URL,
+        pluginsDirReal: URL,
+        fm: FileManager
+    ) -> URL? {
+        if (relativePath as NSString).isAbsolutePath
+            || relativePath.hasPrefix("/")
+            || relativePath.hasPrefix("~")
+            || relativePath.contains("\\") {
+            return nil
+        }
+        let candidateStd = baseDirStd.appendingPathComponent(relativePath).standardizedFileURL
+        guard isStrictlyInside(candidate: candidateStd, directory: pluginsDirStd) else {
+            return nil
+        }
+        if let symDest = try? fm.destinationOfSymbolicLink(atPath: candidateStd.path) {
+            let resolvedDest: URL
+            if (symDest as NSString).isAbsolutePath {
+                resolvedDest = URL(fileURLWithPath: symDest).standardizedFileURL
+            } else {
+                resolvedDest = candidateStd.deletingLastPathComponent().appendingPathComponent(symDest).standardizedFileURL
+            }
+            let resolvedDestReal = resolvedDest.resolvingSymlinksInPath().standardizedFileURL
+            guard isStrictlyInside(candidate: resolvedDestReal, directory: pluginsDirReal) else {
+                return nil
+            }
+        }
+        let candidateReal = candidateStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: candidateReal, directory: pluginsDirReal) else {
+            return nil
+        }
+        return candidateStd
+    }
+
+    private static func discoverAllManifestURLs(in directory: URL, rootReal: URL, fm: FileManager) -> [URL] {
+        var manifests: [URL] = []
+        var visitedDirs = Set<String>()
+        let startReal = directory.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+        visitedDirs.insert(startReal.path)
+
+        func walk(_ dir: URL, depth: Int) {
+            guard let entries = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return
+            }
+            for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: entry.path, isDirectory: &isDir) else { continue }
+                let entryReal = entry.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+                guard isStrictlyInside(candidate: entryReal, directory: rootReal) else { continue }
+                if isDir.boolValue {
+                    guard depth < 6, visitedDirs.insert(entryReal.path).inserted else { continue }
+                    walk(entry, depth: depth + 1)
+                } else {
+                    let lower = entry.lastPathComponent.lowercased()
+                    if lower == "manifest.tsplugin.json" || lower == "plugin.json" || lower.hasSuffix(".tsplugin.json") {
+                        manifests.append(entry.standardizedFileURL)
+                    }
+                }
+            }
+        }
+
+        walk(directory, depth: 0)
+        return manifests
     }
 
     private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {

@@ -1127,22 +1127,55 @@ struct WorkbenchDialogSheetView: View {
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                     Spacer(minLength: 8)
-                                    if isActive {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .foregroundStyle(WorkbenchPalette.accent)
-                                            Text(localization.tr("Active"))
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(WorkbenchPalette.accent)
+                                    HStack(spacing: 6) {
+                                        if plugin.defaultDuration > 0.001 {
+                                            Button {
+                                                errorBanner = ""
+                                                _ = workbench.previewTransitionPlugin(id: plugin.id)
+                                            } label: {
+                                                Label(localization.tr("Preview"), systemImage: "play.fill")
+                                            }
+                                            .controlSize(.small)
+                                            .disabled(workbench.activeDocument == nil)
+                                            .help(localization.tr("Preview"))
                                         }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(WorkbenchPalette.tint, in: Capsule())
-                                    } else {
-                                        Button(localization.tr("Activate")) {
-                                            workbench.runCommand("transition:\(plugin.id)")
+                                        if !isBuiltIn {
+                                            Button {
+                                                _ = workbench.revealUserPluginInFinder(kind: "transition", id: plugin.id)
+                                            } label: {
+                                                Image(systemName: "folder")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Reveal in Finder"))
+                                            .accessibilityLabel(localization.tr("Reveal in Finder"))
+
+                                            Button(role: .destructive) {
+                                                uninstallPluginFromManager(kind: "transition", id: plugin.id)
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .foregroundStyle(Color.red)
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Uninstall"))
+                                            .accessibilityLabel(localization.tr("Uninstall"))
                                         }
-                                        .controlSize(.small)
+                                        if isActive {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .foregroundStyle(WorkbenchPalette.accent)
+                                                Text(localization.tr("Active"))
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundStyle(WorkbenchPalette.accent)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(WorkbenchPalette.tint, in: Capsule())
+                                        } else {
+                                            Button(localization.tr("Activate")) {
+                                                workbench.runCommand("transition:\(plugin.id)")
+                                            }
+                                            .controlSize(.small)
+                                        }
                                     }
                                 }
                                 .padding(10)
@@ -1228,6 +1261,25 @@ struct WorkbenchDialogSheetView: View {
                                         }
                                         .controlSize(.small)
                                         .disabled(!canRun)
+
+                                        Button {
+                                            _ = workbench.revealUserPluginInFinder(kind: "script", id: plugin.id)
+                                        } label: {
+                                            Image(systemName: "folder")
+                                        }
+                                        .controlSize(.small)
+                                        .help(localization.tr("Reveal in Finder"))
+                                        .accessibilityLabel(localization.tr("Reveal in Finder"))
+
+                                        Button(role: .destructive) {
+                                            uninstallPluginFromManager(kind: "script", id: plugin.id)
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .foregroundStyle(Color.red)
+                                        }
+                                        .controlSize(.small)
+                                        .help(localization.tr("Uninstall"))
+                                        .accessibilityLabel(localization.tr("Uninstall"))
                                     }
                                     .padding(10)
                                     .background(
@@ -1298,22 +1350,44 @@ struct WorkbenchDialogSheetView: View {
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                     Spacer(minLength: 8)
-                                    if isActive {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .foregroundStyle(WorkbenchPalette.accent)
-                                            Text(localization.tr("Active"))
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(WorkbenchPalette.accent)
+                                    HStack(spacing: 6) {
+                                        if !theme.isBuiltIn {
+                                            Button {
+                                                _ = workbench.revealUserPluginInFinder(kind: "theme", id: theme.id)
+                                            } label: {
+                                                Image(systemName: "folder")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Reveal in Finder"))
+                                            .accessibilityLabel(localization.tr("Reveal in Finder"))
+
+                                            Button(role: .destructive) {
+                                                uninstallPluginFromManager(kind: "theme", id: theme.id)
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .foregroundStyle(Color.red)
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Uninstall"))
+                                            .accessibilityLabel(localization.tr("Uninstall"))
                                         }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(WorkbenchPalette.tint, in: Capsule())
-                                    } else {
-                                        Button(localization.tr("Apply")) {
-                                            workbench.runCommand("theme:\(theme.id)")
+                                        if isActive {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .foregroundStyle(WorkbenchPalette.accent)
+                                                Text(localization.tr("Active"))
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundStyle(WorkbenchPalette.accent)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(WorkbenchPalette.tint, in: Capsule())
+                                        } else {
+                                            Button(localization.tr("Apply")) {
+                                                workbench.runCommand("theme:\(theme.id)")
+                                            }
+                                            .controlSize(.small)
                                         }
-                                        .controlSize(.small)
                                     }
                                 }
                                 .padding(10)
@@ -1413,6 +1487,15 @@ struct WorkbenchDialogSheetView: View {
             } catch {
                 errorBanner = error.localizedDescription
             }
+        }
+    }
+
+    private func uninstallPluginFromManager(kind: String, id: String) {
+        errorBanner = ""
+        do {
+            _ = try workbench.uninstallUserPlugin(kind: kind, id: id)
+        } catch {
+            errorBanner = error.localizedDescription
         }
     }
 

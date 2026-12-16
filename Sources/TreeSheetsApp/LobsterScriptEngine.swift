@@ -3810,6 +3810,67 @@ final class AgentSocketServer {
                 throw error
             }
 
+        case "uninstallUserPlugin":
+            if let rawManifestPath = (args["manifestPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawManifestPath.isEmpty {
+                let targetURL = URL(fileURLWithPath: rawManifestPath)
+                let kindArg = (args["kind"] as? String).flatMap { PluginKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+                let idArg = (args["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let result = try workbench.uninstallUserPlugin(
+                    manifestURL: targetURL,
+                    kind: kindArg,
+                    pluginID: idArg
+                )
+                var state = buildStateInspection(inspectedPath: inspectedPath)
+                state["removedPaths"] = result.removedURLs.map(\.path)
+                state["removedContainingDirectory"] = result.removedContainingDirectory
+                return state
+            }
+            guard let kind = args["kind"] as? String, !kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'kind' ('transition'|'script'|'theme').")
+            }
+            guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'id'.")
+            }
+            let result = try workbench.uninstallUserPlugin(kind: kind, id: pluginID)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["removedPaths"] = result.removedURLs.map(\.path)
+            state["removedContainingDirectory"] = result.removedContainingDirectory
+            return state
+
+        case "userPluginManifestURL":
+            guard let kind = args["kind"] as? String, !kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'kind' ('transition'|'script'|'theme').")
+            }
+            guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'id'.")
+            }
+            let manifestURL = workbench.userPluginManifestURL(kind: kind, id: pluginID)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["manifestURL"] = manifestURL?.path ?? NSNull()
+            return state
+
+        case "revealUserPluginInFinder":
+            guard let kind = args["kind"] as? String, !kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'kind' ('transition'|'script'|'theme').")
+            }
+            guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'id'.")
+            }
+            let revealed = workbench.revealUserPluginInFinder(kind: kind, id: pluginID)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["revealedManifestURL"] = revealed?.path ?? NSNull()
+            return state
+
+        case "previewTransitionPlugin":
+            guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing transition plugin 'id'.")
+            }
+            let started = workbench.previewTransitionPlugin(id: pluginID)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["previewStarted"] = started
+            return state
+
         case "startPluginWatcher":
             let debounceMs: Double
             if let ms = args["debounceMs"] as? NSNumber, CFGetTypeID(ms) != CFBooleanGetTypeID(), ms.doubleValue.isFinite {
@@ -4008,15 +4069,19 @@ final class AgentSocketServer {
                 info["hierarchyTransitionDurationScale"] = durationScale
                 info["pluginsDirectory"] = workbench.pluginsDirectoryURL().path
                 info["transitionPlugins"] = HierarchyTransitionRegistry.shared.allPlugins.map { plugin -> [String: Any] in
-                    [
+                    let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+                    let manifestPath = isBuiltIn ? nil : HierarchyTransitionRegistry.shared.userPluginManifestURL(for: plugin.id)?.path
+                    return [
                         "id": plugin.id,
                         "displayName": plugin.displayName,
                         "description": plugin.descriptionText,
                         "durationMs": Int((plugin.defaultDuration * 1000.0).rounded()),
                         "effectiveDurationMs": Int((plugin.defaultDuration * durationScale * 1000.0).rounded()),
-                        "isBuiltIn": HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id),
+                        "isBuiltIn": isBuiltIn,
                         "hasCustomMetal": plugin.customFragmentShaderSource != nil,
-                        "active": workbench.settings.hierarchyTransitionPluginID == plugin.id
+                        "active": workbench.settings.hierarchyTransitionPluginID == plugin.id,
+                        "canPreview": plugin.defaultDuration > 0.001 && workbench.activeDocument != nil,
+                        "manifestURL": manifestPath ?? NSNull()
                     ]
                 }
                 info["scriptPlugins"] = workbench.loadedScriptPlugins.map { plugin -> [String: Any] in
@@ -4025,6 +4090,7 @@ final class AgentSocketServer {
                         "displayName": plugin.displayName,
                         "description": plugin.descriptionText,
                         "scriptFile": plugin.scriptFile,
+                        "manifestURL": plugin.manifestURL.path,
                         "version": plugin.version,
                         "author": plugin.author,
                         "enabled": workbench.isScriptPluginEnabled(plugin.id),
@@ -4039,6 +4105,7 @@ final class AgentSocketServer {
                         "displayName": theme.isBuiltIn ? workbench.localization.tr(theme.displayName) : theme.displayName,
                         "description": theme.isBuiltIn ? workbench.localization.tr(theme.descriptionText) : theme.descriptionText,
                         "isBuiltIn": theme.isBuiltIn,
+                        "manifestURL": theme.manifestURL?.path ?? NSNull(),
                         "version": theme.version,
                         "author": theme.author,
                         "active": activeThemeID == theme.id
@@ -4081,6 +4148,7 @@ final class AgentSocketServer {
                 "description": plugin.descriptionText,
                 "scriptFile": plugin.scriptFile,
                 "scriptPath": plugin.scriptURL.path,
+                "manifestURL": plugin.manifestURL.path,
                 "version": plugin.version,
                 "author": plugin.author,
                 "enabled": workbench.isScriptPluginEnabled(plugin.id),
@@ -4099,6 +4167,7 @@ final class AgentSocketServer {
                 "version": theme.version,
                 "author": theme.author,
                 "manifestLabel": theme.manifestLabel,
+                "manifestURL": theme.manifestURL?.path ?? NSNull(),
                 "active": activeThemePluginID == theme.id,
                 "colors": [
                     "cursorColor": Int(theme.colors.cursorColor),
@@ -4126,7 +4195,8 @@ final class AgentSocketServer {
                     "durationMs": Int((plugin.defaultDuration * 1000.0).rounded()),
                     "isBuiltIn": false,
                     "hasCustomMetal": plugin.customFragmentShaderSource != nil,
-                    "shaderSource": plugin.customFragmentShaderSource ?? NSNull()
+                    "shaderSource": plugin.customFragmentShaderSource ?? NSNull(),
+                    "manifestURL": HierarchyTransitionRegistry.shared.userPluginManifestURL(for: plugin.id)?.path ?? NSNull()
                 ]
             }
 
@@ -4146,6 +4216,7 @@ final class AgentSocketServer {
                 "viewColors": viewColorsDict,
                 "defaultColumnWidth": workbench.settings.defaultColumnWidth,
                 "agentServerRunning": workbench.agentServerRunning,
+                "recentFiles": workbench.settings.recentFiles,
                 "templates": workbench.settings.templates,
                 "userScripts": workbench.settings.userScripts,
                 "templatePickerInitialDirectory": workbench.templatePickerInitialDirectoryURL()?.path ?? NSNull(),
@@ -4169,6 +4240,8 @@ final class AgentSocketServer {
                 "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
                 "pluginLoadErrors": workbench.lastPluginLoadErrors,
                 "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
+                "lastRevealedPluginManifestURL": workbench.lastRevealedPluginManifestURL?.path ?? NSNull(),
+                "lastPreviewedTransitionPluginID": workbench.lastPreviewedTransitionPluginID ?? NSNull(),
                 "activeDialog": activeDialogDict,
                 "dialogError": workbench.encryptedDialogErrorMessage,
                 "queuedRecoveryChoices": workbench.queuedRecoveryChoices
@@ -4423,6 +4496,8 @@ final class AgentSocketServer {
             "lastPluginLoadErrors": workbench.lastPluginLoadErrors,
             "pluginLoadErrors": workbench.lastPluginLoadErrors,
             "lastOpenedPluginsFolder": workbench.lastOpenedPluginsFolderURL?.path ?? NSNull(),
+            "lastRevealedPluginManifestURL": workbench.lastRevealedPluginManifestURL?.path ?? NSNull(),
+            "lastPreviewedTransitionPluginID": workbench.lastPreviewedTransitionPluginID ?? NSNull(),
             "rootCols": doc.doc.root.grid?.cols ?? 0,
             "rootRows": doc.doc.root.grid?.rows ?? 0,
             "tags": doc.doc.tags.map(\.name),

@@ -485,6 +485,22 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         renderNow()
     }
 
+    /// Replays a non-destructive 120Hz GPU transition preview for `pluginID` right on this canvas
+    /// without mutating `document.doc.view`, `document.doc.selection`, dirty state, or undo history.
+    @discardableResult
+    public func triggerTransitionPreview(
+        pluginID: String,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) -> Bool {
+        syncBackingLayerMetrics()
+        let started = controller.triggerTransitionPreview(pluginID: pluginID, now: now)
+        updateDisplayLinkState()
+        if started {
+            renderNow()
+        }
+        return started
+    }
+
     public func renderNow() {
         syncBackingLayerMetrics()
         guard bounds.width >= 1.0,

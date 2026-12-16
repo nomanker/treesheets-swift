@@ -1100,6 +1100,10 @@ final class WorkbenchState: ObservableObject {
     private(set) var fontAtlasSyncCount: Int = 0
     /// Records the last plugins folder opened by `OPENPLUGINSFOLDER` (for headless test verification).
     private(set) var lastOpenedPluginsFolderURL: URL? = nil
+    /// Records the last user plugin manifest URL revealed in Finder (for headless test verification).
+    private(set) var lastRevealedPluginManifestURL: URL? = nil
+    /// Records the last transition plugin ID previewed via `previewTransitionPlugin(id:)`.
+    private(set) var lastPreviewedTransitionPluginID: String? = nil
 
     var isPluginDirectoryWatcherRunning: Bool {
         pluginDirectoryWatcher?.isRunning ?? false
@@ -1814,6 +1818,182 @@ final class WorkbenchState: ObservableObject {
                 .replacingOccurrences(of: "%s", with: error.localizedDescription)
             bumpRevision()
         }
+    }
+
+    /// Returns the source manifest URL for a user-loaded plugin (`"transition"`, `"script"`, or `"theme"`),
+    /// or `nil` for built-in or unknown plugin IDs.
+    func userPluginManifestURL(kind: String, id: String) -> URL? {
+        let normalizedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { return nil }
+        switch normalizedKind {
+        case "transition":
+            guard !HierarchyTransitionRegistry.builtInPluginIDs.contains(trimmedID) else { return nil }
+            return HierarchyTransitionRegistry.shared.userPluginManifestURL(for: trimmedID)
+        case "script":
+            return loadedScriptPlugins.first(where: { $0.id == trimmedID })?.manifestURL
+        case "theme":
+            guard !ThemePlugin.builtInThemeIDs.contains(trimmedID) else { return nil }
+            return loadedThemePlugins.first(where: { $0.id == trimmedID && !$0.isBuiltIn })?.manifestURL
+        default:
+            return nil
+        }
+    }
+
+    /// Safely uninstalls a user-loaded plugin (`"transition"`, `"script"`, or `"theme"`) strictly inside
+    /// `<userDataDirectory>/plugins/`, cleans up persisted settings/fallbacks, refreshes the directory watcher
+    /// baseline, reloads all plugins, saves preferences, and emits localized status.
+    @discardableResult
+    func uninstallUserPlugin(kind: String, id: String) throws -> UninstalledPluginResult {
+        let normalizedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw PluginBundleUninstallError.pluginNotFound("Plugin ID must not be empty.")
+        }
+
+        let pluginKind: PluginKind
+        let displayName: String
+        let manifestURL: URL?
+
+        switch normalizedKind {
+        case "transition":
+            pluginKind = .transition
+            if HierarchyTransitionRegistry.builtInPluginIDs.contains(trimmedID) {
+                throw PluginBundleUninstallError.builtInPluginProtected(
+                    "Built-in transition plugin '\(trimmedID)' cannot be uninstalled."
+                )
+            }
+            guard HierarchyTransitionRegistry.shared.contains(id: trimmedID) else {
+                throw PluginBundleUninstallError.pluginNotFound("Transition plugin not found: \(trimmedID)")
+            }
+            displayName = HierarchyTransitionRegistry.shared.plugin(for: trimmedID).displayName
+            manifestURL = HierarchyTransitionRegistry.shared.userPluginManifestURL(for: trimmedID)
+        case "script":
+            pluginKind = .script
+            guard let script = loadedScriptPlugins.first(where: { $0.id == trimmedID }) else {
+                throw PluginBundleUninstallError.pluginNotFound("Script plugin not found: \(trimmedID)")
+            }
+            displayName = script.displayName
+            manifestURL = script.manifestURL
+        case "theme":
+            pluginKind = .theme
+            if ThemePlugin.builtInThemeIDs.contains(trimmedID) {
+                throw PluginBundleUninstallError.builtInPluginProtected(
+                    "Built-in theme plugin '\(trimmedID)' cannot be uninstalled."
+                )
+            }
+            guard let theme = loadedThemePlugins.first(where: { $0.id == trimmedID && !$0.isBuiltIn }) else {
+                throw PluginBundleUninstallError.pluginNotFound("Theme plugin not found: \(trimmedID)")
+            }
+            displayName = theme.displayName
+            manifestURL = theme.manifestURL
+        default:
+            throw PluginBundleUninstallError.pluginNotFound(
+                "Unsupported plugin kind '\(kind)' (expected 'transition', 'script', or 'theme')."
+            )
+        }
+
+        guard let resolvedManifestURL = manifestURL else {
+            throw PluginBundleUninstallError.pluginNotFound(
+                "Manifest URL not found for user plugin '\(trimmedID)'."
+            )
+        }
+
+        let result = try PluginBundleUninstaller.uninstallUserPlugin(
+            manifestURL: resolvedManifestURL,
+            pluginsDirectory: pluginsDirectoryURL(),
+            kind: pluginKind,
+            pluginID: trimmedID
+        )
+
+        if pluginKind == .script {
+            settings.disabledScriptPluginIDs.remove(trimmedID)
+        }
+        if pluginKind == .transition && settings.hierarchyTransitionPluginID == trimmedID {
+            settings.hierarchyTransitionPluginID = SpatialGatherTransitionPlugin.pluginID
+        }
+
+        pluginDirectoryWatcher?.refreshBaseline()
+        _ = reloadAllPlugins(emitStatus: false)
+        savePreferences()
+        statusMessage = localization.tr("Plugin uninstalled: %s").replacingOccurrences(of: "%s", with: displayName)
+        bumpRevision()
+        return result
+    }
+
+    /// Direct sandboxed uninstall by manifest URL (used by E2E security tests verifying path containment).
+    @discardableResult
+    func uninstallUserPlugin(manifestURL: URL, kind: PluginKind? = nil, pluginID: String? = nil) throws -> UninstalledPluginResult {
+        let result = try PluginBundleUninstaller.uninstallUserPlugin(
+            manifestURL: manifestURL,
+            pluginsDirectory: pluginsDirectoryURL(),
+            kind: kind,
+            pluginID: pluginID
+        )
+        pluginDirectoryWatcher?.refreshBaseline()
+        _ = reloadAllPlugins(emitStatus: false)
+        savePreferences()
+        return result
+    }
+
+    /// Reveals a user-loaded plugin's manifest file in Finder (`!launchConfig.headless`).
+    @discardableResult
+    func revealUserPluginInFinder(kind: String, id: String) -> URL? {
+        guard let manifestURL = userPluginManifestURL(kind: kind, id: id),
+              FileManager.default.fileExists(atPath: manifestURL.path) else {
+            return nil
+        }
+        lastRevealedPluginManifestURL = manifestURL
+        if !launchConfig.headless {
+            NSWorkspace.shared.activateFileViewerSelecting([manifestURL])
+        }
+        return manifestURL
+    }
+
+    /// Triggers a non-destructive 120Hz Metal GPU transition preview for `id` right on the active canvas
+    /// without mutating `document.doc.view`, `document.doc.selection`, dirty state, or undo history.
+    @discardableResult
+    func previewTransitionPlugin(id: String) -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              HierarchyTransitionRegistry.shared.contains(id: trimmed) else {
+            return false
+        }
+        let plugin = HierarchyTransitionRegistry.shared.plugin(for: trimmed)
+        guard plugin.defaultDuration > 0.001,
+              let doc = activeDocument else {
+            return false
+        }
+
+        var started = false
+        if let canvas = WorkbenchFocusHelper.activeMetalCanvas(in: mainWindow, activeDocumentID: doc.id) {
+            started = canvas.triggerTransitionPreview(pluginID: plugin.id)
+        } else if let firstCanvas = WorkbenchFocusHelper.allMetalCanvases(in: mainWindow).first {
+            started = firstCanvas.triggerTransitionPreview(pluginID: plugin.id)
+        } else if launchConfig.headless {
+            let cfg = CanvasHostConfiguration(
+                viewOptions: settings.viewOptions,
+                hierarchyTransitionPluginID: plugin.id,
+                hierarchyTransitionDurationScale: settings.hierarchyTransitionDurationScale,
+                animationsEnabled: true
+            )
+            let previewController = CanvasInteractionController(
+                document: doc,
+                configuration: cfg,
+                viewportSize: CGSize(width: 800, height: 600),
+                contentsScale: 2.0
+            )
+            started = previewController.triggerTransitionPreview(pluginID: plugin.id)
+        }
+
+        if started {
+            lastPreviewedTransitionPluginID = plugin.id
+            let isBuiltIn = HierarchyTransitionRegistry.builtInPluginIDs.contains(plugin.id)
+            let title = isBuiltIn ? localization.tr(plugin.displayName) : plugin.displayName
+            statusMessage = "\(localization.tr("Preview")): \(title)"
+            bumpRevision()
+        }
+        return started
     }
 
     /// Clears runtime-compiled custom Metal transition shader pipelines across `sharedMetalRenderer` and
@@ -3942,6 +4122,43 @@ final class WorkbenchState: ObservableObject {
         rebuildMenus?()
     }
 
+    /// Prunes non-existent / unreadable entries from `settings.recentFiles` while preserving
+    /// canonical symlink deduplication, persisting to `preferences.json` if anything changed.
+    @discardableResult
+    func pruneRecentFiles() -> [String] {
+        let fm = FileManager.default
+        var seenCanonical = Set<String>()
+        var pruned: [String] = []
+        pruned.reserveCapacity(settings.recentFiles.count)
+        for path in settings.recentFiles {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir),
+                  !isDir.boolValue,
+                  fm.isReadableFile(atPath: path) else {
+                continue
+            }
+            let canonical = Self.canonicalFileURL(URL(fileURLWithPath: path)).path
+            if seenCanonical.insert(canonical).inserted {
+                pruned.append(path)
+            }
+        }
+        if pruned != settings.recentFiles {
+            settings.recentFiles = pruned
+            savePreferences()
+            bumpRevision()
+        }
+        return pruned
+    }
+
+    /// Empties `settings.recentFiles`, persists preferences, rebuilds menus, and emits localized status (`CLEARRECENT`).
+    func clearRecentFiles() {
+        settings.recentFiles.removeAll()
+        savePreferences()
+        rebuildMenus?()
+        statusMessage = localization.tr("Recent files cleared.")
+        bumpRevision()
+    }
+
     // MARK: - Import, Export & Native macOS Printing
 
     /// Imports one or more exchange files (XML/OPML/CSV/TSV/indented TXT) in order (`upstream/src/document.h:2573-2578`).
@@ -5586,15 +5803,18 @@ final class WorkbenchState: ObservableObject {
         }
         if rawID.hasPrefix("recent:") {
             let path = String(rawID.dropFirst(7))
+            if !FileManager.default.isReadableFile(atPath: path) {
+                _ = pruneRecentFiles()
+                rebuildMenus?()
+            }
             _ = try openDocument(at: URL(fileURLWithPath: path))
             return
         }
         if rawID.count == 5, rawID.hasPrefix("FILE"), let idx = Int(rawID.dropFirst(4)), idx >= 1, idx <= 9 {
-            // Match `AppMenus.populateRecentMenu` by indexing into existing readable recent files (`upstream/src/tsframe.h:198-219`).
-            let existing = settings.recentFiles.filter { FileManager.default.isReadableFile(atPath: $0) }
-            if existing.count != settings.recentFiles.count {
-                settings.recentFiles = existing
-                savePreferences()
+            // Match `AppMenus.populateRecentMenu` by pruning missing files cleanly (`upstream/src/tsframe.h:198-219`).
+            let beforeCount = settings.recentFiles.count
+            let existing = pruneRecentFiles()
+            if existing.count != beforeCount {
                 rebuildMenus?()
             }
             let pos = idx - 1
@@ -5627,9 +5847,7 @@ final class WorkbenchState: ObservableObject {
             return
         }
         if rawID == "CLEARRECENT" {
-            settings.recentFiles.removeAll()
-            savePreferences()
-            rebuildMenus?()
+            clearRecentFiles()
             return
         }
         if rawID.hasPrefix("lang:") {

@@ -487,6 +487,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         if cmd == "DETSCRIPT" {
             return !workbench.settings.userScripts.isEmpty
         }
+        if cmd == "CLEARRECENT" {
+            return !workbench.settings.recentFiles.isEmpty
+        }
 
         guard let doc = workbench.activeDocument else {
             return ["NEW", "OPEN", "OPENTEMPLATE", "ADDTEMPLATE", "ABOUT", "CHECKUPDATES",
@@ -853,20 +856,18 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
 
     private func populateRecentMenu(_ menu: NSMenu) {
         menu.removeAllItems()
-        let existing = workbench.settings.recentFiles.filter { FileManager.default.isReadableFile(atPath: $0) }
-        if existing.isEmpty {
-            let empty = NSMenuItem(title: "—", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            menu.addItem(empty)
-            return
-        }
+        let existing = workbench.pruneRecentFiles()
         for path in existing {
             let name = (path as NSString).lastPathComponent
             let mi = item("\(name) — \((path as NSString).deletingLastPathComponent)", command: "recent:\(path)", verbatimTitle: true)
             menu.addItem(mi)
         }
-        menu.addItem(.separator())
-        menu.addItem(item("Clear Recent", command: "CLEARRECENT"))
+        if !existing.isEmpty {
+            menu.addItem(.separator())
+        }
+        let clearItem = item("Clear Menu", command: "CLEARRECENT")
+        clearItem.isEnabled = !existing.isEmpty
+        menu.addItem(clearItem)
     }
 
     private func makeExamplesSubmenu() -> NSMenuItem {

@@ -800,6 +800,116 @@ public final class CanvasInteractionController {
         }
     }
 
+    /// Picks a representative hero cell rectangle strictly inside `contentRect` for non-destructive
+    /// live transition previews (preferring the currently selected cell, then a visible child cell,
+    /// and falling back to a centered hero card inside `contentRect`).
+    private func representativePreviewHeroRect(
+        in scene: CanvasRenderScene,
+        contentRect: CGRect
+    ) -> CGRect {
+        let vpRect = CGRect(origin: .zero, size: scene.viewportSize)
+
+        func usableHeroRect(for docRect: CGRect) -> CGRect? {
+            let screenRect = scene.camera.documentToScreen(docRect).intersection(vpRect)
+            guard !screenRect.isNull,
+                  screenRect.width >= 20.0,
+                  screenRect.height >= 16.0 else {
+                return nil
+            }
+            // Ensure the hero cell is visibly distinct from the full content frame so the preview motion reads clearly.
+            if screenRect.width < contentRect.width * 0.85 || screenRect.height < contentRect.height * 0.85 {
+                return screenRect
+            }
+            return nil
+        }
+
+        if let onePath = document.onePath,
+           let box = TreeSheetsLayout.box(for: onePath, in: scene.layoutRoot),
+           let rect = usableHeroRect(for: box.frame) {
+            return rect
+        }
+
+        if let sel = document.doc.selection,
+           let grid = document.doc.cell(at: sel.grid)?.grid {
+            let clampedX = max(0, min(grid.cols - 1, sel.x))
+            let clampedY = max(0, min(grid.rows - 1, sel.y))
+            let selPath = sel.grid + [clampedY * grid.cols + clampedX]
+            if let box = TreeSheetsLayout.box(for: selPath, in: scene.layoutRoot),
+               let rect = usableHeroRect(for: box.frame) {
+                return rect
+            }
+        }
+
+        for child in scene.layoutRoot.children {
+            if let rect = usableHeroRect(for: child.frame) {
+                return rect
+            }
+        }
+
+        let w = max(48.0, min(contentRect.width * 0.44, 240.0))
+        let h = max(36.0, min(contentRect.height * 0.36, 150.0))
+        return CGRect(
+            x: contentRect.midX - w * 0.5,
+            y: contentRect.midY - h * 0.5,
+            width: w,
+            height: h
+        )
+    }
+
+    /// Replays a non-destructive 120Hz GPU transition preview right on the active canvas using
+    /// the current scene and a representative hero cell rect, WITHOUT mutating `document.doc.view`,
+    /// `document.doc.selection`, dirty state, or undo history.
+    @discardableResult
+    public func triggerTransitionPreview(
+        pluginID: String,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) -> Bool {
+        let trimmed = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              HierarchyTransitionRegistry.shared.contains(id: trimmed) else {
+            return false
+        }
+        let plugin = HierarchyTransitionRegistry.shared.plugin(for: trimmed)
+        let durationScale = HierarchyTransitionSpeedPreset.clampDurationScale(
+            configuration.hierarchyTransitionDurationScale
+        )
+        let effectiveDuration = plugin.defaultDuration * durationScale
+        guard effectiveDuration > 0.001 else {
+            activeHierarchyTransition = nil
+            landingPulse = nil
+            return false
+        }
+
+        stopCameraAnimationImmediately()
+        let currentScene = buildRenderScene(caretVisible: false)
+        let targetRect = visibleContentRectInViewport(for: currentScene)
+        let sourceRect = representativePreviewHeroRect(in: currentScene, contentRect: targetRect)
+        let direction: HierarchyTransitionDirection = .zoomIn
+
+        let initialFrame = plugin.evaluate(
+            progress: 0.0,
+            direction: direction,
+            sourceRect: sourceRect,
+            targetRect: targetRect,
+            viewportSize: viewportSize
+        )
+        activeHierarchyTransition = ActiveHierarchyTransition(
+            token: UUID(),
+            pluginID: plugin.id,
+            direction: direction,
+            fromView: document.doc.view,
+            toView: document.doc.view,
+            outgoingScene: currentScene,
+            sourceRect: sourceRect,
+            targetRect: targetRect,
+            startTime: now,
+            duration: effectiveDuration,
+            currentFrame: initialFrame
+        )
+        landingPulse = nil
+        return true
+    }
+
     public func cancelHierarchyTransition() {
         activeHierarchyTransition = nil
         landingPulse = nil
