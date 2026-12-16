@@ -415,11 +415,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
 
     private var shouldRunDisplayLink: Bool {
         guard window != nil else { return false }
-        return controller.isAnimatingCamera
-            || controller.isAnimatingHierarchyTransition
-            || controller.isAnimatingLandingPulse
-            || controller.isEdgeAutoScrolling
-            || shouldBlinkCaret
+        return controller.needsDisplayLink || shouldBlinkCaret
     }
 
     private func updateDisplayLinkState() {

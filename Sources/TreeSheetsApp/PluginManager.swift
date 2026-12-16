@@ -45,6 +45,15 @@ struct ScriptPlugin: Identifiable, Sendable, Equatable {
     let version: String
     let author: String
     let manifestLabel: String
+
+    /// Primary editable file for a user script plugin (`.lobster` script file, falling back to manifest).
+    var primaryEditableFileURL: URL {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: scriptURL.path, isDirectory: &isDir), !isDir.boolValue {
+            return scriptURL.standardizedFileURL
+        }
+        return manifestURL.standardizedFileURL
+    }
 }
 
 /// Result of scanning and loading drop-in `"kind": "script"` plugins from disk.
@@ -183,6 +192,12 @@ struct ThemePlugin: Identifiable, Sendable, Equatable {
     let author: String
     let manifestLabel: String
     let manifestURL: URL?
+
+    /// Primary editable file for a user theme plugin (`.tsplugin.json` manifest), or `nil` for built-in themes.
+    var primaryEditableFileURL: URL? {
+        guard !isBuiltIn else { return nil }
+        return manifestURL?.standardizedFileURL
+    }
 
     /// Compact 5-color swatch dots displayed in the Plugins Manager card.
     var previewSwatches: [UInt32] {
@@ -801,6 +816,134 @@ enum UnifiedPluginManager {
             scriptReport: scriptReport,
             themeReport: themeReport
         )
+    }
+}
+
+/// Plugin source-file resolution helpers with symlink-safe containment inside `<userDataDirectory>/plugins/`.
+enum PluginManager {
+    /// Resolves the primary editable source file strictly inside `pluginsDirectory` for a user plugin:
+    /// - `.transition`: symlink-safe contained `.metal` shader file if present, otherwise its manifest URL.
+    /// - `.script`: symlink-safe contained `.lobster` script file if present, otherwise its manifest URL.
+    /// - `.theme`: its `.tsplugin.json` manifest URL.
+    /// - Built-in plugins or files escaping `pluginsDirectory` return `nil`.
+    static func primaryEditableFileURL(
+        for pluginID: String,
+        kind: UserPluginKind,
+        pluginsDirectory: URL,
+        transitionRegistry: HierarchyTransitionRegistry = .shared,
+        scriptPlugins: [ScriptPlugin] = [],
+        themePlugins: [ThemePlugin] = []
+    ) -> URL? {
+        let trimmedID = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { return nil }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var rootIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            return nil
+        }
+        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
+
+        switch kind {
+        case .transition:
+            guard !HierarchyTransitionRegistry.builtInPluginIDs.contains(trimmedID),
+                  let manifestURL = transitionRegistry.userPluginManifestURL(for: trimmedID) else {
+                return nil
+            }
+            let manifestStd = manifestURL.standardizedFileURL
+            guard isContainedRegularFile(
+                manifestStd,
+                insideStd: pluginsRootStd,
+                insideReal: pluginsRootReal,
+                fm: fm
+            ) else {
+                return nil
+            }
+            if let data = try? Data(contentsOf: manifestStd),
+               let rawDict = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
+               let rawShader = (rawDict["shaderFile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawShader.isEmpty,
+               !(rawShader as NSString).isAbsolutePath,
+               !rawShader.hasPrefix("/"),
+               !rawShader.hasPrefix("~"),
+               !rawShader.contains("\\") {
+                let pluginDirStd = manifestStd.deletingLastPathComponent().standardizedFileURL
+                let pluginDirReal = pluginDirStd.resolvingSymlinksInPath().standardizedFileURL
+                let shaderCand = pluginDirStd.appendingPathComponent(rawShader).standardizedFileURL
+                if isContainedRegularFile(shaderCand, insideStd: pluginDirStd, insideReal: pluginDirReal, fm: fm),
+                   isContainedRegularFile(shaderCand, insideStd: pluginsRootStd, insideReal: pluginsRootReal, fm: fm) {
+                    return shaderCand
+                }
+            }
+            return manifestStd
+
+        case .script:
+            guard let script = scriptPlugins.first(where: { $0.id == trimmedID }) else {
+                return nil
+            }
+            let scriptStd = script.scriptURL.standardizedFileURL
+            if isContainedRegularFile(scriptStd, insideStd: pluginsRootStd, insideReal: pluginsRootReal, fm: fm) {
+                return scriptStd
+            }
+            let manifestStd = script.manifestURL.standardizedFileURL
+            if isContainedRegularFile(manifestStd, insideStd: pluginsRootStd, insideReal: pluginsRootReal, fm: fm) {
+                return manifestStd
+            }
+            return nil
+
+        case .theme:
+            guard !ThemePlugin.builtInThemeIDs.contains(trimmedID),
+                  let theme = themePlugins.first(where: { $0.id == trimmedID && !$0.isBuiltIn }),
+                  let manifestURL = theme.manifestURL else {
+                return nil
+            }
+            let manifestStd = manifestURL.standardizedFileURL
+            guard isContainedRegularFile(
+                manifestStd,
+                insideStd: pluginsRootStd,
+                insideReal: pluginsRootReal,
+                fm: fm
+            ) else {
+                return nil
+            }
+            return manifestStd
+        }
+    }
+
+    private static func isContainedRegularFile(
+        _ candidateStd: URL,
+        insideStd: URL,
+        insideReal: URL,
+        fm: FileManager
+    ) -> Bool {
+        guard isStrictlyInside(candidate: candidateStd, directory: insideStd) else {
+            return false
+        }
+        if let symDest = try? fm.destinationOfSymbolicLink(atPath: candidateStd.path) {
+            let resolvedDest: URL
+            if (symDest as NSString).isAbsolutePath {
+                resolvedDest = URL(fileURLWithPath: symDest).standardizedFileURL
+            } else {
+                resolvedDest = candidateStd.deletingLastPathComponent().appendingPathComponent(symDest).standardizedFileURL
+            }
+            let resolvedDestReal = resolvedDest.resolvingSymlinksInPath().standardizedFileURL
+            guard isStrictlyInside(candidate: resolvedDestReal, directory: insideReal) else {
+                return false
+            }
+        }
+        let candidateReal = candidateStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: candidateReal, directory: insideReal) else {
+            return false
+        }
+        var isDir: ObjCBool = false
+        return fm.fileExists(atPath: candidateStd.path, isDirectory: &isDir) && !isDir.boolValue
+    }
+
+    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
+        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        let candPath = candidate.path
+        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
     }
 }
 
@@ -3295,6 +3438,258 @@ enum PluginScaffolder {
         }
 
         // Write into a hidden sibling staging folder, then move atomically into place so partial folders never exist.
+        let stagingDir = pluginsRootStd.appendingPathComponent(".tsplugin-scaffold-\(UUID().uuidString)", isDirectory: true)
+        var didMove = false
+        defer {
+            if !didMove {
+                try? fm.removeItem(at: stagingDir)
+            }
+        }
+
+        var createdRelativeFiles: [String] = []
+        do {
+            try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            let stagedManifestURL = stagingDir.appendingPathComponent(manifestFileName)
+            try manifestData.write(to: stagedManifestURL, options: .atomic)
+            createdRelativeFiles.append(manifestFileName)
+
+            if let assetName = assetFileName, let assetBody = assetContents {
+                let stagedAssetURL = stagingDir.appendingPathComponent(assetName)
+                try Data(assetBody.utf8).write(to: stagedAssetURL, options: .atomic)
+                createdRelativeFiles.append(assetName)
+            }
+
+            try fm.moveItem(at: stagingDir, to: destDirStd)
+            didMove = true
+        } catch {
+            throw PluginScaffoldError.writeFailed(
+                "Failed creating plugin '\(validatedID)': \(error.localizedDescription)"
+            )
+        }
+
+        let finalManifestURL = destDirStd.appendingPathComponent(manifestFileName).standardizedFileURL
+        let finalAssetURL = assetFileName.map { destDirStd.appendingPathComponent($0).standardizedFileURL }
+
+        return PluginScaffoldResult(
+            kind: kind,
+            id: validatedID,
+            displayName: displayName,
+            directoryURL: destDirStd,
+            manifestURL: finalManifestURL,
+            assetURL: finalAssetURL,
+            createdFiles: createdRelativeFiles.sorted()
+        )
+    }
+
+    /// Atomically duplicates a built-in color palette theme (`classic`, `warmPaper`, `nordicSlate`)
+    /// into a unique editable user theme bundle (e.g. `warmPaper-custom`, `warmPaper-custom-2`, ...)
+    /// preserving its exact 9-color `#RRGGBB` palette.
+    @discardableResult
+    static func duplicateBuiltInTheme(
+        themeID rawThemeID: String,
+        pluginsDirectory: URL,
+        existingUserIDs: Set<String> = []
+    ) throws -> PluginScaffoldResult {
+        let sourceID = rawThemeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let sourceTheme = ThemePlugin.builtInThemes.first(where: { $0.id == sourceID }) else {
+            throw PluginScaffoldError.invalidPluginID("Built-in theme '\(rawThemeID)' not found.")
+        }
+
+        let (uniqueID, copyIndex) = nextUniqueCustomID(
+            baseID: sourceTheme.id,
+            pluginsDirectory: pluginsDirectory,
+            existingUserIDs: existingUserIDs
+        )
+        let displayName = copyIndex == 1
+            ? "\(sourceTheme.displayName) (Custom)"
+            : "\(sourceTheme.displayName) (Custom \(copyIndex))"
+
+        let colors = sourceTheme.colors
+        let manifest = ThemePluginManifest(
+            kind: "theme",
+            id: uniqueID,
+            displayName: displayName,
+            description: sourceTheme.descriptionText,
+            version: "1.0.0",
+            author: "User",
+            colors: ThemePluginColorsManifest(
+                cursorColor: TreeSheetsColor.cssHex(colors.cursorColor),
+                hoverShadowColor: TreeSheetsColor.cssHex(colors.hoverShadowColor),
+                searchColor: TreeSheetsColor.cssHex(colors.searchColor),
+                linkColor: TreeSheetsColor.cssHex(colors.linkColor),
+                operationColor: TreeSheetsColor.cssHex(colors.operationColor),
+                varAssignColor: TreeSheetsColor.cssHex(colors.varAssignColor),
+                varReadColor: TreeSheetsColor.cssHex(colors.varReadColor),
+                viewColor: TreeSheetsColor.cssHex(colors.viewColor),
+                customColor: TreeSheetsColor.cssHex(colors.customColor)
+            )
+        )
+        let manifestData = try encodeManifest(manifest)
+        return try writeStagedBundle(
+            kind: .theme,
+            validatedID: uniqueID,
+            displayName: displayName,
+            manifestFileName: "\(uniqueID).tsplugin.json",
+            manifestData: manifestData,
+            assetFileName: nil,
+            assetContents: nil,
+            in: pluginsDirectory
+        )
+    }
+
+    /// Atomically duplicates a built-in hierarchy transition (such as `radialIris`, `spatialGather`,
+    /// `heroZoom`, `spatialDepth`, `crossfade`, or `none`) into a unique editable user `.metal`
+    /// transition bundle (e.g. `radialIris-custom`, `radialIris-custom-2`, ...) whose shader compiles
+    /// cleanly with 0 Metal errors. Never alters the active `spatialGather` default.
+    @discardableResult
+    static func duplicateBuiltInTransition(
+        pluginID rawPluginID: String,
+        pluginsDirectory: URL,
+        existingUserIDs: Set<String> = []
+    ) throws -> PluginScaffoldResult {
+        let sourceID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard HierarchyTransitionRegistry.builtInPluginIDs.contains(sourceID) else {
+            throw PluginScaffoldError.invalidPluginID("Built-in transition plugin '\(rawPluginID)' not found.")
+        }
+        let sourcePlugin = HierarchyTransitionRegistry.shared.plugin(for: sourceID)
+
+        let (uniqueID, copyIndex) = nextUniqueCustomID(
+            baseID: sourcePlugin.id,
+            pluginsDirectory: pluginsDirectory,
+            existingUserIDs: existingUserIDs
+        )
+        let displayName = copyIndex == 1
+            ? "\(sourcePlugin.displayName) (Custom)"
+            : "\(sourcePlugin.displayName) (Custom \(copyIndex))"
+
+        let shaderFileName = "\(uniqueID).metal"
+        let fragmentFnName: String
+        let shaderContents: String
+        if let builtInMSL = sourcePlugin.customFragmentShaderSource,
+           !builtInMSL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            fragmentFnName = sourcePlugin.customFragmentFunctionName
+            shaderContents = """
+            // TreeSheetsPluginKit Custom Transition Shader — Forked from \(sourcePlugin.displayName)
+            // Edit this file and save (or click "Reload Plugins") to preview changes live at 120Hz.
+            \(builtInMSL)
+            """
+        } else {
+            fragmentFnName = HierarchyTransitionPluginLoader.scaffoldTransitionFragmentFunctionName
+            shaderContents = """
+            // TreeSheetsPluginKit Custom Transition Shader — Forked from \(sourcePlugin.displayName)
+            \(HierarchyTransitionPluginLoader.scaffoldTransitionShaderMSL)
+            """
+        }
+
+        let effectiveDuration = sourcePlugin.defaultDuration > 0.001 ? sourcePlugin.defaultDuration : 0.28
+        let manifest = TransitionPluginManifest(
+            kind: "transition",
+            id: uniqueID,
+            displayName: displayName,
+            description: sourcePlugin.descriptionText,
+            duration: effectiveDuration,
+            basePreset: sourcePlugin.id,
+            shaderFile: shaderFileName,
+            fragmentFunction: fragmentFnName,
+            respectsReduceMotion: sourcePlugin.respectsReduceMotionByFallingBackToCrossfade
+        )
+        let manifestData = try encodeManifest(manifest)
+        return try writeStagedBundle(
+            kind: .transition,
+            validatedID: uniqueID,
+            displayName: displayName,
+            manifestFileName: "\(uniqueID).tsplugin.json",
+            manifestData: manifestData,
+            assetFileName: shaderFileName,
+            assetContents: shaderContents + "\n",
+            in: pluginsDirectory
+        )
+    }
+
+    private static func collectDiskPluginIDs(in pluginsDirectory: URL) -> Set<String> {
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var ids = Set<String>()
+        var rootIsDir: ObjCBool = false
+        if fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue {
+            for manifestURL in HierarchyTransitionPluginLoader.discoverManifestURLs(in: pluginsRootStd) {
+                if let data = try? Data(contentsOf: manifestURL),
+                   let dict = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
+                   let existingID = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !existingID.isEmpty {
+                    ids.insert(existingID)
+                }
+            }
+        }
+        return ids
+    }
+
+    private static func nextUniqueCustomID(
+        baseID: String,
+        pluginsDirectory: URL,
+        existingUserIDs: Set<String>
+    ) -> (id: String, copyIndex: Int) {
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var taken = existingUserIDs
+        taken.formUnion(collectDiskPluginIDs(in: pluginsRootStd))
+        taken.formUnion(HierarchyTransitionRegistry.builtInPluginIDs)
+        taken.formUnion(ThemePlugin.builtInThemeIDs)
+
+        let cleanBase = String(baseID.prefix(max(1, maxPluginIDLength - 12)))
+        var copyIndex = 1
+        while true {
+            let candidate = copyIndex == 1
+                ? "\(cleanBase)-custom"
+                : "\(cleanBase)-custom-\(copyIndex)"
+            let destPath = pluginsRootStd.appendingPathComponent(candidate, isDirectory: true).path
+            if !taken.contains(candidate) && !fm.fileExists(atPath: destPath) {
+                return (candidate, copyIndex)
+            }
+            copyIndex += 1
+        }
+    }
+
+    private static func writeStagedBundle(
+        kind: UserPluginKind,
+        validatedID: String,
+        displayName: String,
+        manifestFileName: String,
+        manifestData: Data,
+        assetFileName: String?,
+        assetContents: String?,
+        in pluginsDirectory: URL
+    ) throws -> PluginScaffoldResult {
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        let destDirStd = pluginsRootStd.appendingPathComponent(validatedID, isDirectory: true).standardizedFileURL
+        guard isStrictlyInside(candidate: destDirStd, directory: pluginsRootStd) else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Path traversal rejected: destination folder escapes plugins directory."
+            )
+        }
+        if fm.fileExists(atPath: destDirStd.path) {
+            throw PluginScaffoldError.duplicatePluginID(
+                "Plugin folder '\(validatedID)' already exists."
+            )
+        }
+
+        do {
+            try fm.createDirectory(at: pluginsRootStd, withIntermediateDirectories: true)
+        } catch {
+            throw PluginScaffoldError.writeFailed(
+                "Could not create plugins directory: \(error.localizedDescription)"
+            )
+        }
+
+        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
+        let destDirReal = pluginsRootReal.appendingPathComponent(validatedID, isDirectory: true).standardizedFileURL
+        guard isStrictlyInside(candidate: destDirReal, directory: pluginsRootReal) else {
+            throw PluginScaffoldError.pathTraversalRejected(
+                "Path traversal rejected: resolved destination escapes plugins directory."
+            )
+        }
+
         let stagingDir = pluginsRootStd.appendingPathComponent(".tsplugin-scaffold-\(UUID().uuidString)", isDirectory: true)
         var didMove = false
         defer {

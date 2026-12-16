@@ -313,6 +313,15 @@ public final class CanvasInteractionController {
         edgeAutoScrollPoint != nil
     }
 
+    /// `true` whenever any active 120Hz animation (camera, hierarchy transition, landing pulse, or edge auto-scroll)
+    /// requires DisplayLink ticks; returns `false` once settled so DisplayLink drops cleanly to 0% idle.
+    public var needsDisplayLink: Bool {
+        isAnimatingCamera
+            || isAnimatingHierarchyTransition
+            || isAnimatingLandingPulse
+            || isEdgeAutoScrolling
+    }
+
     public var isResizingPhoto: Bool {
         if case .photoResize = activeDrag { return true }
         return false
@@ -602,9 +611,9 @@ public final class CanvasInteractionController {
 
     public func buildRenderScene(caretVisible: Bool) -> CanvasRenderScene {
         // Detect direct `document.doc.view` changes (e.g. standalone canvas key commands) before building scene,
-        // supporting both settled views and rapid mid-transition chaining without double-triggering.
+        // supporting both settled views, just-settled transitions, and rapid mid-transition chaining/reversals.
         if activeHierarchyTransition == nil,
-           let snap = lastStableSceneSnapshot,
+           let snap = lastStableSceneSnapshot ?? lastPresentedSceneForChaining,
            snap.docID == document.id,
            snap.viewPath != document.doc.view {
             let oldView = snap.viewPath

@@ -1374,7 +1374,32 @@ struct WorkbenchDialogSheetView: View {
                                             )
                                             .accessibilityHint(localization.tr("Preview"))
                                         }
+                                        if isBuiltIn {
+                                            Button {
+                                                duplicateBuiltInPluginFromManager(kind: .transition, sourceID: plugin.id)
+                                            } label: {
+                                                Image(systemName: "doc.on.doc")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Duplicate & Customize…"))
+                                            .accessibilityLabel(
+                                                localization.tr("Duplicate & Customize %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Duplicate & Customize…"))
+                                        }
                                         if !isBuiltIn {
+                                            Button {
+                                                editPluginSourceFromManager(kind: .transition, id: plugin.id)
+                                            } label: {
+                                                Image(systemName: "square.and.pencil")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Edit File"))
+                                            .accessibilityLabel(
+                                                localization.tr("Edit %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Edit File"))
+
                                             Button {
                                                 exportPluginFromManager(kind: "transition", id: plugin.id)
                                             } label: {
@@ -1542,6 +1567,18 @@ struct WorkbenchDialogSheetView: View {
                                         .accessibilityHint(localization.tr("Run"))
 
                                         Button {
+                                            editPluginSourceFromManager(kind: .script, id: plugin.id)
+                                        } label: {
+                                            Image(systemName: "square.and.pencil")
+                                        }
+                                        .controlSize(.small)
+                                        .help(localization.tr("Edit File"))
+                                        .accessibilityLabel(
+                                            localization.tr("Edit %s").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                        )
+                                        .accessibilityHint(localization.tr("Edit File"))
+
+                                        Button {
                                             exportPluginFromManager(kind: "script", id: plugin.id)
                                         } label: {
                                             Image(systemName: "square.and.arrow.up")
@@ -1657,7 +1694,32 @@ struct WorkbenchDialogSheetView: View {
                                     }
                                     Spacer(minLength: 8)
                                     HStack(spacing: 6) {
+                                        if theme.isBuiltIn {
+                                            Button {
+                                                duplicateBuiltInPluginFromManager(kind: .theme, sourceID: theme.id)
+                                            } label: {
+                                                Image(systemName: "doc.on.doc")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Duplicate & Customize…"))
+                                            .accessibilityLabel(
+                                                localization.tr("Duplicate & Customize %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Duplicate & Customize…"))
+                                        }
                                         if !theme.isBuiltIn {
+                                            Button {
+                                                editPluginSourceFromManager(kind: .theme, id: theme.id)
+                                            } label: {
+                                                Image(systemName: "square.and.pencil")
+                                            }
+                                            .controlSize(.small)
+                                            .help(localization.tr("Edit File"))
+                                            .accessibilityLabel(
+                                                localization.tr("Edit %s").replacingOccurrences(of: "%s", with: title)
+                                            )
+                                            .accessibilityHint(localization.tr("Edit File"))
+
                                             Button {
                                                 exportPluginFromManager(kind: "theme", id: theme.id)
                                             } label: {
@@ -2270,6 +2332,20 @@ struct WorkbenchDialogSheetView: View {
         errorBanner = ""
         do {
             _ = try workbench.uninstallUserPlugin(kind: kind, id: id)
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    private func editPluginSourceFromManager(kind: UserPluginKind, id: String) {
+        errorBanner = ""
+        _ = workbench.openPluginSourceFileInEditor(pluginID: id, kind: kind)
+    }
+
+    private func duplicateBuiltInPluginFromManager(kind: UserPluginKind, sourceID: String) {
+        errorBanner = ""
+        do {
+            _ = try workbench.duplicateBuiltInPlugin(kind: kind, sourceID: sourceID)
         } catch {
             errorBanner = error.localizedDescription
         }

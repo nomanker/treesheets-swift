@@ -1129,6 +1129,8 @@ final class WorkbenchState: ObservableObject {
     private(set) var lastOpenedPluginsFolderURL: URL? = nil
     /// Records the last user plugin manifest URL revealed in Finder (for headless test verification).
     private(set) var lastRevealedPluginManifestURL: URL? = nil
+    /// Records the last user plugin source file URL opened for editing (for headless test verification).
+    private(set) var lastEditedPluginSourceFileURL: URL? = nil
     /// Records the last user plugin archive URL exported via `exportUserPlugin` (for headless test verification).
     private(set) var lastExportedPluginArchiveURL: URL? = nil
     /// Records the last transition plugin ID previewed via `previewTransitionPlugin(id:)`.
@@ -2266,6 +2268,75 @@ final class WorkbenchState: ObservableObject {
         }
 
         statusMessage = localization.tr("Plugin created: %s")
+            .replacingOccurrences(of: "%s", with: result.displayName)
+        bumpRevision()
+        return result
+    }
+
+    /// Resolves the primary editable source file strictly inside `<userDataDirectory>/plugins/` for a user plugin:
+    /// `.metal` shader for transitions (falling back to manifest), `.lobster` for scripts, manifest for themes,
+    /// and `nil` for built-in plugins or invalid paths.
+    func primaryEditableFileURL(for pluginID: String, kind: UserPluginKind) -> URL? {
+        PluginManager.primaryEditableFileURL(
+            for: pluginID,
+            kind: kind,
+            pluginsDirectory: pluginsDirectoryURL(),
+            transitionRegistry: HierarchyTransitionRegistry.shared,
+            scriptPlugins: loadedScriptPlugins,
+            themePlugins: loadedThemePlugins
+        )
+    }
+
+    /// Resolves and opens the primary editable file for a user plugin via `NSWorkspace.shared.open(_:)`
+    /// (only when `!launchConfig.headless`), records `lastEditedPluginSourceFileURL` and localized status,
+    /// and returns the verified URL.
+    @discardableResult
+    func openPluginSourceFileInEditor(pluginID: String, kind: UserPluginKind) -> URL? {
+        guard let url = primaryEditableFileURL(for: pluginID, kind: kind) else {
+            return nil
+        }
+        lastEditedPluginSourceFileURL = url
+        if !launchConfig.headless {
+            NSWorkspace.shared.open(url)
+        }
+        statusMessage = localization.tr("Editing plugin file: %s")
+            .replacingOccurrences(of: "%s", with: url.lastPathComponent)
+        bumpRevision()
+        return url
+    }
+
+    /// Duplicates a built-in theme (`classic`, `warmPaper`, `nordicSlate`) or built-in transition
+    /// (such as `radialIris`, `spatialGather`, `heroZoom`, `spatialDepth`, `crossfade`) into a unique
+    /// editable user bundle inside `<userDataDirectory>/plugins/`, immediately reloads all plugins,
+    /// preserves the active `spatialGather` default unless the user activates the copy, and emits localized status.
+    @discardableResult
+    func duplicateBuiltInPlugin(kind: UserPluginKind, sourceID: String) throws -> PluginScaffoldResult {
+        var existingUserIDs = Set<String>()
+        existingUserIDs.formUnion(HierarchyTransitionRegistry.shared.loadedUserPluginIDs)
+        existingUserIDs.formUnion(loadedScriptPlugins.map(\.id))
+        existingUserIDs.formUnion(loadedThemePlugins.map(\.id))
+
+        let result: PluginScaffoldResult
+        switch kind {
+        case .theme:
+            result = try PluginScaffolder.duplicateBuiltInTheme(
+                themeID: sourceID,
+                pluginsDirectory: pluginsDirectoryURL(),
+                existingUserIDs: existingUserIDs
+            )
+        case .transition:
+            result = try PluginScaffolder.duplicateBuiltInTransition(
+                pluginID: sourceID,
+                pluginsDirectory: pluginsDirectoryURL(),
+                existingUserIDs: existingUserIDs
+            )
+        case .script:
+            throw PluginScaffoldError.invalidPluginID("Built-in script plugins are not available for duplication.")
+        }
+
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        statusMessage = localization.tr("Duplicated plugin: %s")
             .replacingOccurrences(of: "%s", with: result.displayName)
         bumpRevision()
         return result
@@ -3789,6 +3860,55 @@ final class WorkbenchState: ObservableObject {
         return URL(fileURLWithPath: raw, isDirectory: true)
     }
 
+    /// Counts total cells and total text characters across `sheet.root` matching Original C++
+    /// `Cell::LoadWhich` (`upstream/src/cell.h:550-585`, `system.h:458-460`).
+    static func documentCellAndCharacterCounts(for sheet: Sheet) -> (cellCount: Int, characterCount: Int) {
+        var cells = 0
+        var chars = 0
+        func walk(_ cell: Cell) {
+            cells += 1
+            chars += cell.text.count
+            if let grid = cell.grid {
+                for child in grid.cells {
+                    walk(child)
+                }
+            }
+        }
+        walk(sheet.root)
+        return (cells, chars)
+    }
+
+    /// Formats the localized Original C++ `LoadDB` timed status message
+    /// (`upstream/src/system.h:491-495`: `"Loaded %s (%d cells, %d characters) in %lld milliseconds."`).
+    func formatLoadedStatusMessage(
+        filename: String,
+        sheet: Sheet,
+        elapsedMilliseconds: Int64
+    ) -> String {
+        let counts = Self.documentCellAndCharacterCounts(for: sheet)
+        return formatLoadedStatusMessage(
+            filename: filename,
+            cellCount: counts.cellCount,
+            characterCount: counts.characterCount,
+            elapsedMilliseconds: elapsedMilliseconds
+        )
+    }
+
+    /// Formats the localized Original C++ `LoadDB` timed status message with explicit counts and elapsed ms.
+    func formatLoadedStatusMessage(
+        filename: String,
+        cellCount: Int,
+        characterCount: Int,
+        elapsedMilliseconds: Int64
+    ) -> String {
+        let ms = max(Int64(0), elapsedMilliseconds)
+        let template = localization.tr("Loaded %s (%d cells, %d characters) in %lld milliseconds.")
+        var formatted = template.replacingOccurrences(of: "%s", with: filename)
+        formatted = Self.replaceFormatInts(formatted, [cellCount, characterCount])
+        formatted = formatted.replacingOccurrences(of: "%lld", with: "\(ms)")
+        return formatted
+    }
+
     @discardableResult
     func openDocument(
         at rawURL: URL,
@@ -3798,6 +3918,7 @@ final class WorkbenchState: ObservableObject {
         allowPasswordPrompt: Bool = true,
         updateLastOpenDirectory: Bool = true
     ) throws -> SheetDocument? {
+        let loadStartNs = DispatchTime.now().uptimeNanoseconds
         let fileURL = rawURL.standardizedFileURL
         let canonicalPath = Self.canonicalFileURL(fileURL).path
 
@@ -3930,7 +4051,15 @@ final class WorkbenchState: ObservableObject {
                 recordRecentFile(fileURL)
             }
         }
-        statusMessage = "\(localization.tr("Loaded")) \(fileURL.lastPathComponent)"
+        let loadEndNs = DispatchTime.now().uptimeNanoseconds
+        let elapsedMs: Int64 = loadEndNs >= loadStartNs
+            ? Int64((loadEndNs - loadStartNs) / 1_000_000)
+            : 0
+        statusMessage = formatLoadedStatusMessage(
+            filename: fileURL.path,
+            sheet: sheet,
+            elapsedMilliseconds: elapsedMs
+        )
         bumpRevision(persistSession: true)
         return doc
     }
@@ -4070,6 +4199,7 @@ final class WorkbenchState: ObservableObject {
         asTemplate: Bool = false,
         addToRecent: Bool = true
     ) throws {
+        let loadStartNs = DispatchTime.now().uptimeNanoseconds
         let decrypted = try TreeSheetsEncryption.unprotect(encryptedData: encryptedData, password: password)
         let sheet = try TreeSheetsCTS.readCTS(decrypted.data)
         let canonicalPath = Self.canonicalFileURL(fileURL).path
@@ -4118,7 +4248,15 @@ final class WorkbenchState: ObservableObject {
                 recordRecentFile(fileURL)
             }
         }
-        statusMessage = "\(localization.tr("Loaded")) \(fileURL.lastPathComponent)"
+        let loadEndNs = DispatchTime.now().uptimeNanoseconds
+        let elapsedMs: Int64 = loadEndNs >= loadStartNs
+            ? Int64((loadEndNs - loadStartNs) / 1_000_000)
+            : 0
+        statusMessage = formatLoadedStatusMessage(
+            filename: fileURL.path,
+            sheet: sheet,
+            elapsedMilliseconds: elapsedMs
+        )
         bumpRevision(persistSession: true)
     }
 
@@ -4181,6 +4319,7 @@ final class WorkbenchState: ObservableObject {
             activateDocument(existing)
             return existing
         }
+        let loadStartNs = DispatchTime.now().uptimeNanoseconds
         guard let url = AppResources.exampleURL(named: relativeName) else {
             throw TreeSheetsError.corruptedFile("Cannot open example \(relativeName)")
         }
@@ -4188,7 +4327,15 @@ final class WorkbenchState: ObservableObject {
         let sheet = try TreeSheetsCTS.readCTS(data)
         let doc = SheetDocument(doc: sheet, name: url.lastPathComponent, fileURL: nil)
         addDocument(doc, insertFirst: false, activate: true)
-        statusMessage = "\(localization.tr("Loaded")) \(url.lastPathComponent)"
+        let loadEndNs = DispatchTime.now().uptimeNanoseconds
+        let elapsedMs: Int64 = loadEndNs >= loadStartNs
+            ? Int64((loadEndNs - loadStartNs) / 1_000_000)
+            : 0
+        statusMessage = formatLoadedStatusMessage(
+            filename: url.path,
+            sheet: sheet,
+            elapsedMilliseconds: elapsedMs
+        )
         bumpRevision()
         return doc
     }

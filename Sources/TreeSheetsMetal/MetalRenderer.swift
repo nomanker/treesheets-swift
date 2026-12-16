@@ -374,7 +374,7 @@ public final class TreeSheetsMetalRenderer {
 
     private let frameSemaphore = DispatchSemaphore(value: ringBufferCount)
     private var ringSlots: [FrameBufferSlot] = []
-    private let outgoingTransitionSlot: FrameBufferSlot
+    private var outgoingTransitionSlots: [FrameBufferSlot] = []
     private var ringCursor: Int = 0
     private var cachedOffscreenTexture: MTLTexture? = nil
     private var transitionOutgoingTexture: MTLTexture? = nil
@@ -399,9 +399,9 @@ public final class TreeSheetsMetalRenderer {
         self.pipelines = try TreeSheetsMetalPipelines(device: dev, pixelFormat: pixelFormat)
         self.glyphAtlas = try TreeSheetsGlyphAtlas(device: dev)
         self.imageCache = TreeSheetsImageTextureCache(device: dev, commandQueue: queue)
-        self.outgoingTransitionSlot = try FrameBufferSlot(device: dev, index: 99)
         for i in 0..<Self.ringBufferCount {
             self.ringSlots.append(try FrameBufferSlot(device: dev, index: i))
+            self.outgoingTransitionSlots.append(try FrameBufferSlot(device: dev, index: 100 + i))
         }
     }
 
@@ -734,7 +734,7 @@ public final class TreeSheetsMetalRenderer {
             encodeRenderPass(
                 scene: outgoingScene,
                 prepared: preparedOutgoing,
-                slot: outgoingTransitionSlot,
+                slot: outgoingTransitionSlots[slotIndex],
                 targetTexture: outTex,
                 commandBuffer: cmdBuf
             )
@@ -806,7 +806,7 @@ public final class TreeSheetsMetalRenderer {
         encodeRenderPass(
             scene: outgoingScene,
             prepared: preparedOut,
-            slot: outgoingTransitionSlot,
+            slot: outgoingTransitionSlots[slotIndex],
             targetTexture: outTex,
             commandBuffer: cmdBuf
         )

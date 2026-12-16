@@ -3856,6 +3856,75 @@ final class AgentSocketServer {
             ] as [String: Any]
             return state
 
+        case "duplicateBuiltInPlugin":
+            guard let rawKind = (args["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let kind = UserPluginKind(rawValue: rawKind) else {
+                throw TreeSheetsError.invalidDimensions("Missing or invalid plugin 'kind' ('transition'|'theme').")
+            }
+            let sourceID = ((args["sourceID"] as? String) ?? (args["id"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sourceID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing built-in plugin 'sourceID'.")
+            }
+            let duplicated = try workbench.duplicateBuiltInPlugin(kind: kind, sourceID: sourceID)
+            var directShaderValidationError: Any = NSNull()
+            if duplicated.kind == .transition,
+               let shaderURL = duplicated.assetURL,
+               let shaderSource = try? String(contentsOf: shaderURL, encoding: .utf8) {
+                let plugin = HierarchyTransitionRegistry.shared.plugin(for: duplicated.id)
+                if let err = TreeSheetsMetalShaders.validateCustomTransitionShader(
+                    source: shaderSource,
+                    entryPoint: plugin.customFragmentFunctionName
+                ) {
+                    directShaderValidationError = err
+                }
+            }
+            let primaryEditableURL = workbench.primaryEditableFileURL(for: duplicated.id, kind: duplicated.kind)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["duplicatedPlugin"] = [
+                "kind": duplicated.kind.rawValue,
+                "id": duplicated.id,
+                "displayName": duplicated.displayName,
+                "directoryPath": duplicated.directoryURL.path,
+                "manifestPath": duplicated.manifestURL.path,
+                "assetPath": duplicated.assetURL?.path ?? NSNull(),
+                "createdFiles": duplicated.createdFiles,
+                "primaryEditableFilePath": primaryEditableURL?.path ?? NSNull(),
+                "directShaderValidationError": directShaderValidationError
+            ] as [String: Any]
+            return state
+
+        case "resolvePluginSourceFile":
+            guard let rawKind = (args["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let kind = UserPluginKind(rawValue: rawKind) else {
+                throw TreeSheetsError.invalidDimensions("Missing or invalid plugin 'kind' ('transition'|'script'|'theme').")
+            }
+            let pluginID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pluginID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'id'.")
+            }
+            let resolved = workbench.primaryEditableFileURL(for: pluginID, kind: kind)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["primaryEditableFilePath"] = resolved?.path ?? NSNull()
+            return state
+
+        case "openPluginSourceFileInEditor":
+            guard let rawKind = (args["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let kind = UserPluginKind(rawValue: rawKind) else {
+                throw TreeSheetsError.invalidDimensions("Missing or invalid plugin 'kind' ('transition'|'script'|'theme').")
+            }
+            let pluginID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pluginID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing plugin 'id'.")
+            }
+            let opened = workbench.openPluginSourceFileInEditor(pluginID: pluginID, kind: kind)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["openedFilePath"] = opened?.path ?? NSNull()
+            state["lastEditedPluginSourceFilePath"] = workbench.lastEditedPluginSourceFileURL?.path ?? NSNull()
+            return state
+
         case "sanitizedPluginID":
             var state = buildStateInspection(inspectedPath: inspectedPath)
             if let inputs = args["inputs"] as? [String] {
