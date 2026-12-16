@@ -176,8 +176,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var filterUnion: Bool = false
     var defaultJPEG: Bool = false
     var flatCopy: Bool = false
-    /// Active `HierarchyTransitionPlugin` ID (`"heroZoom"`, `"spatialDepth"`, `"crossfade"`, `"none"`, or custom plugin ID).
-    var hierarchyTransitionPluginID: String = HeroZoomMorphTransitionPlugin.pluginID
+    /// Active `HierarchyTransitionPlugin` ID (`"spatialGather"`, `"heroZoom"`, `"spatialDepth"`, `"crossfade"`, `"none"`, or custom plugin ID).
+    var hierarchyTransitionPluginID: String = SpatialGatherTransitionPlugin.pluginID
     var cellColor: UInt32 = 0xffffff
     var textColor: UInt32 = 0x000000
     var borderColor: UInt32 = 0xa0a0a0

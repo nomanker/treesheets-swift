@@ -52,9 +52,11 @@ final class Wave38HierarchyTransitionPluginTests: XCTestCase {
     func testPluginRegistryCustomRegistrationAndReduceMotionFallback() {
         let registry = HierarchyTransitionRegistry()
         let ids = registry.allPlugins.map(\.id)
-        XCTAssertEqual(ids, ["heroZoom", "spatialDepth", "crossfade", "none"])
+        XCTAssertEqual(ids, ["spatialGather", "heroZoom", "spatialDepth", "crossfade", "none"])
 
-        // Reduce motion maps animated hero/spatial plugins to gentle crossfade, while keeping `none` instant.
+        // Reduce motion maps animated gather/hero/spatial plugins to gentle crossfade, while keeping `none` instant.
+        XCTAssertEqual(registry.resolvedPlugin(for: "spatialGather", reduceMotion: false).id, "spatialGather")
+        XCTAssertEqual(registry.resolvedPlugin(for: "spatialGather", reduceMotion: true).id, "crossfade")
         XCTAssertEqual(registry.resolvedPlugin(for: "heroZoom", reduceMotion: false).id, "heroZoom")
         XCTAssertEqual(registry.resolvedPlugin(for: "heroZoom", reduceMotion: true).id, "crossfade")
         XCTAssertEqual(registry.resolvedPlugin(for: "spatialDepth", reduceMotion: true).id, "crossfade")
@@ -245,6 +247,106 @@ final class Wave38HierarchyTransitionPluginTests: XCTestCase {
         )
         XCTAssertEqual(directTransitionImg.width, beforeImg.width)
         XCTAssertEqual(directTransitionImg.height, beforeImg.height)
+    }
+
+    @MainActor
+    func testSpatialGatherNeighborDispersionAndInwardGatheringGPU() throws {
+        let vp = CGSize(width: 640, height: 480)
+        let heroCell = CGRect(x: 240, y: 150, width: 140, height: 80)
+        let fullView = CGRect(x: 16, y: 16, width: 608, height: 448)
+        let plugin = SpatialGatherTransitionPlugin()
+
+        // 1. Verify mathematically exact boundary identity on Zoom In (`t=0` intact parent, `t=1` intact child)
+        let in0 = plugin.evaluate(progress: 0.0, direction: .zoomIn, sourceRect: heroCell, targetRect: fullView, viewportSize: vp)
+        let inMid = plugin.evaluate(progress: 0.35, direction: .zoomIn, sourceRect: heroCell, targetRect: fullView, viewportSize: vp)
+        let in1 = plugin.evaluate(progress: 1.0, direction: .zoomIn, sourceRect: heroCell, targetRect: fullView, viewportSize: vp)
+
+        let gIn0 = try XCTUnwrap(in0.spatialGather)
+        let gInMid = try XCTUnwrap(inMid.spatialGather)
+        let gIn1 = try XCTUnwrap(in1.spatialGather)
+
+        XCTAssertEqual(gIn0.disperse, 0.0, accuracy: 0.001)
+        XCTAssertEqual(gIn0.neighborGap, 0.0, accuracy: 0.001)
+        XCTAssertEqual(gIn0.neighborBlurRadius, 0.0, accuracy: 0.001)
+        XCTAssertEqual(gIn0.neighborOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(gIn0.heroChildMix, 0.0, accuracy: 0.001)
+
+        XCTAssertGreaterThan(gInMid.neighborGap, 15.0, "Neighbors must visibly push outward during zoom-in")
+        XCTAssertGreaterThan(gInMid.neighborBlurRadius, 2.0, "Retreating neighbors must softly blur")
+        XCTAssertGreaterThan(gInMid.cardShadowOpacity, 0.05)
+
+        XCTAssertEqual(gIn1.disperse, 1.0, accuracy: 0.001)
+        XCTAssertEqual(gIn1.neighborOpacity, 0.0, accuracy: 0.001)
+        XCTAssertEqual(gIn1.heroChildMix, 1.0, accuracy: 0.001)
+        XCTAssertEqual(gIn1.cardShadowOpacity, 0.0, accuracy: 0.001)
+
+        // 2. Verify Zoom Out exact physical mirror (`t=0` intact child, `t=0.35` neighbors gliding inward, `t=1` intact parent)
+        let out0 = plugin.evaluate(progress: 0.0, direction: .zoomOut, sourceRect: fullView, targetRect: heroCell, viewportSize: vp)
+        let outMid = plugin.evaluate(progress: 0.35, direction: .zoomOut, sourceRect: fullView, targetRect: heroCell, viewportSize: vp)
+        let out1 = plugin.evaluate(progress: 1.0, direction: .zoomOut, sourceRect: fullView, targetRect: heroCell, viewportSize: vp)
+
+        let gOut0 = try XCTUnwrap(out0.spatialGather)
+        let gOutMid = try XCTUnwrap(outMid.spatialGather)
+        let gOut1 = try XCTUnwrap(out1.spatialGather)
+
+        XCTAssertEqual(gOut0.disperse, 1.0, accuracy: 0.001)
+        XCTAssertEqual(gOut0.neighborOpacity, 0.0, accuracy: 0.001)
+        XCTAssertEqual(gOut0.heroChildMix, 1.0, accuracy: 0.001)
+
+        XCTAssertGreaterThan(gOutMid.neighborGap, 8.0, "Converging neighbors still closing gap around shrinking cell")
+        XCTAssertGreaterThan(gOutMid.neighborOpacity, 0.5, "Converging neighbors must be clearly visible gliding inward")
+        XCTAssertGreaterThan(gOutMid.neighborBlurRadius, 0.5)
+
+        XCTAssertEqual(gOut1.disperse, 0.0, accuracy: 0.001)
+        XCTAssertEqual(gOut1.neighborGap, 0.0, accuracy: 0.001)
+        XCTAssertEqual(gOut1.neighborBlurRadius, 0.0, accuracy: 0.001)
+        XCTAssertEqual(gOut1.neighborOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(gOut1.heroChildMix, 0.0, accuracy: 0.001)
+
+        // 3. Real Apple Silicon GPU rendering of both Zoom In (disperse) and Zoom Out (gather)
+        let doc = makeNestedSheetDocument()
+        let config = CanvasHostConfiguration(
+            hierarchyTransitionPluginID: SpatialGatherTransitionPlugin.pluginID,
+            animationsEnabled: true
+        )
+        let canvas = MetalCanvasView(
+            frame: NSRect(origin: .zero, size: vp),
+            document: doc,
+            configuration: config
+        )
+        let overviewImg = try canvas.renderOffscreenImage()
+
+        // Zoom In
+        XCTAssertTrue(doc.zoom(1))
+        canvas.applyHostUpdate(document: doc, configuration: config, delegate: nil)
+        let inTrans = try XCTUnwrap(canvas.controller.activeHierarchyTransition)
+        XCTAssertEqual(inTrans.pluginID, SpatialGatherTransitionPlugin.pluginID)
+        canvas.stepDisplayLink(at: inTrans.startTime + inTrans.duration * 0.35)
+        let disperseImg = try canvas.renderOffscreenImage()
+        canvas.stepDisplayLink(at: inTrans.startTime + inTrans.duration + 0.05)
+        let deepImg = try canvas.renderOffscreenImage()
+
+        let hOverview = pixelChecksum(overviewImg)
+        let hDisperse = pixelChecksum(disperseImg)
+        let hDeep = pixelChecksum(deepImg)
+        XCTAssertNotEqual(hOverview, hDeep)
+        XCTAssertNotEqual(hDisperse, hOverview)
+        XCTAssertNotEqual(hDisperse, hDeep)
+
+        // Zoom Out
+        XCTAssertTrue(doc.zoom(-1))
+        canvas.applyHostUpdate(document: doc, configuration: config, delegate: nil)
+        let outTrans = try XCTUnwrap(canvas.controller.activeHierarchyTransition)
+        XCTAssertEqual(outTrans.direction, .zoomOut)
+        canvas.stepDisplayLink(at: outTrans.startTime + outTrans.duration * 0.35)
+        let gatherImg = try canvas.renderOffscreenImage()
+        canvas.stepDisplayLink(at: outTrans.startTime + outTrans.duration + 0.90)
+        XCTAssertFalse(canvas.controller.isAnimatingHierarchyTransition)
+        XCTAssertFalse(canvas.controller.isAnimatingLandingPulse)
+
+        let hGather = pixelChecksum(gatherImg)
+        XCTAssertNotEqual(hGather, hOverview)
+        XCTAssertNotEqual(hGather, hDeep)
     }
 
     private func pixelChecksum(_ image: CGImage) -> UInt64 {

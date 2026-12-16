@@ -55,7 +55,7 @@ public struct CanvasHostConfiguration: Equatable {
     public var defaultColumnWidth: Int
     public var isFocusedPane: Bool
     public var revisionToken: Int
-    /// Active `HierarchyTransitionPlugin` identifier (default: `"heroZoom"`).
+    /// Active `HierarchyTransitionPlugin` identifier (default: `"spatialGather"`).
     public var hierarchyTransitionPluginID: String
     /// Whether interactive 120Hz hierarchy transition animations are active (disable for deterministic snapshot rendering).
     public var animationsEnabled: Bool
@@ -70,7 +70,7 @@ public struct CanvasHostConfiguration: Equatable {
         defaultColumnWidth: Int = 80,
         isFocusedPane: Bool = true,
         revisionToken: Int = 0,
-        hierarchyTransitionPluginID: String = HeroZoomMorphTransitionPlugin.pluginID,
+        hierarchyTransitionPluginID: String = SpatialGatherTransitionPlugin.pluginID,
         animationsEnabled: Bool = true
     ) {
         self.viewOptions = viewOptions

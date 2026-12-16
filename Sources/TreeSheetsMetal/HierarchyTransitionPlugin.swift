@@ -13,6 +13,61 @@ public enum HierarchyTransitionDirection: String, Codable, Sendable, Equatable {
     case lateral
 }
 
+/// Parameters driving the 120Hz Metal GPU split-surroundings ("Spatial Gather & Disperse") shader:
+/// surrounding sibling cells physically push outward & softly blur on Zoom In, and glide inward
+/// from all four sides to embrace the exited cell on Zoom Out.
+public struct SpatialGatherParameters: Sendable, Equatable {
+    /// `0.0` = parent intact (neighbors snugly touching `parentHeroRect`);
+    /// `1.0` = neighbors fully dispersed/dissolved and child filling `childContentRect`.
+    public var disperse: Float
+    /// Hero cell rectangle inside the parent viewport (viewport points).
+    public var parentHeroRect: CGRect
+    /// Expanded sub-level content rectangle inside the child viewport (viewport points).
+    public var childContentRect: CGRect
+    /// Current animated rectangle of the elevated hero card (viewport points).
+    public var heroBoxRect: CGRect
+    /// Breathing gap (viewport points) pushed between `heroBoxRect` and the 4 surrounding neighbor edges.
+    public var neighborGap: Float
+    /// Extra outward spread scale applied to surrounding neighbor cells as they push away / gather in.
+    public var neighborSpreadScale: Float
+    /// Soft circular Gaussian blur radius (viewport points) on surrounding neighbor cells.
+    public var neighborBlurRadius: Float
+    /// Opacity (`0...1`) of surrounding neighbor cells.
+    public var neighborOpacity: Float
+    /// Cross-morph mix (`0` = parent hero cell, `1` = expanded child level) inside `heroBoxRect`.
+    public var heroChildMix: Float
+    /// Soft elevation drop-shadow opacity (`0...1`) cast by `heroBoxRect`.
+    public var cardShadowOpacity: Float
+    /// Corner radius (viewport points) of the elevated `heroBoxRect` card.
+    public var cardCornerRadius: Float
+
+    public init(
+        disperse: Float,
+        parentHeroRect: CGRect,
+        childContentRect: CGRect,
+        heroBoxRect: CGRect,
+        neighborGap: Float,
+        neighborSpreadScale: Float,
+        neighborBlurRadius: Float,
+        neighborOpacity: Float,
+        heroChildMix: Float,
+        cardShadowOpacity: Float,
+        cardCornerRadius: Float
+    ) {
+        self.disperse = disperse
+        self.parentHeroRect = parentHeroRect
+        self.childContentRect = childContentRect
+        self.heroBoxRect = heroBoxRect
+        self.neighborGap = neighborGap
+        self.neighborSpreadScale = neighborSpreadScale
+        self.neighborBlurRadius = neighborBlurRadius
+        self.neighborOpacity = neighborOpacity
+        self.heroChildMix = heroChildMix
+        self.cardShadowOpacity = cardShadowOpacity
+        self.cardCornerRadius = cardCornerRadius
+    }
+}
+
 /// GPU compositing parameters produced by a `HierarchyTransitionPlugin` for a single 120Hz frame.
 public struct HierarchyTransitionFrame: Sendable, Equatable {
     /// Progress in `[0, 1]` (linear wall-clock progress).
@@ -41,6 +96,9 @@ public struct HierarchyTransitionFrame: Sendable, Equatable {
     public var focusRingCornerRadius: Float
     public var focusRingStrokeWidth: Float
 
+    /// Optional split-surroundings parameters enabling true neighbor-cell dispersion/gathering on GPU.
+    public var spatialGather: SpatialGatherParameters?
+
     public init(
         progress: Double,
         easedProgress: Double,
@@ -54,7 +112,8 @@ public struct HierarchyTransitionFrame: Sendable, Equatable {
         focusRingRect: CGRect,
         focusRingOpacity: Float,
         focusRingCornerRadius: Float = 6.0,
-        focusRingStrokeWidth: Float = 2.5
+        focusRingStrokeWidth: Float = 2.5,
+        spatialGather: SpatialGatherParameters? = nil
     ) {
         self.progress = progress
         self.easedProgress = easedProgress
@@ -69,6 +128,7 @@ public struct HierarchyTransitionFrame: Sendable, Equatable {
         self.focusRingOpacity = focusRingOpacity
         self.focusRingCornerRadius = focusRingCornerRadius
         self.focusRingStrokeWidth = focusRingStrokeWidth
+        self.spatialGather = spatialGather
     }
 
     public static func identity(viewportSize: CGSize) -> HierarchyTransitionFrame {
@@ -135,6 +195,22 @@ private enum TransitionMath {
         return x < 0.5 ? 4.0 * x * x * x : 1.0 - pow(-2.0 * x + 2.0, 3.0) / 2.0
     }
 
+    /// Analytical critically-damped physical spring normalized to exact `[0, 1]` with zero overshoot.
+    /// Produces gentle launch acceleration (`f'(0) == 0`) followed by a silky 120Hz exponential settle.
+    static func criticallyDampedSpring(_ t: Double, omega: Double = 6.2) -> Double {
+        let x = clamp01(t)
+        let norm = 1.0 - (1.0 + omega) * exp(-omega)
+        guard norm > 1e-6 else { return x }
+        let raw = 1.0 - (1.0 + omega * x) * exp(-omega * x)
+        return clamp01(raw / norm)
+    }
+
+    static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        guard edge1 > edge0 else { return x >= edge1 ? 1.0 : 0.0 }
+        let u = clamp01((x - edge0) / (edge1 - edge0))
+        return u * u * (3.0 - 2.0 * u)
+    }
+
     static func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
         a + (b - a) * t
     }
@@ -199,7 +275,142 @@ private enum TransitionMath {
 
 // MARK: - Built-in Hierarchy Transition Plugins
 
-/// 1. Default plugin: Spatially-anchored Hero Zoom Morph (Keynote Magic Move / macOS App Open feel).
+/// 0. Default plugin: 120Hz Metal GPU Spatial Gather & Disperse.
+/// - Zoom In: surrounding neighbor cells physically push outward in all directions, softly blur, and dissolve
+///   while the focused cell lifts cleanly off the sheet and expands seamlessly into its sub-level.
+/// - Zoom Out: the sub-level shrinks cleanly back into its exact slot while all surrounding neighbor cells
+///   glide inward from the edges of the viewport, sharpening into crisp focus to embrace the exited cell.
+public struct SpatialGatherTransitionPlugin: HierarchyTransitionPlugin {
+    public static let pluginID = "spatialGather"
+    public let id = SpatialGatherTransitionPlugin.pluginID
+    public let displayName = "Spatial Gather & Disperse"
+    public let descriptionText = "Surrounding cells smoothly disperse outward on zoom in and gather inward around your cell on zoom out."
+    public let defaultDuration: TimeInterval = 0.40
+
+    public init() {}
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect rawSource: CGRect,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize
+    ) -> HierarchyTransitionFrame {
+        let t = TransitionMath.clamp01(progress)
+        let s = TransitionMath.criticallyDampedSpring(t, omega: 6.2)
+        let src = TransitionMath.sanitizedRect(rawSource, viewportSize: viewportSize)
+        let dst = TransitionMath.sanitizedRect(rawTarget, viewportSize: viewportSize)
+        let heroBox = TransitionMath.lerpRect(src, dst, s)
+
+        switch direction {
+        case .zoomIn:
+            let disperse = s
+            let neighborGap = Float(44.0 * pow(disperse, 0.82))
+            let neighborSpreadScale = Float(0.24 * disperse)
+            let neighborBlurRadius = Float(7.5 * TransitionMath.smoothstep(0.0, 0.72, disperse))
+            let neighborOpacity = Float(1.0 - TransitionMath.smoothstep(0.06, 0.80, disperse))
+            let heroChildMix = Float(TransitionMath.smoothstep(0.08, 0.54, t))
+            let cardShadowOpacity = Float(sin(Double.pi * s) * 0.24)
+            let cardCornerRadius = Float(TransitionMath.lerp(4.0, 10.0, sin(Double.pi * s)))
+            let ringOpacity = Float(sin(Double.pi * t) * 0.62)
+
+            let incoming = TransitionMath.rectToRectTransform(from: dst, to: heroBox, minScale: 0.14, maxScale: 1.0)
+            let outgoing = TransitionMath.pivotScaleTransform(
+                scale: TransitionMath.lerp(1.0, 1.45, disperse),
+                fromPivot: CGPoint(x: src.midX, y: src.midY),
+                toPivot: CGPoint(x: heroBox.midX, y: heroBox.midY)
+            )
+            let gather = SpatialGatherParameters(
+                disperse: Float(disperse),
+                parentHeroRect: src,
+                childContentRect: dst,
+                heroBoxRect: heroBox,
+                neighborGap: neighborGap,
+                neighborSpreadScale: neighborSpreadScale,
+                neighborBlurRadius: neighborBlurRadius,
+                neighborOpacity: neighborOpacity,
+                heroChildMix: heroChildMix,
+                cardShadowOpacity: cardShadowOpacity,
+                cardCornerRadius: cardCornerRadius
+            )
+            return HierarchyTransitionFrame(
+                progress: t,
+                easedProgress: s,
+                outgoingScale: outgoing.scale,
+                outgoingOffset: outgoing.offset,
+                outgoingOpacity: neighborOpacity,
+                outgoingDim: Float(0.14 * disperse),
+                incomingScale: incoming.scale,
+                incomingOffset: incoming.offset,
+                incomingOpacity: Float(TransitionMath.smoothstep(0.0, 0.45, t)),
+                focusRingRect: heroBox,
+                focusRingOpacity: ringOpacity,
+                focusRingCornerRadius: cardCornerRadius,
+                focusRingStrokeWidth: 2.0,
+                spatialGather: gather
+            )
+
+        case .zoomOut:
+            let disperse = 1.0 - s
+            let neighborGap = Float(50.0 * pow(disperse, 0.84))
+            let neighborSpreadScale = Float(0.28 * disperse)
+            let neighborBlurRadius = Float(7.0 * TransitionMath.smoothstep(0.0, 0.86, disperse))
+            // Surrounding neighbors fade in early so the user clearly watches them sweep inward across the whole motion!
+            let neighborOpacity = Float(TransitionMath.smoothstep(0.02, 0.60, s))
+            let heroChildMix = Float(1.0 - TransitionMath.smoothstep(0.50, 0.94, t))
+            let cardShadowOpacity = Float(sin(Double.pi * s) * 0.24)
+            let cardCornerRadius = Float(TransitionMath.lerp(4.0, 10.0, sin(Double.pi * s)))
+            let ringOpacity = Float(sin(Double.pi * t) * 0.72)
+
+            let outgoing = TransitionMath.rectToRectTransform(from: src, to: heroBox, minScale: 0.14, maxScale: 1.0)
+            let incoming = TransitionMath.pivotScaleTransform(
+                scale: TransitionMath.lerp(1.38, 1.0, s),
+                fromPivot: CGPoint(x: dst.midX, y: dst.midY),
+                toPivot: CGPoint(x: heroBox.midX, y: heroBox.midY)
+            )
+            let gather = SpatialGatherParameters(
+                disperse: Float(disperse),
+                parentHeroRect: dst,
+                childContentRect: src,
+                heroBoxRect: heroBox,
+                neighborGap: neighborGap,
+                neighborSpreadScale: neighborSpreadScale,
+                neighborBlurRadius: neighborBlurRadius,
+                neighborOpacity: neighborOpacity,
+                heroChildMix: heroChildMix,
+                cardShadowOpacity: cardShadowOpacity,
+                cardCornerRadius: cardCornerRadius
+            )
+            return HierarchyTransitionFrame(
+                progress: t,
+                easedProgress: s,
+                outgoingScale: outgoing.scale,
+                outgoingOffset: outgoing.offset,
+                outgoingOpacity: heroChildMix,
+                outgoingDim: 0.0,
+                incomingScale: incoming.scale,
+                incomingOffset: incoming.offset,
+                incomingOpacity: neighborOpacity,
+                focusRingRect: heroBox,
+                focusRingOpacity: ringOpacity,
+                focusRingCornerRadius: cardCornerRadius,
+                focusRingStrokeWidth: 2.2,
+                spatialGather: gather
+            )
+
+        case .lateral:
+            return HeroZoomMorphTransitionPlugin().evaluate(
+                progress: t,
+                direction: .lateral,
+                sourceRect: src,
+                targetRect: dst,
+                viewportSize: viewportSize
+            )
+        }
+    }
+}
+
+/// 1. Spatially-anchored Hero Zoom Morph (Keynote Magic Move / macOS App Open feel).
 public struct HeroZoomMorphTransitionPlugin: HierarchyTransitionPlugin {
     public static let pluginID = "heroZoom"
     public let id = HeroZoomMorphTransitionPlugin.pluginID
@@ -563,6 +774,7 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
     private var pluginsByID: [String: any HierarchyTransitionPlugin] = [:]
 
     public init() {
+        register(SpatialGatherTransitionPlugin())
         register(HeroZoomMorphTransitionPlugin())
         register(SpatialDepthTransitionPlugin())
         register(CrossfadeTransitionPlugin())
@@ -594,7 +806,7 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
     public func plugin(for id: String) -> any HierarchyTransitionPlugin {
         lock.lock()
         defer { lock.unlock() }
-        return pluginsByID[id] ?? HeroZoomMorphTransitionPlugin()
+        return pluginsByID[id] ?? SpatialGatherTransitionPlugin()
     }
 
     /// Resolves the active plugin honoring macOS "Reduce Motion" accessibility preference when appropriate.

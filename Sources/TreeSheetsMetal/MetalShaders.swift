@@ -120,6 +120,16 @@ public struct TransitionCompositeUniforms: Sendable {
     public var backdropColor: SIMD4<Float>
     /// `(linearProgress, easedProgress, 0, 0)` available to built-in and custom `.metal` transition plugins.
     public var timing: SIMD4<Float>
+    /// `(hx, hy, hw, hh)` hero cell rectangle inside the parent viewport (viewport points).
+    public var parentHeroRect: SIMD4<Float>
+    /// `(cx, cy, cw, ch)` expanded sub-level content rectangle inside the child viewport (viewport points).
+    public var childContentRect: SIMD4<Float>
+    /// `(bx, by, bw, bh)` current animated hero card rectangle (viewport points).
+    public var heroBoxRect: SIMD4<Float>
+    /// `(spatialGatherEnabledFlag, neighborGap, neighborSpreadScale, neighborBlurRadius)`
+    public var gatherMotion: SIMD4<Float>
+    /// `(neighborOpacity, heroChildMix, cardShadowOpacity, cardCornerRadius)`
+    public var gatherVisual: SIMD4<Float>
 
     public init(
         viewportSize: CGSize,
@@ -162,6 +172,45 @@ public struct TransitionCompositeUniforms: Sendable {
         self.focusRingColor = focusRingColor
         self.backdropColor = backdropColor
         self.timing = SIMD4<Float>(Float(frame.progress), Float(frame.easedProgress), 0.0, 0.0)
+
+        if let g = frame.spatialGather {
+            self.parentHeroRect = SIMD4<Float>(
+                Float(g.parentHeroRect.origin.x),
+                Float(g.parentHeroRect.origin.y),
+                Float(max(1.0, g.parentHeroRect.width)),
+                Float(max(1.0, g.parentHeroRect.height))
+            )
+            self.childContentRect = SIMD4<Float>(
+                Float(g.childContentRect.origin.x),
+                Float(g.childContentRect.origin.y),
+                Float(max(1.0, g.childContentRect.width)),
+                Float(max(1.0, g.childContentRect.height))
+            )
+            self.heroBoxRect = SIMD4<Float>(
+                Float(g.heroBoxRect.origin.x),
+                Float(g.heroBoxRect.origin.y),
+                Float(max(1.0, g.heroBoxRect.width)),
+                Float(max(1.0, g.heroBoxRect.height))
+            )
+            self.gatherMotion = SIMD4<Float>(
+                1.0,
+                g.neighborGap,
+                g.neighborSpreadScale,
+                g.neighborBlurRadius
+            )
+            self.gatherVisual = SIMD4<Float>(
+                g.neighborOpacity,
+                g.heroChildMix,
+                g.cardShadowOpacity,
+                g.cardCornerRadius
+            )
+        } else {
+            self.parentHeroRect = .zero
+            self.childContentRect = .zero
+            self.heroBoxRect = .zero
+            self.gatherMotion = .zero
+            self.gatherVisual = .zero
+        }
     }
 }
 
@@ -625,6 +674,11 @@ public enum TreeSheetsMetalShaders {
         float4 focusRingColor;     // straight RGBA
         float4 backdropColor;      // straight RGBA
         float4 timing;             // (linearProgress, easedProgress, 0, 0)
+        float4 parentHeroRect;     // (hx, hy, hw, hh)
+        float4 childContentRect;   // (cx, cy, cw, ch)
+        float4 heroBoxRect;        // (bx, by, bw, bh)
+        float4 gatherMotion;       // (enabled, neighborGap, neighborSpreadScale, neighborBlurRadius)
+        float4 gatherVisual;       // (neighborOpacity, heroChildMix, cardShadowOpacity, cardCornerRadius)
     };
 
     struct TransitionVaryings {
@@ -672,6 +726,152 @@ public enum TreeSheetsMetalShaders {
         return sampled * (opacity * edgeMask);
     }
 
+    static inline float4 sampleSurroundingsBlurred(
+        texture2d<float> parentTex,
+        sampler s,
+        float2 q,
+        float2 vp,
+        float4 heroRect,
+        float blurRadius
+    ) {
+        float2 uv = q / max(float2(1.0), vp);
+        float4 center = parentTex.sample(s, uv);
+        if (blurRadius <= 0.25) {
+            return center;
+        }
+        // 9-tap circular Gaussian-weighted blur on surrounding neighbor cells, skipping hero interior taps
+        // so the focused cell never bleeds onto retreating/converging neighbors.
+        constexpr float2 dirs[8] = {
+            float2( 1.0,  0.0), float2(-1.0,  0.0),
+            float2( 0.0,  1.0), float2( 0.0, -1.0),
+            float2( 0.70710678,  0.70710678), float2(-0.70710678,  0.70710678),
+            float2( 0.70710678, -0.70710678), float2(-0.70710678, -0.70710678)
+        };
+        float4 sum = center * 0.28;
+        float weightSum = 0.28;
+        float2 hx = float2(heroRect.x, heroRect.x + heroRect.z);
+        float2 hy = float2(heroRect.y, heroRect.y + heroRect.w);
+        for (int i = 0; i < 8; i++) {
+            float2 tp = q + dirs[i] * blurRadius;
+            if (tp.x < 0.0 || tp.x > vp.x || tp.y < 0.0 || tp.y > vp.y) {
+                continue;
+            }
+            bool insideHero = (tp.x > hx.x && tp.x < hx.y && tp.y > hy.x && tp.y < hy.y);
+            if (insideHero) {
+                continue;
+            }
+            sum += parentTex.sample(s, tp / max(float2(1.0), vp)) * 0.09;
+            weightSum += 0.09;
+        }
+        return sum / max(0.001, weightSum);
+    }
+
+    static inline float4 renderSpatialGatherFrame(
+        float2 viewPos,
+        constant TransitionCompositeUniforms &u,
+        texture2d<float> parentTex,
+        texture2d<float> childTex,
+        sampler s
+    ) {
+        float2 vp = max(float2(1.0), u.viewportAndFlags.xy);
+        float px = 1.0 / max(1.0, u.focusRingStyle.w);
+        float4 acc = float4(u.backdropColor.rgb, 1.0);
+
+        float4 H = u.parentHeroRect;
+        float4 C = u.childContentRect;
+        float4 B = u.heroBoxRect;
+
+        float gap = max(0.0, u.gatherMotion.y);
+        float spreadScale = max(0.0, u.gatherMotion.z);
+        float blurRadius = max(0.0, u.gatherMotion.w);
+        float neighborOpacity = clamp(u.gatherVisual.x, 0.0, 1.0);
+        float heroChildMix = clamp(u.gatherVisual.y, 0.0, 1.0);
+        float cardShadowOpacity = clamp(u.gatherVisual.z, 0.0, 1.0);
+        float cardRadius = max(0.0, u.gatherVisual.w);
+
+        float2 bCenter = B.xy + 0.5 * B.zw;
+        float2 bHalf = 0.5 * B.zw;
+        float2 hCenter = H.xy + 0.5 * H.zw;
+        float2 cCenter = C.xy + 0.5 * C.zw;
+
+        // 1. Surrounding Neighbor Cells Layer (physically pushed outward on Zoom In / gathered inward on Zoom Out)
+        if (neighborOpacity > 0.001) {
+            float gx0 = B.x - gap;
+            float gx1 = B.x + B.z + gap;
+            float gy0 = B.y - gap;
+            float gy1 = B.y + B.w + gap;
+            float dGap = sdRoundedBox(viewPos - bCenter, bHalf + float2(gap), gap > 0.5 ? cardRadius : 0.0);
+
+            if (dGap >= -px) {
+                float invScale = 1.0 / (1.0 + spreadScale);
+                float2 q;
+
+                if (viewPos.x < gx0) {
+                    q.x = H.x - (gx0 - viewPos.x) * invScale;
+                } else if (viewPos.x > gx1) {
+                    q.x = (H.x + H.z) + (viewPos.x - gx1) * invScale;
+                } else {
+                    float uNorm = (viewPos.x - bCenter.x) / max(1.0, (gx1 - gx0) * 0.5);
+                    q.x = hCenter.x + uNorm * (H.z * 0.5) * invScale;
+                }
+
+                if (viewPos.y < gy0) {
+                    q.y = H.y - (gy0 - viewPos.y) * invScale;
+                } else if (viewPos.y > gy1) {
+                    q.y = (H.y + H.w) + (viewPos.y - gy1) * invScale;
+                } else {
+                    float vNorm = (viewPos.y - bCenter.y) / max(1.0, (gy1 - gy0) * 0.5);
+                    q.y = hCenter.y + vNorm * (H.w * 0.5) * invScale;
+                }
+
+                if (q.x >= 0.0 && q.x <= vp.x && q.y >= 0.0 && q.y <= vp.y) {
+                    float4 surround = sampleSurroundingsBlurred(parentTex, s, q, vp, H, blurRadius);
+                    float dimAmt = clamp(u.viewportAndFlags.z, 0.0, 0.65);
+                    if (dimAmt > 0.001) {
+                        surround.rgb *= (1.0 - dimAmt);
+                    }
+                    // Feather outer canvas edge + inner cutout edge (zero seam when gap == 0)
+                    float2 vpEdge = min(q, vp - q);
+                    float outerMask = smoothstep(0.0, 1.5, min(vpEdge.x, vpEdge.y));
+                    float innerMask = (gap < 0.5) ? 1.0 : smoothstep(0.0, 1.5, dGap);
+                    float a = neighborOpacity * outerMask * innerMask;
+                    float4 sPremul = float4(surround.rgb * a, a);
+                    acc = sPremul + acc * (1.0 - sPremul.a);
+                }
+            }
+        }
+
+        // 2. Elevated Hero Card Shadow + Aspect-Preserving Clipped Hero Morph Layer (`B`)
+        float dCard = sdRoundedBox(viewPos - bCenter, bHalf, cardRadius);
+        if (cardShadowOpacity > 0.001 && dCard > 0.0) {
+            float shadowAlpha = exp(-dCard * 0.085) * cardShadowOpacity;
+            float4 shadowPremul = float4(0.0, 0.0, 0.0, shadowAlpha);
+            acc = shadowPremul + acc * (1.0 - shadowPremul.a);
+        }
+
+        float cardMask = (gap < 0.5 && cardShadowOpacity < 0.005)
+            ? step(dCard, 0.0)
+            : (1.0 - smoothstep(-0.5 * px, 0.5 * px, dCard));
+
+        if (cardMask > 0.001) {
+            // Aspect-preserving sampling for BOTH parent hero cell and expanded child level:
+            // never squashes text or grid proportions, and hits exact 1:1 identity at B == H and B == C!
+            float sParent = max(0.12, max(B.z / max(1.0, H.z), B.w / max(1.0, H.w)));
+            float2 pSrc = hCenter + (viewPos - bCenter) / sParent;
+            float4 parentSample = parentTex.sample(s, clamp(pSrc / vp, float2(0.0), float2(1.0)));
+
+            float sChild = max(0.12, max(B.z / max(1.0, C.z), B.w / max(1.0, C.w)));
+            float2 cSrc = cCenter + (viewPos - bCenter) / sChild;
+            float4 childSample = childTex.sample(s, clamp(cSrc / vp, float2(0.0), float2(1.0)));
+
+            float4 heroColor = mix(parentSample, childSample, heroChildMix);
+            float4 hPremul = float4(heroColor.rgb * cardMask, cardMask);
+            acc = hPremul + acc * (1.0 - hPremul.a);
+        }
+
+        return acc;
+    }
+
     fragment float4 ts_transition_fragment(
         TransitionVaryings in [[stage_in]],
         constant TransitionCompositeUniforms &u [[buffer(0)]],
@@ -687,31 +887,42 @@ public enum TreeSheetsMetalShaders {
         float2 vp = u.viewportAndFlags.xy;
         float4 acc = float4(u.backdropColor.rgb, 1.0);
 
-        float4 outLayer = sampleTransformedLayer(
-            outgoingTex,
-            layerSampler,
-            in.viewPos,
-            vp,
-            u.outgoingTransform,
-            u.viewportAndFlags.z
-        );
-        float4 inLayer = sampleTransformedLayer(
-            incomingTex,
-            layerSampler,
-            in.viewPos,
-            vp,
-            u.incomingTransform,
-            0.0
-        );
-
-        if (u.viewportAndFlags.w > 0.5) {
-            // Zoom In / Lateral: incoming hero layer expands smoothly ON TOP of outgoing parent.
-            acc = outLayer + acc * (1.0 - outLayer.a);
-            acc = inLayer + acc * (1.0 - inLayer.a);
+        if (u.gatherMotion.x > 0.5) {
+            // True Split-Surroundings Spatial Gather & Disperse pass:
+            // On Zoom In (`incomingOnTop > 0.5`): outgoing = parent, incoming = child.
+            // On Zoom Out (`incomingOnTop <= 0.5`): incoming = parent, outgoing = child.
+            if (u.viewportAndFlags.w > 0.5) {
+                acc = renderSpatialGatherFrame(in.viewPos, u, outgoingTex, incomingTex, layerSampler);
+            } else {
+                acc = renderSpatialGatherFrame(in.viewPos, u, incomingTex, outgoingTex, layerSampler);
+            }
         } else {
-            // Zoom Out: outgoing deep level shrinks cleanly INTO its exact slot on top of incoming parent.
-            acc = inLayer + acc * (1.0 - inLayer.a);
-            acc = outLayer + acc * (1.0 - outLayer.a);
+            float4 outLayer = sampleTransformedLayer(
+                outgoingTex,
+                layerSampler,
+                in.viewPos,
+                vp,
+                u.outgoingTransform,
+                u.viewportAndFlags.z
+            );
+            float4 inLayer = sampleTransformedLayer(
+                incomingTex,
+                layerSampler,
+                in.viewPos,
+                vp,
+                u.incomingTransform,
+                0.0
+            );
+
+            if (u.viewportAndFlags.w > 0.5) {
+                // Zoom In / Lateral: incoming hero layer expands smoothly ON TOP of outgoing parent.
+                acc = outLayer + acc * (1.0 - outLayer.a);
+                acc = inLayer + acc * (1.0 - inLayer.a);
+            } else {
+                // Zoom Out: outgoing deep level shrinks cleanly INTO its exact slot on top of incoming parent.
+                acc = inLayer + acc * (1.0 - inLayer.a);
+                acc = outLayer + acc * (1.0 - outLayer.a);
+            }
         }
 
         // Animated translucent spatial focus ring tracing sourceRect -> targetRect.
@@ -752,6 +963,11 @@ public enum TreeSheetsMetalShaders {
         float4 focusRingColor;     // straight RGBA
         float4 backdropColor;      // straight RGBA
         float4 timing;             // (linearProgress, easedProgress, 0, 0)
+        float4 parentHeroRect;     // (hx, hy, hw, hh)
+        float4 childContentRect;   // (cx, cy, cw, ch)
+        float4 heroBoxRect;        // (bx, by, bw, bh)
+        float4 gatherMotion;       // (enabled, neighborGap, neighborSpreadScale, neighborBlurRadius)
+        float4 gatherVisual;       // (neighborOpacity, heroChildMix, cardShadowOpacity, cardCornerRadius)
     };
 
     struct TransitionVaryings {
