@@ -1618,6 +1618,10 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             return true
 
         case "o":
+            if hasShift && !hasOpt {
+                delegate?.canvas(document, didRequestCommand: "QUICKJUMP", recursive: false)
+                return true
+            }
             if hasOpt && !hasShift {
                 dispatchOrExecuteEditCommand("MARKCODE")
                 return true

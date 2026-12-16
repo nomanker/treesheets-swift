@@ -3008,6 +3008,7 @@ final class AgentSocketServer {
                 workbench.encryptedDialogErrorMessage = ""
                 workbench.activeDialog = nil
                 workbench.bumpRevision()
+                workbench.focusActiveCanvas()
             }
 
         case "beginSaveAs":
@@ -4003,6 +4004,38 @@ final class AgentSocketServer {
             state["stepped"] = stepped
             return state
 
+        case "quickJumpEntries":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let query = (args["query"] as? String) ?? ""
+            let maxEntries = (args["maxEntries"] as? NSNumber)?.intValue ?? WorkbenchState.quickJumpMaxEntries
+            let start = CFAbsoluteTimeGetCurrent()
+            let entries = workbench.quickJumpEntries(for: doc, query: query, maxEntries: maxEntries)
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["query"] = query
+            state["elapsedMs"] = elapsedMs
+            state["entryCount"] = entries.count
+            state["entries"] = Self.serializeQuickJumpEntries(entries)
+            return state
+
+        case "jumpToOutlinePath":
+            let targetPath: CellPath
+            if let rawArray = args["path"] as? [Any] {
+                targetPath = rawArray.compactMap { ($0 as? NSNumber)?.intValue ?? ($0 as? Int) }
+            } else if let pathStr = args["path"] as? String {
+                let trimmed = pathStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                targetPath = trimmed.isEmpty ? [] : trimmed.split(separator: ".").compactMap { Int($0) }
+            } else {
+                targetPath = []
+            }
+            let jumped = workbench.jumpToOutlinePath(targetPath)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["jumped"] = jumped
+            state["targetPath"] = targetPath
+            return state
+
         case "runScriptPlugin":
             guard let pluginID = args["id"] as? String, !pluginID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
@@ -4047,6 +4080,21 @@ final class AgentSocketServer {
             return byPath
         }
         return workbench.documents.first(where: { $0.name == identifierOrPath || $0.name == (identifierOrPath as NSString).lastPathComponent })
+    }
+
+    private static func serializeQuickJumpEntries(_ entries: [QuickJumpOutlineEntry]) -> [[String: Any]] {
+        entries.map { entry in
+            [
+                "id": entry.id,
+                "path": entry.path,
+                "depth": entry.depth,
+                "title": entry.title,
+                "breadcrumbTrail": entry.breadcrumbTrail,
+                "childCount": entry.childCount,
+                "isFolded": entry.isFolded,
+                "isCurrentView": entry.isCurrentView
+            ]
+        }
     }
 
     private func buildStateInspection(inspectedPath: CellPath?) -> [String: Any] {
@@ -4193,6 +4241,17 @@ final class AgentSocketServer {
                 }
                 info["disabledScriptPluginIDs"] = workbench.settings.disabledScriptPluginIDs.sorted()
                 info["diagnostics"] = workbench.lastPluginLoadErrors
+            case .quickJump:
+                let entries = workbench.activeDocument.map {
+                    workbench.quickJumpEntries(for: $0, query: "")
+                } ?? []
+                info["placeholder"] = workbench.localization.tr("Jump to subgrid or section…")
+                info["emptyMessage"] = workbench.localization.tr("No matching subgrids.")
+                info["currentBadge"] = workbench.localization.tr("Current")
+                info["foldedBadge"] = workbench.localization.tr("Folded")
+                info["jumpButton"] = workbench.localization.tr("Jump")
+                info["entryCount"] = entries.count
+                info["entries"] = Self.serializeQuickJumpEntries(entries)
             case .customizeShortcuts:
                 info["customizableCommands"] = AppMenuController.customizableCommands(
                     localization: workbench.localization,

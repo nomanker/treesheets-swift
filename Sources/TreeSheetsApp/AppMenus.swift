@@ -149,6 +149,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "ZOOMOUT": "CTRL+PGDN",
         "PREVSIBLING": "CTRL+ALT+[",
         "NEXTSIBLING": "CTRL+ALT+]",
+        "QUICKJUMP": "CTRL+SHIFT+O",
         "INCFONTSIZE": "CTRL+.",
         "DECFONTSIZE": "CTRL+,",
         "RESETFONTSIZE": "CTRL+-",
@@ -205,6 +206,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             ("ZOOMOUT", "Zoom Out"),
             ("PREVSIBLING", "Previous Sibling Subgrid"),
             ("NEXTSIBLING", "Next Sibling Subgrid"),
+            ("QUICKJUMP", "Quick Jump to Subgrid…"),
             ("INCFONTSIZE", "Increase Base Font Size"),
             ("DECFONTSIZE", "Decrease Base Font Size"),
             ("RESETFONTSIZE", "Reset Base Font Size"),
@@ -627,6 +629,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return !doc.doc.view.isEmpty
         case "PREVSIBLING", "NEXTSIBLING":
             return !doc.doc.view.isEmpty && workbench.siblingSubgridIndices(in: doc).count >= 2
+        case "QUICKJUMP":
+            return true
         case "SEARCHNEXT", "SEARCHPREV", "REPLACEONCE", "REPLACEONCEJ", "REPLACEALL", "FILTERS":
             return !workbench.settings.viewOptions.search.isEmpty
         case "FILTERBYCELLBG", "FILTERBYSTYLE", "FILTERBYTEXT":
@@ -1203,6 +1207,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         menu.addItem(item("Zoom Out", command: "ZOOMOUT"))
         menu.addItem(item("Previous Sibling Subgrid", command: "PREVSIBLING"))
         menu.addItem(item("Next Sibling Subgrid", command: "NEXTSIBLING"))
+        menu.addItem(item("Quick Jump to Subgrid…", command: "QUICKJUMP"))
         menu.addItem(submenuItem("Hierarchy Transition", items: [], dynamicIdentifier: "DYNAMIC_TRANSITIONS"))
         menu.addItem(.separator())
 

@@ -92,6 +92,8 @@ struct WorkbenchDialogSheetView: View {
     @State private var prefCustomColor: Color = .white
     @State private var scriptCode: String = ""
     @State private var pluginFilterQuery: String = ""
+    @State private var quickJumpQuery: String = ""
+    @State private var quickJumpSelectedIndex: Int = 0
     @State private var errorBanner: String = ""
     @State private var isRunningScript: Bool = false
 
@@ -155,6 +157,7 @@ struct WorkbenchDialogSheetView: View {
         switch dialog {
         case .lobsterScriptRunner: return 680
         case .pluginManager: return 680
+        case .quickJump: return 540
         case .customizeShortcuts: return 460
         case .editNote: return 440
         case .about: return 440
@@ -300,6 +303,9 @@ struct WorkbenchDialogSheetView: View {
             }
         case .pluginManager:
             pluginFilterQuery = ""
+        case .quickJump:
+            quickJumpQuery = ""
+            quickJumpSelectedIndex = 0
         case .dirtyReloadConflict, .about:
             break
         }
@@ -995,6 +1001,9 @@ struct WorkbenchDialogSheetView: View {
 
         case .pluginManager:
             pluginManagerSheetBody
+
+        case .quickJump:
+            quickJumpSheetBody
 
         case .about:
             let about = workbench.aboutInfo()
@@ -1732,6 +1741,265 @@ struct WorkbenchDialogSheetView: View {
                 .accessibilityLabel(localization.tr("Close"))
             }
         }
+    }
+
+    @ViewBuilder
+    private var quickJumpSheetBody: some View {
+        let doc = workbench.activeDocument
+        let entries: [QuickJumpOutlineEntry] = doc.map {
+            workbench.quickJumpEntries(for: $0, query: quickJumpQuery)
+        } ?? []
+        let effectiveIndex = entries.isEmpty ? 0 : min(max(0, quickJumpSelectedIndex), entries.count - 1)
+        let trimmedQuery = quickJumpQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(WorkbenchPalette.accent)
+                TextField(localization.tr("Jump to subgrid or section…"), text: $quickJumpQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .focused($focusedField, equals: .primary)
+                    .accessibilityLabel(localization.tr("Jump to subgrid or section…"))
+                    .accessibilityValue(quickJumpQuery)
+                    .accessibilityHint(localization.tr("Filter subgrids by title or breadcrumb path"))
+                    .onSubmit {
+                        submitQuickJump(entries: entries, selectedIndex: effectiveIndex, in: doc)
+                    }
+                    .onKeyPress(.downArrow) {
+                        moveQuickJumpSelection(delta: 1, count: entries.count)
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        moveQuickJumpSelection(delta: -1, count: entries.count)
+                        return .handled
+                    }
+                if !quickJumpQuery.isEmpty {
+                    Button {
+                        quickJumpQuery = ""
+                        quickJumpSelectedIndex = 0
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(WorkbenchPalette.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(localization.tr("Clear"))
+                    .accessibilityLabel(localization.tr("Clear"))
+                }
+                pluginBadge(
+                    "\(entries.count)",
+                    tint: WorkbenchPalette.secondary,
+                    fill: WorkbenchPalette.subtle
+                )
+                .fixedSize()
+                .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(WorkbenchPalette.chrome)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(WorkbenchPalette.accent.opacity(0.45), lineWidth: 1)
+            )
+            .onChange(of: quickJumpQuery) { _, _ in
+                quickJumpSelectedIndex = 0
+            }
+
+            if entries.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(WorkbenchPalette.secondary)
+                    Text(localization.tr("No matching subgrids."))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(WorkbenchPalette.secondary)
+                    Spacer(minLength: 8)
+                    if !trimmedQuery.isEmpty {
+                        Button(localization.tr("Clear")) {
+                            quickJumpQuery = ""
+                            quickJumpSelectedIndex = 0
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel(localization.tr("Clear"))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(WorkbenchPalette.chrome)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(WorkbenchPalette.line.opacity(0.75), lineWidth: 1)
+                )
+                .frame(minHeight: 160, alignment: .top)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
+                                let isSelected = (idx == effectiveIndex)
+                                let rowA11yLabel: String = {
+                                    var parts: [String] = ["L\(entry.depth)", entry.title]
+                                    if entry.depth > 0 {
+                                        parts.append(entry.breadcrumbTrail)
+                                    }
+                                    if entry.isFolded {
+                                        parts.append(localization.tr("Folded"))
+                                    }
+                                    if entry.isCurrentView {
+                                        parts.append(localization.tr("Current"))
+                                    }
+                                    return parts.joined(separator: ", ")
+                                }()
+
+                                Button {
+                                    quickJumpSelectedIndex = idx
+                                    if let doc {
+                                        _ = workbench.jumpToOutlinePath(entry.path, in: doc)
+                                    } else {
+                                        closeSheet()
+                                    }
+                                } label: {
+                                    HStack(alignment: .center, spacing: 10) {
+                                        Text("L\(entry.depth)")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(isSelected || entry.isCurrentView ? WorkbenchPalette.accent : WorkbenchPalette.secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                            .background(
+                                                (isSelected || entry.isCurrentView ? WorkbenchPalette.tint : WorkbenchPalette.subtle),
+                                                in: Capsule()
+                                            )
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.title)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(WorkbenchPalette.text)
+                                                .lineLimit(1)
+                                            Text(entry.breadcrumbTrail)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(WorkbenchPalette.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+
+                                        Spacer(minLength: 8)
+
+                                        HStack(spacing: 5) {
+                                            if entry.isFolded {
+                                                pluginBadge(
+                                                    localization.tr("Folded"),
+                                                    tint: Color.orange,
+                                                    fill: Color.orange.opacity(0.15)
+                                                )
+                                            }
+                                            if entry.isCurrentView {
+                                                pluginBadge(
+                                                    localization.tr("Current"),
+                                                    tint: WorkbenchPalette.accent,
+                                                    fill: WorkbenchPalette.tint
+                                                )
+                                            }
+                                            Text("\(entry.childCount)")
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(WorkbenchPalette.secondary)
+                                                .padding(.leading, 2)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .fill(isSelected ? WorkbenchPalette.tint.opacity(0.45) : WorkbenchPalette.chrome.opacity(0.65))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(
+                                                isSelected ? WorkbenchPalette.accent.opacity(0.65) : WorkbenchPalette.line.opacity(0.45),
+                                                lineWidth: isSelected ? 1.2 : 0.75
+                                            )
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(entry.id)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(rowA11yLabel)
+                                .accessibilityHint(localization.tr("Jump to this subgrid"))
+                                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .padding(.trailing, 4)
+                    }
+                    .frame(minHeight: 160, maxHeight: 340)
+                    .onChange(of: quickJumpSelectedIndex) { _, newIdx in
+                        guard !entries.isEmpty else { return }
+                        let clamped = min(max(0, newIdx), entries.count - 1)
+                        proxy.scrollTo(entries[clamped].id, anchor: .center)
+                    }
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Text(localization.tr("Quick Jump to Subgrid…"))
+                    .font(.caption)
+                    .foregroundStyle(WorkbenchPalette.secondary)
+                Spacer()
+                Button(localization.tr("Cancel"), role: .cancel) {
+                    closeSheet(wasCancelled: true)
+                }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel(localization.tr("Cancel"))
+
+                Button(localization.tr("Jump")) {
+                    submitQuickJump(entries: entries, selectedIndex: effectiveIndex, in: doc)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(entries.isEmpty || doc == nil)
+                .accessibilityLabel(localization.tr("Jump"))
+            }
+        }
+        .onKeyPress(.downArrow) {
+            moveQuickJumpSelection(delta: 1, count: entries.count)
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            moveQuickJumpSelection(delta: -1, count: entries.count)
+            return .handled
+        }
+        .onKeyPress(.return) {
+            submitQuickJump(entries: entries, selectedIndex: effectiveIndex, in: doc)
+            return .handled
+        }
+    }
+
+    private func moveQuickJumpSelection(delta: Int, count: Int) {
+        guard count > 0 else {
+            quickJumpSelectedIndex = 0
+            return
+        }
+        let current = min(max(0, quickJumpSelectedIndex), count - 1)
+        quickJumpSelectedIndex = ((current + delta) % count + count) % count
+    }
+
+    private func submitQuickJump(
+        entries: [QuickJumpOutlineEntry],
+        selectedIndex: Int,
+        in doc: SheetDocument?
+    ) {
+        guard let doc, !entries.isEmpty else { return }
+        let clamped = min(max(0, selectedIndex), entries.count - 1)
+        _ = workbench.jumpToOutlinePath(entries[clamped].path, in: doc)
     }
 
     @ViewBuilder

@@ -575,6 +575,7 @@ enum WorkbenchDialog: Identifiable {
     case lobsterScriptRunner(initialCode: String, initialFile: String = "")
     case dirtyReloadConflict(documentID: String, fileURL: URL)
     case pluginManager
+    case quickJump
     case about
 
     var id: String {
@@ -603,6 +604,7 @@ enum WorkbenchDialog: Identifiable {
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict(let docID, _): return "dirtyReload:\(docID)"
         case .pluginManager: return "pluginManager"
+        case .quickJump: return "quickJump"
         case .about: return "about"
         }
     }
@@ -633,6 +635,7 @@ enum WorkbenchDialog: Identifiable {
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict: return "dirtyReloadConflict"
         case .pluginManager: return "pluginManager"
+        case .quickJump: return "quickJump"
         case .about: return "about"
         }
     }
@@ -669,8 +672,24 @@ enum WorkbenchDialog: Identifiable {
             return trimmed.isEmpty ? base : "\(base) - \(trimmed)"
         case .dirtyReloadConflict: return localization.tr("File modification conflict!")
         case .pluginManager: return localization.tr("Plugins")
+        case .quickJump: return localization.tr("Quick Jump to Subgrid…")
         case .about: return localization.tr("About TreeSheets")
         }
+    }
+}
+
+/// Structured outline item displayed in the Spotlight Outline Quick-Jump Palette (`QUICKJUMP` / `⌘⇧O`).
+struct QuickJumpOutlineEntry: Identifiable, Equatable, Sendable {
+    let path: CellPath
+    let depth: Int
+    let title: String
+    let breadcrumbTrail: String
+    let childCount: Int
+    let isFolded: Bool
+    let isCurrentView: Bool
+
+    var id: String {
+        path.isEmpty ? "root" : path.map(String.init).joined(separator: ".")
     }
 }
 
@@ -1318,6 +1337,7 @@ final class WorkbenchState: ObservableObject {
     }
 
     func focusActiveCanvas() {
+        canvasFocusRequestCount += 1
         guard !launchConfig.headless || mainWindow != nil else { return }
         WorkbenchFocusHelper.restoreCanvasFocus(in: mainWindow, activeDocumentID: activeDocument?.id)
     }
@@ -1760,6 +1780,244 @@ final class WorkbenchState: ObservableObject {
             return false
         }
         return jumpToSiblingCellInParentGrid(childIndex: targetIndex, in: targetDoc)
+    }
+
+    // MARK: - Spotlight Outline Quick-Jump Palette (`QUICKJUMP` / `⌘⇧O`)
+
+    /// Safe cap on returned Spotlight Quick-Jump outline entries so opening stays instant (`< 5ms`) on 50k-cell sheets.
+    nonisolated static let quickJumpMaxEntries: Int = 500
+    /// Hard pre-order subgrid traversal cap when filtering very large sheets.
+    private static let quickJumpSearchScanCap: Int = 2_000
+
+    /// Collects `L0 · Overview` (`path: []`) plus every cell in `doc` that owns a subgrid (`cell.grid != nil`)
+    /// via pre-order traversal, then filters and ranks matches against `query` using case-insensitive
+    /// multi-token substring matching across `title` and `breadcrumbTrail` (preferring prefix / title matches
+    /// first, preserving pre-order document order on ties).
+    func quickJumpEntries(
+        for doc: SheetDocument,
+        query: String = "",
+        maxEntries: Int = WorkbenchState.quickJumpMaxEntries
+    ) -> [QuickJumpOutlineEntry] {
+        let limit = max(1, maxEntries)
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryLower = trimmedQuery.lowercased()
+        let tokens = queryLower
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        let isFiltering = !tokens.isEmpty
+        let scanLimit = isFiltering ? max(limit, Self.quickJumpSearchScanCap) : limit
+
+        let overviewTitle = localization.tr("Overview")
+        let cellFallbackTemplate = localization.tr("Cell (%c, %r)")
+        let currentView = doc.doc.view
+
+        var evaluatedCache: [CellPath: String]? = nil
+        func resolveDisplayText(for cell: Cell, at path: CellPath) -> String {
+            if cell.type == 6 {
+                if evaluatedCache == nil {
+                    evaluatedCache = doc.evaluatedFormulas(variables: variables(for: doc))
+                }
+                return evaluatedCache?[path] ?? cell.text
+            }
+            return cell.text
+        }
+
+        let rootGrid = doc.doc.root.grid
+        let rootChildCount = rootGrid.map { $0.cols * $0.rows } ?? 0
+        var collected: [QuickJumpOutlineEntry] = [
+            QuickJumpOutlineEntry(
+                path: [],
+                depth: 0,
+                title: overviewTitle,
+                breadcrumbTrail: overviewTitle,
+                childCount: rootChildCount,
+                isFolded: rootGrid?.folded ?? false,
+                isCurrentView: currentView.isEmpty
+            )
+        ]
+        collected.reserveCapacity(min(scanLimit, 128))
+
+        var currentPath: CellPath = []
+        var trailComponents: [String] = [overviewTitle]
+
+        func walkSubgrids(in grid: Grid, depth: Int) {
+            guard collected.count < scanLimit else { return }
+            let cols = max(1, grid.cols)
+            for idx in 0..<grid.cells.count {
+                guard collected.count < scanLimit else { return }
+                let cell = grid.cells[idx]
+                guard let subgrid = cell.grid else { continue }
+
+                currentPath.append(idx)
+                let rawText = resolveDisplayText(for: cell, at: currentPath)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let firstLine = rawText.components(separatedBy: .newlines).first?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let title: String
+                if !firstLine.isEmpty {
+                    title = firstLine
+                } else {
+                    let col = (idx % cols) + 1
+                    let row = (idx / cols) + 1
+                    title = cellFallbackTemplate
+                        .replacingOccurrences(of: "%c", with: "\(col)")
+                        .replacingOccurrences(of: "%r", with: "\(row)")
+                }
+
+                trailComponents.append(title)
+                let trail = trailComponents.joined(separator: " › ")
+                collected.append(
+                    QuickJumpOutlineEntry(
+                        path: currentPath,
+                        depth: depth,
+                        title: title,
+                        breadcrumbTrail: trail,
+                        childCount: subgrid.cols * subgrid.rows,
+                        isFolded: subgrid.folded,
+                        isCurrentView: currentPath == currentView
+                    )
+                )
+
+                if collected.count < scanLimit && !subgrid.cells.isEmpty {
+                    walkSubgrids(in: subgrid, depth: depth + 1)
+                }
+
+                trailComponents.removeLast()
+                currentPath.removeLast()
+            }
+        }
+
+        if let rootGrid, !rootGrid.cells.isEmpty {
+            walkSubgrids(in: rootGrid, depth: 1)
+        }
+
+        guard isFiltering else {
+            return collected.count > limit ? Array(collected.prefix(limit)) : collected
+        }
+
+        struct RankedEntry {
+            let entry: QuickJumpOutlineEntry
+            let rank: Int
+            let order: Int
+        }
+
+        var ranked: [RankedEntry] = []
+        ranked.reserveCapacity(min(collected.count, 64))
+
+        for (order, entry) in collected.enumerated() {
+            let titleLower = entry.title.lowercased()
+            let trailLower = entry.breadcrumbTrail.lowercased()
+
+            var matchesAll = true
+            var allInTitle = true
+            var anyInTitle = false
+            for token in tokens {
+                let inTitle = titleLower.contains(token)
+                if inTitle {
+                    anyInTitle = true
+                } else {
+                    allInTitle = false
+                    if !trailLower.contains(token) {
+                        matchesAll = false
+                        break
+                    }
+                }
+            }
+            guard matchesAll else { continue }
+
+            let rank: Int
+            if titleLower.hasPrefix(queryLower) {
+                rank = 0
+            } else if allInTitle && titleLower.hasPrefix(tokens[0]) {
+                rank = 1
+            } else if allInTitle {
+                rank = 2
+            } else if anyInTitle {
+                rank = 3
+            } else {
+                rank = 4
+            }
+            ranked.append(RankedEntry(entry: entry, rank: rank, order: order))
+        }
+
+        ranked.sort { lhs, rhs in
+            if lhs.rank != rhs.rank {
+                return lhs.rank < rhs.rank
+            }
+            return lhs.order < rhs.order
+        }
+
+        if ranked.count > limit {
+            return ranked.prefix(limit).map(\.entry)
+        }
+        return ranked.map(\.entry)
+    }
+
+    /// Jumps directly to any outline `targetPath` (`[]` = `L0 · Overview` or any subgrid path):
+    /// - Unfolds any folded ancestor grids along `targetPath` so jumping into a folded branch works seamlessly.
+    /// - Sets `doc.doc.view = targetPath` and selects `(0, 0)` of `targetPath`'s grid (preserving existing selection
+    ///   when already inside `targetPath`).
+    /// - Commits any inline edit, closes the Quick Jump dialog, syncs linked views, bumps revision (triggering our
+    ///   120Hz Metal GPU Spatial Gather & Disperse / Directional Lateral Slide-Morph), and restores focus to `MetalCanvasView`.
+    @discardableResult
+    func jumpToOutlinePath(_ targetPath: CellPath, in doc: SheetDocument? = nil) -> Bool {
+        guard let targetDoc = doc ?? activeDocument else { return false }
+        guard let targetCell = targetDoc.doc.cell(at: targetPath),
+              let targetGrid = targetCell.grid,
+              targetGrid.cols > 0,
+              targetGrid.rows > 0,
+              !targetGrid.cells.isEmpty else {
+            return false
+        }
+
+        if activeDocument?.id != targetDoc.id {
+            activateDocument(targetDoc, focusCanvas: false)
+        }
+
+        targetDoc.finish()
+
+        if targetDoc.doc.root.grid?.folded == true {
+            targetDoc.doc.root.grid?.folded = false
+        }
+        var curPath: CellPath = []
+        for idx in targetPath {
+            curPath.append(idx)
+            if targetDoc.doc.cell(at: curPath)?.grid?.folded == true {
+                targetDoc.doc.root.modifyCell(at: curPath) { cell in
+                    cell.grid?.folded = false
+                }
+            }
+        }
+
+        targetDoc.doc.view = targetPath
+
+        let preserveSelection: Bool = {
+            guard let sel = targetDoc.doc.selection,
+                  sel.grid.starts(with: targetPath),
+                  let selGrid = targetDoc.doc.cell(at: sel.grid)?.grid,
+                  selGrid.cols > 0,
+                  selGrid.rows > 0 else {
+                return false
+            }
+            if sel.isThin {
+                return sel.x >= 0 && sel.x <= selGrid.cols && sel.y >= 0 && sel.y <= selGrid.rows
+            }
+            return sel.x >= 0 && sel.y >= 0 && sel.x + sel.w <= selGrid.cols && sel.y + sel.h <= selGrid.rows
+        }()
+
+        if !preserveSelection {
+            targetDoc.anchor = nil
+            targetDoc.choose(GridSelection(grid: targetPath, x: 0, y: 0, w: 1, h: 1))
+        }
+
+        if case .quickJump = activeDialog {
+            activeDialog = nil
+        }
+
+        syncLinkedViews(from: targetDoc)
+        bumpRevision(persistSession: true)
+        focusActiveCanvas()
+        return true
     }
 
     // MARK: - Startup, Session & Directories
@@ -2667,10 +2925,7 @@ final class WorkbenchState: ObservableObject {
     }
 
     private func requestActiveCanvasFocus() {
-        canvasFocusRequestCount += 1
-        if !launchConfig.headless {
-            focusActiveCanvas()
-        }
+        focusActiveCanvas()
     }
 
     /// Handles macOS Finder / Dock file opens (`application(_:open:)`, `upstream/src/tsapp.h:143-152`):
@@ -6473,6 +6728,10 @@ final class WorkbenchState: ObservableObject {
             return
         case "PREVSIBLING", "NEXTSIBLING":
             _ = stepSiblingSubgrid(delta: (id == "NEXTSIBLING") ? 1 : -1, in: doc)
+            return
+        case "QUICKJUMP":
+            doc.finish()
+            activeDialog = .quickJump
             return
         case "NEXTFILE", "PREVFILE":
             cycleTabs(delta: (id == "NEXTFILE") ? 1 : -1)
