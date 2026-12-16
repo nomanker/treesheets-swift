@@ -181,12 +181,12 @@ enum KeymapTutorialBuilder {
                 [makeCell(t("视图 后退 / 前进", "視圖 後退 / 前進")), makeCell("⌘[  /  ⌘]", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
                 [makeCell(t("当前格新建子网格", "當前格新建子網格")), makeCell("⌘D", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
                 [makeCell(t("折叠 / 全部折叠 / 展开", "折疊 / 全部折疊 / 展開")), makeCell("⌘/  /  ⌘⇧/  /  ⌘⌥/", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
-                [makeCell(t("放大 / 缩小格子字号", "放大 / 縮小格子字號")), makeCell("⌘⇧+  /  ⌘⇧-", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
-                [makeCell(t("加宽 / 缩窄列宽", "加寬 / 縮窄列寬")), makeCell("⌥⇧→  /  ⌥⇧←", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
+                [makeCell(t("放大 / 缩小格子字号", "放大 / 縮小格子字號")), makeCell("⌥=  /  ⌥-", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
+                [makeCell(t("加宽 / 缩窄列宽", "加寬 / 縮窄列寬")), makeCell("⌥→  /  ⌥←", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
                 [makeCell(t("搜索 & 下一个 / 上一个", "搜尋 & 下一個 / 上一個")), makeCell("⌘F  →  ⌘G / ⌘⇧G", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
-                [makeCell(t("万能命令面板 / 速跳子表", "萬能命令面板 / 速跳子表")), makeCell("⌘⇧P  /  ⌘⇧O", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
+                [makeCell(t("万能命令面板 / 速跳子表", "萬能命令面板 / 速跳子表")), makeCell("⌘K  /  ⌘P", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
                 [makeCell(t("删格子 / 删整张子表", "刪格子 / 刪整張子表")), makeCell("⌘⌫  /  ⇧⌫", fgRGB: 0x1D4ED8, style: [.bold, .fixed])],
-                [makeCell(t("跳格尾编辑 / 包裹进父格", "跳格尾編輯 / 包裹進父格")), makeCell("⇧↵  /  ⌘⇧W", fgRGB: 0x1D4ED8, style: [.bold, .fixed])]
+                [makeCell(t("跳格尾编辑 / 包裹进父格", "跳格尾編輯 / 包裹進父格")), makeCell("⇧↵  /  ⌘\\", fgRGB: 0x1D4ED8, style: [.bold, .fixed])]
             ],
             colWidths: [28, 24],
             borderRGB: 0x93C5FD
@@ -247,16 +247,16 @@ enum KeymapTutorialBuilder {
                          bgRGB: 0xECFDF5, fgRGB: 0x065F46, size: -1, style: [.bold]),
 
                 makeCell(
-                    t("(6) 改字号 & 拉列宽（彻底告别 PageUp/PageDown！）：选中下方练习格，按 ⌘⇧+ / ⌘⇧- 调字号，按 ⌥⇧→ / ⌥⇧← 像拉尺子一样调列宽；⌘R 重置列宽。",
-                      "(6) 改字號 & 拉列寬（徹底告別 PageUp/PageDown！）：選中下方練習格，按 ⌘⇧+ / ⌘⇧- 調字號，按 ⌥⇧→ / ⌥⇧← 像拉尺子一樣調列寬；⌘R 重置列寬。"),
+                    t("(6) 全 2 键改字号 & 拉列宽：选中下方练习格，按 ⌥= / ⌥- 调字号，按 ⌥→ / ⌥← 像拉尺子一样调列宽（编辑文字时 ⌥←/→ 依然按词跳光标）；⌘R 重置列宽。",
+                      "(6) 全 2 鍵改字號 & 拉欄寬：選中下方練習格，按 ⌥= / ⌥- 調字號，按 ⌥→ / ⌥← 像拉尺子一樣調欄寬（編輯文字時 ⌥←/→ 依然按詞跳游標）；⌘R 重設欄寬。"),
                     bgRGB: 0xFFFFFF
                 ),
-                makeCell(t("👉 选中我：按 ⌘⇧+ 变大、⌘⇧- 变小，按 ⌥⇧→ 拉宽我！", "👉 選中我：按 ⌘⇧+ 變大、⌘⇧- 變小，按 ⌥⇧→ 拉寬我！"),
+                makeCell(t("👉 选中我：按 ⌥= 变大、⌥- 变小，按 ⌥→ 拉宽我！", "👉 選中我：按 ⌥= 變大、⌥- 變小，按 ⌥→ 拉寬我！"),
                          bgRGB: 0xECFDF5, fgRGB: 0x065F46),
 
                 makeCell(
-                    t("(7) 挪格子 & 包裹父格：在网格中按 ⌘ + ↑↓←→ 直接搬运格子；按 ⌘⇧W 把选中区域一键包进一个新父格。",
-                      "(7) 挪格子 & 包裹父格：在網格中按 ⌘ + ↑↓←→ 直接搬運格子；按 ⌘⇧W 把選中區域一鍵包進一個新父格。"),
+                    t("(7) 挪格子 & 一键包父格（全 2 键！）：按 ⌘ + ↑↓←→ 直接搬运格子；选中一或多个格子按 ⌘\\（回车上方）就能瞬间套上一层新父格。",
+                      "(7) 挪格子 & 一鍵包父格（全 2 鍵！）：按 ⌘ + ↑↓←→ 直接搬運格子；選中一或多個格子按 ⌘\\（回車上方）就能瞬間套上一層新父格。"),
                     bgRGB: 0xFFFFFF
                 ),
                 makeCell(t("🧩 移动练习板", "🧩 移動練習板"), bgRGB: 0xF8FAFC, style: [.bold], grid: practiceMoveGrid),
@@ -268,8 +268,8 @@ enum KeymapTutorialBuilder {
                 ),
 
                 makeCell(
-                    t("(9) 全局闪现双雄：按 ⌘⇧P 打开万能命令面板（搜任何菜单、动画、主题、脚本）；按 ⌘⇧O 瞬间跳到任意子表或 #标签！",
-                      "(9) 全局閃現雙雄：按 ⌘⇧P 打開萬能命令面板（搜任何選單、動畫、主題、腳本）；按 ⌘⇧O 瞬間跳到任意子表或 #標籤！"),
+                    t("(9) 全 2 键闪现双雄：按 ⌘K 打开万能命令面板（搜任何菜单、动画、主题、脚本）；按 ⌘P 瞬间跳到任意子表或 #标签！",
+                      "(9) 全 2 鍵閃現雙雄：按 ⌘K 打開萬能命令面板（搜任何選單、動畫、主題、腳本）；按 ⌘P 瞬間跳到任意子表或 #標籤！"),
                     bgRGB: 0xFFFFFF
                 ),
 
@@ -358,11 +358,11 @@ enum KeymapTutorialBuilder {
         let rightCol = makeColumnGrid(
             cells: [
                 makeCell("Part 2: Sizing, Search & Instant Jump", bgRGB: 0xECFDF5, fgRGB: 0x065F46, size: -1, style: [.bold]),
-                makeCell("(6) Cell text size: ⌘⇧+ / ⌘⇧- · Column width: ⌥⇧→ / ⌥⇧← · Reset width: ⌘R.", bgRGB: 0xFFFFFF),
-                makeCell("👉 Select me & press ⌘⇧+ or ⌥⇧→!", bgRGB: 0xECFDF5, fgRGB: 0x065F46),
-                makeCell("(7) Move cells with ⌘+Arrows · Wrap selection in parent with ⌘⇧W.", bgRGB: 0xFFFFFF),
+                makeCell("(6) Cell text size: ⌥= / ⌥- · Column width: ⌥→ / ⌥← · Reset width: ⌘R.", bgRGB: 0xFFFFFF),
+                makeCell("👉 Select me & press ⌥= or ⌥→!", bgRGB: 0xECFDF5, fgRGB: 0x065F46),
+                makeCell("(7) Move cells with ⌘+Arrows · Wrap selection in parent with ⌘\\.", bgRGB: 0xFFFFFF),
                 makeCell("(8) Standard macOS Find: ⌘F, then ⌘G (Next) and ⌘⇧G (Previous).", bgRGB: 0xFFFFFF),
-                makeCell("(9) Command Palette: ⌘⇧P · Quick Jump to subgrid/#tag: ⌘⇧O.", bgRGB: 0xFFFFFF),
+                makeCell("(9) Command Palette: ⌘K · Quick Jump to subgrid/#tag: ⌘P.", bgRGB: 0xFFFFFF),
                 makeCell("(10) Switch presets anytime in Options > Keymap Preset, or open Help > Shortcut Cheat Sheet.", bgRGB: 0xFFFFFF)
             ],
             width: 54

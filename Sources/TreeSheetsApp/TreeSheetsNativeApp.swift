@@ -322,8 +322,14 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
                     return false
                 }
                 // Preserve natural inline text editing for Shift+Backspace (typing uppercase)
-                // and Option+Shift+Left/Right (selecting words inside a cell).
-                if isEditingInlineCell && (comboKey == "SHIFT+BACK" || comboKey == "ALT+SHIFT+LEFT" || comboKey == "ALT+SHIFT+RIGHT") {
+                // and Option+[Shift]+Left/Right (word jump & word selection inside a cell).
+                if isEditingInlineCell && (
+                    comboKey == "SHIFT+BACK"
+                    || comboKey == "ALT+LEFT"
+                    || comboKey == "ALT+RIGHT"
+                    || comboKey == "ALT+SHIFT+LEFT"
+                    || comboKey == "ALT+SHIFT+RIGHT"
+                ) {
                     return false
                 }
                 return AppMenuController.macbookModernOverrides.values.contains { ShortcutManager.combo($0) == comboKey }

@@ -24,7 +24,7 @@ enum KeymapPreset: String, Codable, CaseIterable, Sendable {
         case .classic:
             return "Original C++ TreeSheets shortcuts (PgUp/PgDn, F1–F12, Insert/Del)."
         case .macbookModern:
-            return "Zero-Fn MacBook shortcuts: ⌘=/⌘- zoom, ⌘D subgrid, ⌘/ fold, ⌘G find next, ⌘⇧P palette."
+            return "All-2-key MacBook shortcuts: ⌘=/⌘- zoom, ⌘D subgrid, ⌘\\ wrap, ⌘/ fold, ⌥=/⌥- size, ⌥→/← width, ⌘K palette, ⌘P jump."
         }
     }
 }
@@ -130,12 +130,13 @@ enum ShortcutManager {
                 "Minus": "-",
                 "Equal": "=",
                 "Slash": "/",
+                "Backslash": "\\",
                 "BracketLeft": "[",
                 "BracketRight": "]"
             ]
             if let punct = punctuationByCode[code] {
                 let isKnownASCIIPunct = (
-                    key == "." || key == "," || key == "-" || key == "=" || key == "/"
+                    key == "." || key == "," || key == "-" || key == "=" || key == "/" || key == "\\"
                     || key == "[" || key == "]" || key == "+"
                 )
                 if option || (commandOrControl && !isKnownASCIIPunct) {
@@ -201,6 +202,7 @@ enum ShortcutManager {
         case kVK_ANSI_Minus: return ("Minus", nil)
         case kVK_ANSI_Equal: return ("Equal", nil)
         case kVK_ANSI_Slash: return ("Slash", nil)
+        case kVK_ANSI_Backslash: return ("Backslash", nil)
         case kVK_ANSI_LeftBracket: return ("BracketLeft", nil)
         case kVK_ANSI_RightBracket: return ("BracketRight", nil)
         case kVK_ANSI_KeypadPlus: return (nil, "+")

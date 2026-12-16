@@ -251,15 +251,16 @@ final class Wave64MacBookKeymapPresetAndTutorialTests: XCTestCase {
                 ("÷", "Slash", true, true, false, "UNFOLDALL"),
                 ("g", "KeyG", true, false, false, "SEARCHNEXT"),
                 ("G", "KeyG", true, false, true, "SEARCHPREV"),
-                ("P", "KeyP", true, false, true, "COMMANDPALETTE"),
-                ("+", "Equal", true, false, true, "INCSIZE"),
-                ("_", "Minus", true, false, true, "DECSIZE"),
-                ("RIGHT", nil, false, true, true, "INCWIDTH"),
-                ("LEFT", nil, false, true, true, "DECWIDTH"),
+                ("k", "KeyK", true, false, false, "COMMANDPALETTE"),
+                ("p", "KeyP", true, false, false, "QUICKJUMP"),
+                ("=", "Equal", false, true, false, "INCSIZE"),
+                ("-", "Minus", false, true, false, "DECSIZE"),
+                ("RIGHT", nil, false, true, false, "INCWIDTH"),
+                ("LEFT", nil, false, true, false, "DECWIDTH"),
                 ("BACK", nil, true, false, false, "DELETE"),
                 ("BACK", nil, false, false, true, "DELGRID"),
                 ("ENTER", nil, false, false, true, "ENTERCELL_JUMPTOEND"),
-                ("W", "KeyW", true, false, true, "WRAP")
+                ("\\", "Backslash", true, false, false, "WRAP")
             ]
             for item in checks {
                 var args: [String: Any] = [
@@ -303,7 +304,11 @@ final class Wave64MacBookKeymapPresetAndTutorialTests: XCTestCase {
             XCTAssertTrue(cheatBody.contains("MacBook 现代版（零 Fn 键）"), "Cheat Sheet must show active MacBook preset title")
             XCTAssertTrue(cheatBody.contains("⌘="), "Cheat Sheet must show ⌘= for Zoom In")
             XCTAssertTrue(cheatBody.contains("⌘D"), "Cheat Sheet must show ⌘D for Add Subgrid")
+            XCTAssertTrue(cheatBody.contains("⌘\\"), "Cheat Sheet must show ⌘\\ for Wrap in Parent")
             XCTAssertTrue(cheatBody.contains("⌘/"), "Cheat Sheet must show ⌘/ for Fold")
+            XCTAssertTrue(cheatBody.contains("⌘K"), "Cheat Sheet must show ⌘K for Command Palette")
+            XCTAssertTrue(cheatBody.contains("⌘P"), "Cheat Sheet must show ⌘P for Quick Jump")
+            XCTAssertTrue(cheatBody.contains("⌥→"), "Cheat Sheet must show ⌥→ for Increase Column Width")
 
             // 7. Switch back to Classic & refresh Cheat Sheet -> verify instant dynamic update, then back to MacBook Modern
             _ = try session.command("runCommand", args: ["id": "KEYMAP_CLASSIC"])

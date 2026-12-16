@@ -176,10 +176,11 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "HELP_OP_REF": "CTRL+ALT+F1"
     ]
 
-    /// MacBook-ergonomic zero-`Fn` shortcut overrides (`KeymapPreset.macbookModern`):
-    /// Eliminates all 43 `PgUp/PgDn/Home/End/F1-F12/Del` bindings with zero collisions across all 160 commands.
+    /// MacBook-ergonomic zero-`Fn`, all-2-key daily shortcut overrides (`KeymapPreset.macbookModern`):
+    /// Eliminates all 43 `PgUp/PgDn/Home/End/F1-F12/Del` bindings with zero collisions across all 160 commands,
+    /// keeping every core daily action strictly 2 keys (`⌘=/⌘-`, `⌘D`, `⌘\`, `⌘/`, `⌥=/⌥-`, `⌥→/⌥←`, `⌘K`, `⌘P`, `⌘G`, `⌘⌫`).
     static let macbookModernOverrides: [String: String] = [
-        // 1. Hierarchy Zoom & Global View (replaces ⌘+PgUp/PgDn, ⌘+F10/F11/F12)
+        // 1. Hierarchy Zoom & Global View (all-2-key core!)
         "ZOOMIN": "CTRL+=",
         "ZOOMOUT": "CTRL+-",
         "INCFONTSIZE": "CTRL+ALT+=",
@@ -191,9 +192,9 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "FULLSCREEN": "CTRL+ALT+M",
         "SCALED": "CTRL+ALT+9",
 
-        // 2. Subgrid Structure & Links (replaces Insert/⌘G, F4–F9)
+        // 2. Subgrid Structure & Links (all-2-key core!)
         "ENTERGRID": "CTRL+D",
-        "WRAP": "CTRL+SHIFT+W",
+        "WRAP": "CTRL+\\",
         "HSWAP": "CTRL+ALT+X",
         "BROWSE": "CTRL+ALT+B",
         "BROWSEF": "CTRL+ALT+E",
@@ -202,30 +203,36 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "LINKIMG": "CTRL+ALT+J",
         "LINKIMGREV": "CTRL+SHIFT+ALT+J",
 
-        // 3. Cell Text Size & Column Width (replaces ⇧/⌥ + PgUp/PgDn)
-        "INCSIZE": "CTRL+SHIFT++",
-        "DECSIZE": "CTRL+SHIFT+-",
+        // 3. Cell Text Size & Column Width (all-2-key core!)
+        "INCSIZE": "ALT+=",
+        "DECSIZE": "ALT+-",
         "INCSIZENH": "ALT+SHIFT++",
         "DECSIZENH": "ALT+SHIFT+-",
-        "INCWIDTH": "ALT+SHIFT+RIGHT",
-        "DECWIDTH": "ALT+SHIFT+LEFT",
+        "INCWIDTH": "ALT+RIGHT",
+        "DECWIDTH": "ALT+LEFT",
+        "ALEFT": "ALT+SHIFT+LEFT",
+        "ARIGHT": "ALT+SHIFT+RIGHT",
         "INCWIDTHNH": "CTRL+ALT+RIGHT",
         "DECWIDTHNH": "CTRL+ALT+LEFT",
 
-        // 4. Quick Color / Icon Pickers (replaces ⇧⌥ + F9–F12)
+        // 4. Quick Color / Icon Pickers
         "OPENCELLCOLOR": "CTRL+ALT+1",
         "OPENTEXTCOLOR": "CTRL+ALT+2",
         "OPENBORDCOLOR": "CTRL+ALT+3",
         "OPENIMGDROPDOWN": "CTRL+ALT+4",
 
-        // 5. Search, Filter & Command Palette (standard macOS muscle memory)
+        // 5. Search, Command Palette & Quick Jump (all-2-key macOS muscle memory!)
         "SEARCHNEXT": "CTRL+G",
         "SEARCHPREV": "CTRL+SHIFT+G",
         "FILTERMATCHNEXT": "CTRL+ALT+G",
-        "COMMANDPALETTE": "CTRL+SHIFT+P",
+        "COMMANDPALETTE": "CTRL+K",
+        "HYPERLINK": "CTRL+SHIFT+U",
+        "QUICKJUMP": "CTRL+P",
+        "PRINT": "CTRL+ALT+P",
+        "PRINTPREVIEW": "CTRL+SHIFT+P",
         "PAGESETUP": "CTRL+ALT+SHIFT+P",
 
-        // 6. Editing, Delete, Start/End Navigation, Execute & Help (replaces F1/F2/Del/Home/End/⌘⌥F5)
+        // 6. Editing, Delete, Start/End Navigation, Execute & Help
         "ENTERCELL_JUMPTOEND": "SHIFT+ENTER",
         "DELETE": "CTRL+BACK",
         "BACKSPACE_WORD": "ALT+BACK",
