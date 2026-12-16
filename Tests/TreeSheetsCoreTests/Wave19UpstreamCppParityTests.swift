@@ -548,31 +548,41 @@ final class Wave19UpstreamCppParityTests: XCTestCase {
 
     private func launchHeadlessAgent(profileDir: URL) throws -> AgentSession {
         let binURL = try appBinaryURL()
+        let endpointMarker = profileDir.appendingPathComponent("agent-endpoint-\(UUID().uuidString).txt")
         let proc = Process()
         proc.executableURL = binURL
-        proc.arguments = ["--isolated", "--headless", "--agent", "--user-data-dir=\(profileDir.path)"]
+        proc.arguments = [
+            "--isolated",
+            "--headless",
+            "--agent",
+            "--user-data-dir=\(profileDir.path)",
+            "--agent-endpoint=\(endpointMarker.path)"
+        ]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         try proc.run()
 
-        let pid = proc.processIdentifier
-        let socketPath = "/tmp/TreeSheets-agent-\(NSUserName())-\(pid).sock"
-        let tokenPath = socketPath + ".token"
-        let deadline = Date().addingTimeInterval(10.0)
-        while Date() < deadline {
-            if FileManager.default.fileExists(atPath: socketPath),
-               let tok = try? String(contentsOfFile: tokenPath, encoding: .utf8)
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-               !tok.isEmpty {
-                let session = AgentSession(process: proc, socketPath: socketPath, tokenPath: tokenPath, token: tok)
-                _ = try session.request(cmd: "ping")
-                return session
+        let endpoint: (socketPath: String, token: String)
+        do {
+            endpoint = try TestUnixSocketHelper.waitForAgentEndpoint(
+                process: proc,
+                endpointMarker: endpointMarker
+            )
+        } catch {
+            if proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
             }
-            usleep(20_000)
+            throw error
         }
-        proc.terminate()
-        XCTFail("Timed out waiting for headless TreeSheetsApp agent socket at \(socketPath)")
-        throw NSError(domain: "Wave19Agent", code: -1)
+        let session = AgentSession(
+            process: proc,
+            socketPath: endpoint.socketPath,
+            tokenPath: endpoint.socketPath + ".token",
+            token: endpoint.token
+        )
+        _ = try session.request(cmd: "ping")
+        return session
     }
 
     func testEncryptedCTSLifecycleLeakHygieneCorruptOpenAndLastColorNonRecursiveParity() throws {

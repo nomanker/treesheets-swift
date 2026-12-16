@@ -1316,7 +1316,16 @@ final class AppLocalization: ObservableObject {
         "Restore saved settings for this transition": "恢复该过渡效果已保存的参数",
         "Save updated settings to this transition manifest": "将更新后的参数保存到该过渡效果清单",
         "Updated transition settings for %s.": "已更新过渡效果“%s”的参数。",
-        "Built-in transitions cannot be edited directly. Duplicate the transition first.": "内置过渡效果无法直接编辑，请先复制后再自定义。"
+        "Built-in transitions cannot be edited directly. Duplicate the transition first.": "内置过渡效果无法直接编辑，请先复制后再自定义。",
+        "Customize Script": "自定义脚本",
+        "Customize Script for %s": "自定义 %s 的脚本信息",
+        "Edit display name, description, author, and version inline": "在此内联编辑显示名称、描述、作者和版本",
+        "Description": "描述",
+        "Author": "作者",
+        "Version": "版本",
+        "Restore saved metadata for this script": "恢复该脚本已保存的元数据",
+        "Save updated metadata to this script manifest": "将更新后的元数据保存到该脚本清单",
+        "Updated script metadata for %s.": "已更新脚本“%s”的元数据。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -2111,7 +2120,16 @@ final class AppLocalization: ObservableObject {
         "Restore saved settings for this transition": "還原此過渡效果已儲存的參數",
         "Save updated settings to this transition manifest": "將更新後的參數儲存至此過渡效果清單",
         "Updated transition settings for %s.": "已更新過渡效果「%s」的參數。",
-        "Built-in transitions cannot be edited directly. Duplicate the transition first.": "內建過渡效果無法直接編輯，請先複製後再自訂。"
+        "Built-in transitions cannot be edited directly. Duplicate the transition first.": "內建過渡效果無法直接編輯，請先複製後再自訂。",
+        "Customize Script": "自訂腳本",
+        "Customize Script for %s": "自訂 %s 的腳本資訊",
+        "Edit display name, description, author, and version inline": "在此內嵌編輯顯示名稱、描述、作者與版本",
+        "Description": "描述",
+        "Author": "作者",
+        "Version": "版本",
+        "Restore saved metadata for this script": "還原此腳本已儲存的中繼資料",
+        "Save updated metadata to this script manifest": "將更新後的中繼資料儲存至此腳本清單",
+        "Updated script metadata for %s.": "已更新腳本「%s」的中繼資料。"
     ]
 }
 

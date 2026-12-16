@@ -1417,8 +1417,13 @@ final class AgentSocketServer {
         self.workbench = workbench
     }
 
-    func start() throws {
-        if listenFD >= 0 { return }
+    func start(endpointMarker: URL? = nil) throws {
+        if listenFD >= 0 {
+            if let endpointMarker, let existingSock = socketPath {
+                try? WorkbenchState.writeDataAtomically(Data(existingSock.utf8), to: endpointMarker)
+            }
+            return
+        }
 
         let username = NSUserName()
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -1440,11 +1445,29 @@ final class AgentSocketServer {
             let err = errno
             throw TreeSheetsError.scriptError("Failed to create token file \(tokFile) (errno \(err)).")
         }
-        _ = token.withCString { ptr in
-            Darwin.write(tokenFD, ptr, strlen(ptr))
+        let tokenBytes = Array(token.utf8)
+        var tokenWritten = 0
+        var writeErrno: Int32 = 0
+        tokenBytes.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            while tokenWritten < tokenBytes.count {
+                let n = Darwin.write(tokenFD, base.advanced(by: tokenWritten), tokenBytes.count - tokenWritten)
+                if n > 0 {
+                    tokenWritten += n
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    writeErrno = errno
+                    break
+                }
+            }
         }
         _ = fchmod(tokenFD, mode_t(0o600))
         close(tokenFD)
+        guard tokenWritten == tokenBytes.count else {
+            unlink(tokFile)
+            throw TreeSheetsError.scriptError("Failed to write token file \(tokFile) (errno \(writeErrno)).")
+        }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
@@ -1535,6 +1558,12 @@ final class AgentSocketServer {
         }
         self.acceptSource = source
         source.resume()
+
+        // Write endpoint marker ONLY AFTER the fresh 32-hex `.token` (`0600`), `bind`, `listen`,
+        // and accept dispatch source are all live so observing the marker strictly guarantees readiness.
+        if let endpointMarker {
+            try? WorkbenchState.writeDataAtomically(Data(endpoint.utf8), to: endpointMarker)
+        }
     }
 
     func stop() {
@@ -3432,6 +3461,7 @@ final class AgentSocketServer {
                 backing: .buffered,
                 defer: false
             )
+            win.isReleasedWhenClosed = false
             var closeInvocations = 0
             let monitorView = TabMiddleClickMonitorView { [weak self] in
                 closeInvocations += 1
@@ -3912,6 +3942,67 @@ final class AgentSocketServer {
                 "durationMs": Int((updated.duration * 1000.0).rounded()),
                 "basePreset": updated.basePreset,
                 "respectsReduceMotion": updated.respectsReduceMotion,
+                "manifestURL": updated.manifestURL.path
+            ] as [String: Any]
+            return state
+
+        case "updateUserScriptMetadata":
+            let scriptID = ((args["id"] as? String) ?? (args["pluginID"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !scriptID.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing script plugin 'id'.")
+            }
+            let currentPlugin = workbench.loadedScriptPlugins.first { $0.id == scriptID }
+            let displayName: String
+            if let explicitName = args["displayName"] as? String {
+                displayName = explicitName
+            } else if args["displayName"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid 'displayName' value.")
+            } else {
+                displayName = currentPlugin?.displayName ?? scriptID
+            }
+
+            let description: String
+            if let explicitDesc = args["description"] as? String {
+                description = explicitDesc
+            } else if args["description"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid 'description' value.")
+            } else {
+                description = currentPlugin?.descriptionText ?? ""
+            }
+
+            let author: String
+            if let explicitAuthor = args["author"] as? String {
+                author = explicitAuthor
+            } else if args["author"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid 'author' value.")
+            } else {
+                author = currentPlugin?.author ?? ""
+            }
+
+            let version: String
+            if let explicitVersion = args["version"] as? String {
+                version = explicitVersion
+            } else if args["version"] != nil {
+                throw TreeSheetsError.invalidDimensions("Invalid 'version' value.")
+            } else {
+                version = currentPlugin?.version ?? ""
+            }
+
+            let updated = try workbench.updateUserScriptPluginMetadata(
+                pluginID: scriptID,
+                displayName: displayName,
+                description: description,
+                author: author,
+                version: version
+            )
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["updatedScript"] = [
+                "id": updated.id,
+                "displayName": updated.displayName,
+                "description": updated.description,
+                "author": updated.author,
+                "version": updated.version,
                 "manifestURL": updated.manifestURL.path
             ] as [String: Any]
             return state
@@ -4817,6 +4908,7 @@ final class AgentSocketServer {
                         "author": plugin.author,
                         "enabled": workbench.isScriptPluginEnabled(plugin.id),
                         "canRun": workbench.activeDocument != nil && workbench.isScriptPluginEnabled(plugin.id),
+                        "canCustomizeScript": true,
                         "shortcut": boundShortcut,
                         "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)
                     ]
@@ -4852,6 +4944,10 @@ final class AgentSocketServer {
                 }
                 info["customizeColorsLabel"] = workbench.localization.tr("Customize Colors")
                 info["customizeTransitionLabel"] = workbench.localization.tr("Customize Transition")
+                info["customizeScriptLabel"] = workbench.localization.tr("Customize Script")
+                info["descriptionLabel"] = workbench.localization.tr("Description")
+                info["authorLabel"] = workbench.localization.tr("Author")
+                info["versionLabel"] = workbench.localization.tr("Version")
                 info["durationLabel"] = workbench.localization.tr("Duration")
                 info["basePresetLabel"] = workbench.localization.tr("Base Preset")
                 info["respectReduceMotionLabel"] = workbench.localization.tr("Respect Reduce Motion")
@@ -4985,6 +5081,7 @@ final class AgentSocketServer {
                 "version": plugin.version,
                 "author": plugin.author,
                 "enabled": workbench.isScriptPluginEnabled(plugin.id),
+                "canCustomizeScript": true,
                 "manifestLabel": plugin.manifestLabel,
                 "shortcut": boundShortcut,
                 "shortcutDisplay": ShortcutManager.displayString(for: boundShortcut)

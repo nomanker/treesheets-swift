@@ -61,4 +61,69 @@ enum TestUnixSocketHelper {
             )
         }
     }
+
+    /// PID-wrap-safe Agent endpoint discovery for multi-process E2E tests.
+    /// Strictly waits for `endpointMarker` to be created and contain a non-empty socket path
+    /// written by the newly spawned child process (never falling back to an unverified
+    /// `/tmp/TreeSheets-agent-<user>-<pid>.sock` from a recycled PID), then verifies both
+    /// `socketPath` and a valid 32-hex `socketPath + ".token"` exist.
+    static func waitForAgentEndpoint(
+        process: Process,
+        endpointMarker: URL,
+        timeout: TimeInterval = 10.0,
+        pollDelayMicroseconds: useconds_t = 25_000
+    ) throws -> (socketPath: String, token: String) {
+        let deadline = Date().addingTimeInterval(timeout)
+        let fm = FileManager.default
+        var lastSeenSocketPath: String? = nil
+
+        while Date() < deadline {
+            if !process.isRunning {
+                let reason = process.terminationReason == .uncaughtSignal ? "signal" : "status"
+                throw NSError(
+                    domain: "AgentEndpointDiscovery",
+                    code: Int(process.terminationStatus),
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Child process exited prematurely (\(reason) \(process.terminationStatus)) before writing agent endpoint marker \(endpointMarker.path)"
+                    ]
+                )
+            }
+
+            if let written = try? String(contentsOf: endpointMarker, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !written.isEmpty {
+                lastSeenSocketPath = written
+                let tokPath = written + ".token"
+                if fm.fileExists(atPath: written),
+                   let tok = try? String(contentsOfFile: tokPath, encoding: .utf8)
+                       .trimmingCharacters(in: .whitespacesAndNewlines),
+                   tok.count == 32,
+                   tok.allSatisfy(\.isHexDigit) {
+                    return (socketPath: written, token: tok)
+                }
+            }
+
+            usleep(pollDelayMicroseconds)
+        }
+
+        if let sock = lastSeenSocketPath {
+            throw NSError(
+                domain: "AgentEndpointDiscovery",
+                code: -11,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Timed out after \(timeout)s waiting for agent socket '\(sock)' and 32-hex token '\(sock).token' (marker: \(endpointMarker.path))"
+                ]
+            )
+        }
+        throw NSError(
+            domain: "AgentEndpointDiscovery",
+            code: -10,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Timed out after \(timeout)s waiting for child process (pid \(process.processIdentifier)) to write agent endpoint marker \(endpointMarker.path)"
+            ]
+        )
+    }
 }

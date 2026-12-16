@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 struct LaunchConfiguration: Sendable {
     var userDataDirectory: URL
     var portable: Bool = false
+    var showVersion: Bool = false
     var dumpBuiltins: Bool = false
     var dumpBuiltinsOutputPath: URL? = nil
     var isolated: Bool = false
@@ -65,6 +66,9 @@ struct LaunchConfiguration: Sendable {
             let arg = arguments[i]
             if arg == "-p" || arg == "--portable" {
                 config.portable = true
+            } else if arg == "-v" || arg == "--version" {
+                config.showVersion = true
+                config.isolated = true
             } else if arg == "-d" || arg == "--dump-builtins" {
                 config.dumpBuiltins = true
                 config.isolated = true
@@ -777,6 +781,22 @@ struct QuickJumpOutlineEntry: Identifiable, Equatable, Sendable {
 
 /// Structured About metadata matching `upstream/src/document.h:2619-2642`.
 struct TreeSheetsAboutInfo: Equatable {
+    static let fallbackVersion: String = "2.24.14"
+
+    static var appVersion: String {
+        if let bundleVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            let trimmed = bundleVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return fallbackVersion
+    }
+
+    static var cliVersionLine: String {
+        "TreeSheets \(appVersion) (macOS Native Swift + Metal)"
+    }
+
     let name: String
     let version: String
     let copyright: String
@@ -2944,6 +2964,36 @@ final class WorkbenchState: ObservableObject {
         return updated
     }
 
+    /// Atomically updates `displayName`, `description`, `author`, and `version` of a user script plugin
+    /// manifest inside `<userDataDirectory>/plugins/`, hot-reloads plugins (refreshing `Script` menu,
+    /// `CUSTKEY` title, Command Palette title, and `pluginDirectoryWatcher` baseline), and emits localized status.
+    @discardableResult
+    func updateUserScriptPluginMetadata(
+        pluginID: String,
+        displayName: String,
+        description: String,
+        author: String,
+        version: String
+    ) throws -> UpdatedScriptPluginSummary {
+        let trimmed = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updated = try ScriptPluginEditor.updateUserScriptMetadata(
+            pluginID: trimmed,
+            displayName: displayName,
+            description: description,
+            author: author,
+            version: version,
+            pluginsDirectory: pluginsDirectoryURL(),
+            scriptPlugins: loadedScriptPlugins
+        )
+        _ = reloadPlugins(emitStatus: false)
+        pluginDirectoryWatcher?.refreshBaseline()
+        statusMessage = localization
+            .tr("Updated script metadata for %s.")
+            .replacingOccurrences(of: "%s", with: updated.displayName)
+        bumpRevision()
+        return updated
+    }
+
     /// Resets all 9 color preferences to Classic TreeSheets (`upstream/src/system.h:104-114`) defaults and refreshes canvases.
     func resetThemeColorsToClassic() {
         resetColorPreferencesToDefaults()
@@ -3809,12 +3859,8 @@ final class WorkbenchState: ObservableObject {
         // 7. Start Agent Unix Domain Socket Server if `-a` / `--agent` was passed
         if launchConfig.startAgentServer {
             do {
-                try agentServer.start()
+                try agentServer.start(endpointMarker: launchConfig.agentEndpointFile)
                 agentServerRunning = true
-                if let endpointFile = launchConfig.agentEndpointFile,
-                   let sockPath = agentServer.socketPath {
-                    try? Self.writeDataAtomically(Data(sockPath.utf8), to: endpointFile)
-                }
             } catch {
                 statusMessage = "Agent socket error: \(error.localizedDescription)"
             }
@@ -9196,7 +9242,7 @@ final class WorkbenchState: ObservableObject {
     func aboutInfo() -> TreeSheetsAboutInfo {
         TreeSheetsAboutInfo(
             name: "TreeSheets",
-            version: "2.24.14",
+            version: TreeSheetsAboutInfo.appVersion,
             copyright: "(C) 2026 Wouter van Oortmerssen and Tobias Predel",
             tagline: localization.tr("The Free Form Hierarchical Information Organizer"),
             usesLabel: localization.tr("Uses"),

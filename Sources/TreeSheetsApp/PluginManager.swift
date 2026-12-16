@@ -4882,6 +4882,210 @@ enum TransitionPluginEditor {
     }
 }
 
+// MARK: - Atomic User Script Metadata Customizer (`ScriptPluginEditor`)
+
+enum ScriptPluginEditError: LocalizedError, Equatable {
+    case scriptNotFound(String)
+    case invalidMetadata(String)
+    case symlinkOrEscapeRejected(String)
+    case invalidManifest(String)
+    case writeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .scriptNotFound(let msg),
+             .invalidMetadata(let msg),
+             .symlinkOrEscapeRejected(let msg),
+             .invalidManifest(let msg),
+             .writeFailed(let msg):
+            return msg
+        }
+    }
+}
+
+struct UpdatedScriptPluginSummary: Sendable, Equatable {
+    let id: String
+    let displayName: String
+    let description: String
+    let author: String
+    let version: String
+    let manifestURL: URL
+}
+
+/// Safely and atomically updates `"displayName"`, `"description"`, `"author"`, and `"version"`
+/// of a user `"kind": "script"` `.tsplugin.json` manifest strictly inside `<userDataDirectory>/plugins/`,
+/// preserving `"kind"`, `"id"`, `"scriptFile"`, and any extra custom keys.
+enum ScriptPluginEditor {
+    @discardableResult
+    static func updateUserScriptMetadata(
+        pluginID rawPluginID: String,
+        displayName rawDisplayName: String,
+        description rawDescription: String,
+        author rawAuthor: String,
+        version rawVersion: String,
+        pluginsDirectory: URL,
+        scriptPlugins: [ScriptPlugin]
+    ) throws -> UpdatedScriptPluginSummary {
+        let trimmedID = rawPluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw ScriptPluginEditError.scriptNotFound("Script plugin ID must not be empty.")
+        }
+
+        let trimmedDisplayName = rawDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDisplayName.isEmpty else {
+            throw ScriptPluginEditError.invalidMetadata("Script displayName must not be empty.")
+        }
+
+        let trimmedDescription = rawDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAuthor = rawAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedVersion = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let existingScript = scriptPlugins.first(where: { $0.id == trimmedID }) else {
+            throw ScriptPluginEditError.scriptNotFound("Script plugin '\(trimmedID)' not found.")
+        }
+
+        let fm = FileManager.default
+        let pluginsRootStd = pluginsDirectory.standardizedFileURL
+        var rootIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: pluginsRootStd.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Plugins directory does not exist: \(pluginsRootStd.path)"
+            )
+        }
+
+        let manifestStd = existingScript.manifestURL.standardizedFileURL
+        guard isStrictlyInside(candidate: manifestStd, directory: pluginsRootStd) else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to edit script manifest outside plugins directory."
+            )
+        }
+
+        // Reject symbolic links on the manifest itself OR any intermediate folder inside `pluginsDirectory`.
+        let rootPrefix = pluginsRootStd.path.hasSuffix("/") ? pluginsRootStd.path : pluginsRootStd.path + "/"
+        let relativePath = String(manifestStd.path.dropFirst(rootPrefix.count))
+        let relativeComponents = relativePath.split(separator: "/").map(String.init)
+        guard !relativeComponents.isEmpty else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to edit invalid script manifest path."
+            )
+        }
+        var walkURL = pluginsRootStd
+        for component in relativeComponents {
+            walkURL = walkURL.appendingPathComponent(component)
+            if isSymbolicLink(atPath: walkURL.path, fm: fm) {
+                throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                    "Refusing to edit symlinked script manifest or directory '\(component)'."
+                )
+            }
+        }
+
+        let pluginsRootReal = pluginsRootStd.resolvingSymlinksInPath().standardizedFileURL
+        let manifestReal = manifestStd.resolvingSymlinksInPath().standardizedFileURL
+        guard isStrictlyInside(candidate: manifestReal, directory: pluginsRootReal) else {
+            throw ScriptPluginEditError.symlinkOrEscapeRejected(
+                "Refusing to edit script manifest whose resolved path escapes plugins directory."
+            )
+        }
+
+        var manifestIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: manifestStd.path, isDirectory: &manifestIsDir), !manifestIsDir.boolValue else {
+            throw ScriptPluginEditError.scriptNotFound(
+                "Script manifest file does not exist: \(manifestStd.lastPathComponent)"
+            )
+        }
+
+        let existingData: Data
+        do {
+            existingData = try Data(contentsOf: manifestStd)
+        } catch {
+            throw ScriptPluginEditError.invalidManifest(
+                "Could not read script manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        let parsedObject: Any
+        do {
+            parsedObject = try JSONSerialization.jsonObject(with: existingData, options: [])
+        } catch {
+            throw ScriptPluginEditError.invalidManifest(
+                "Malformed JSON in script manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        guard var manifestDict = parsedObject as? [String: Any] else {
+            throw ScriptPluginEditError.invalidManifest(
+                "Malformed script manifest '\(manifestStd.lastPathComponent)': expected a JSON object."
+            )
+        }
+
+        if let rawKind = manifestDict["kind"] as? String {
+            let normalizedKind = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalizedKind.isEmpty && normalizedKind != "script" {
+                throw ScriptPluginEditError.invalidManifest(
+                    "Manifest '\(manifestStd.lastPathComponent)' is not a script plugin."
+                )
+            }
+        } else if manifestDict["kind"] != nil && !(manifestDict["kind"] is NSNull) {
+            throw ScriptPluginEditError.invalidManifest(
+                "Manifest '\(manifestStd.lastPathComponent)' has invalid 'kind'."
+            )
+        }
+
+        manifestDict["displayName"] = trimmedDisplayName
+        manifestDict["description"] = trimmedDescription
+        manifestDict["author"] = trimmedAuthor
+        manifestDict["version"] = trimmedVersion
+
+        var encodedData: Data
+        do {
+            encodedData = try JSONSerialization.data(
+                withJSONObject: manifestDict,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            encodedData.append(0x0A)
+        } catch {
+            throw ScriptPluginEditError.writeFailed(
+                "Could not encode updated script manifest: \(error.localizedDescription)"
+            )
+        }
+
+        do {
+            try encodedData.write(to: manifestStd, options: .atomic)
+        } catch {
+            throw ScriptPluginEditError.writeFailed(
+                "Could not write updated script manifest '\(manifestStd.lastPathComponent)': \(error.localizedDescription)"
+            )
+        }
+
+        return UpdatedScriptPluginSummary(
+            id: trimmedID,
+            displayName: trimmedDisplayName,
+            description: trimmedDescription,
+            author: trimmedAuthor,
+            version: trimmedVersion,
+            manifestURL: manifestStd
+        )
+    }
+
+    private static func isSymbolicLink(atPath path: String, fm: FileManager) -> Bool {
+        if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil {
+            return true
+        }
+        if let attrs = try? fm.attributesOfItem(atPath: path),
+           let type = attrs[.type] as? FileAttributeType,
+           type == .typeSymbolicLink {
+            return true
+        }
+        return false
+    }
+
+    private static func isStrictlyInside(candidate: URL, directory: URL) -> Bool {
+        let dirPath = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        let candPath = candidate.path
+        return candPath.hasPrefix(dirPath) && candPath.count > dirPath.count
+    }
+}
+
 // MARK: - Plugins Manager Kind Filter Categories & Pure Search Filter
 
 enum PluginManagerFilterCategory: String, CaseIterable, Identifiable, Sendable, Equatable {

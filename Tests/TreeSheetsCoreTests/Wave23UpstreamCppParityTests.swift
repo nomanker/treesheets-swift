@@ -169,36 +169,21 @@ final class Wave23UpstreamCppParityTests: XCTestCase {
         proc.standardError = FileHandle.nullDevice
         try proc.run()
 
-        let pid = proc.processIdentifier
-        let expectedSockPath = "/tmp/TreeSheets-agent-\(NSUserName())-\(pid).sock"
-        let deadline = Date().addingTimeInterval(10.0)
-        var resolvedSockPath: String? = nil
-        var resolvedToken: String? = nil
-        while Date() < deadline {
-            if !proc.isRunning {
-                throw NSError(domain: "Wave23Test", code: 2, userInfo: [NSLocalizedDescriptionKey: "TreeSheetsApp exited prematurely with status \(proc.terminationStatus)"])
+        let endpoint: (socketPath: String, token: String)
+        do {
+            endpoint = try TestUnixSocketHelper.waitForAgentEndpoint(
+                process: proc,
+                endpointMarker: endpointMarker
+            )
+        } catch {
+            if proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
             }
-            let candidateSock: String
-            if let written = try? String(contentsOf: endpointMarker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-               !written.isEmpty {
-                candidateSock = written
-            } else {
-                candidateSock = expectedSockPath
-            }
-            let candidateTokPath = candidateSock + ".token"
-            if FileManager.default.fileExists(atPath: candidateSock),
-               let tok = try? String(contentsOfFile: candidateTokPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-               tok.count == 32 {
-                resolvedSockPath = candidateSock
-                resolvedToken = tok
-                break
-            }
-            usleep(40_000)
+            throw error
         }
-        guard let sock = resolvedSockPath, let tok = resolvedToken else {
-            proc.terminate()
-            throw NSError(domain: "Wave23Test", code: 3, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for agent socket"])
-        }
+        let sock = endpoint.socketPath
+        let tok = endpoint.token
         return RunningWorkbenchSession(process: proc, socketPath: sock, tokenPath: sock + ".token", token: tok)
     }
 

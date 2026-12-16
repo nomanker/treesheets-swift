@@ -2008,19 +2008,20 @@ final class UpstreamUnitAndFormulaCrossCheckTests: XCTestCase {
         ]
         try proc.run()
 
-        let expectedSock = "/tmp/TreeSheets-agent-\(NSUserName())-\(proc.processIdentifier).sock"
-        let deadline = Date().addingTimeInterval(10.0)
-        var tok: String? = nil
-        while Date() < deadline {
-            if FileManager.default.fileExists(atPath: expectedSock),
-               let t = try? String(contentsOfFile: expectedSock + ".token", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-               t.count == 32 {
-                tok = t
-                break
+        let endpoint: (socketPath: String, token: String)
+        do {
+            endpoint = try TestUnixSocketHelper.waitForAgentEndpoint(
+                process: proc,
+                endpointMarker: marker
+            )
+        } catch {
+            if proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
             }
-            usleep(25_000)
+            throw error
         }
-        return HeadlessAgentClient(process: proc, socketPath: expectedSock, token: try XCTUnwrap(tok))
+        return HeadlessAgentClient(process: proc, socketPath: endpoint.socketPath, token: endpoint.token)
     }
 
     /// Computes exact expected `(cells, utf8Chars)` for `Statistics.lobster` on `selection`.

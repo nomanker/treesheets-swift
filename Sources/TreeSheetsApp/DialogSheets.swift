@@ -117,6 +117,12 @@ struct WorkbenchDialogSheetView: View {
     @State private var transitionEditBasePreset: String = SpatialGatherTransitionPlugin.pluginID
     @State private var transitionEditRespectsReduceMotion: Bool = true
     @State private var transitionEditError: String = ""
+    @State private var editingScriptPluginID: String? = nil
+    @State private var scriptEditDisplayName: String = ""
+    @State private var scriptEditDescription: String = ""
+    @State private var scriptEditAuthor: String = ""
+    @State private var scriptEditVersion: String = ""
+    @State private var scriptEditError: String = ""
     @State private var quickJumpQuery: String = ""
     @State private var quickJumpSelectedIndex: Int = 0
     @State private var errorBanner: String = ""
@@ -346,6 +352,8 @@ struct WorkbenchDialogSheetView: View {
             themeEditError = ""
             editingTransitionPluginID = nil
             transitionEditError = ""
+            editingScriptPluginID = nil
+            scriptEditError = ""
             resetNewPluginCreator(collapse: true)
         case .quickJump(let initialQuery):
             quickJumpQuery = initialQuery
@@ -1623,7 +1631,9 @@ struct WorkbenchDialogSheetView: View {
                                     let canRun = workbench.activeDocument != nil && isEnabled && !isRunningScript
                                     let boundShortcut = workbench.effectiveShortcut(for: "pluginscript:\(plugin.id)")
                                     let shortcutBadge = ShortcutManager.displayString(for: boundShortcut)
+                                    let isEditingScript = (editingScriptPluginID == plugin.id)
 
+                                    VStack(alignment: .leading, spacing: 8) {
                                     HStack(alignment: .center, spacing: 10) {
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 6) {
@@ -1687,6 +1697,25 @@ struct WorkbenchDialogSheetView: View {
                                         )
 
                                         Button {
+                                            if editingScriptPluginID == plugin.id {
+                                                editingScriptPluginID = nil
+                                                scriptEditError = ""
+                                            } else {
+                                                loadInlineScriptEditorValues(for: plugin)
+                                                scriptEditError = ""
+                                                editingScriptPluginID = plugin.id
+                                            }
+                                        } label: {
+                                            Image(systemName: "slider.horizontal.3")
+                                        }
+                                        .controlSize(.small)
+                                        .help(localization.tr("Customize Script"))
+                                        .accessibilityLabel(
+                                            localization.tr("Customize Script for %s").replacingOccurrences(of: "%s", with: plugin.displayName)
+                                        )
+                                        .accessibilityHint(localization.tr("Edit display name, description, author, and version inline"))
+
+                                        Button {
                                             editPluginSourceFromManager(kind: .script, id: plugin.id)
                                         } label: {
                                             Image(systemName: "square.and.pencil")
@@ -1734,6 +1763,10 @@ struct WorkbenchDialogSheetView: View {
                                             localization.tr("Uninstall %s").replacingOccurrences(of: "%s", with: plugin.displayName)
                                         )
                                         .accessibilityHint(localization.tr("Uninstall"))
+                                    }
+                                    if isEditingScript {
+                                        inlineUserScriptCustomizerCard(for: plugin)
+                                    }
                                     }
                                     .padding(10)
                                     .background(
@@ -2950,6 +2983,131 @@ struct WorkbenchDialogSheetView: View {
         }
     }
 
+    @ViewBuilder
+    private func inlineUserScriptCustomizerCard(for plugin: ScriptPlugin) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack(spacing: 6) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(WorkbenchPalette.accent)
+                Text(localization.tr("Customize Script"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Text(localization.tr("Display Name"))
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    TextField(localization.tr("Display Name"), text: $scriptEditDisplayName)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .accessibilityLabel(localization.tr("Display Name"))
+                }
+
+                HStack(spacing: 10) {
+                    Text(localization.tr("Description"))
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    TextField(localization.tr("Description"), text: $scriptEditDescription)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .accessibilityLabel(localization.tr("Description"))
+                }
+
+                HStack(spacing: 10) {
+                    Text(localization.tr("Author"))
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    TextField(localization.tr("Author"), text: $scriptEditAuthor)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .accessibilityLabel(localization.tr("Author"))
+                }
+
+                HStack(spacing: 10) {
+                    Text(localization.tr("Version"))
+                        .font(.system(size: 12))
+                        .frame(width: 110, alignment: .leading)
+                    TextField(localization.tr("Version"), text: $scriptEditVersion)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .accessibilityLabel(localization.tr("Version"))
+                }
+            }
+
+            if !scriptEditError.isEmpty {
+                Text(scriptEditError)
+                    .font(.caption)
+                    .foregroundStyle(Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button(localization.tr("Reset")) {
+                    loadInlineScriptEditorValues(for: plugin)
+                    scriptEditError = ""
+                }
+                .controlSize(.small)
+                .accessibilityLabel(localization.tr("Reset"))
+                .accessibilityHint(localization.tr("Restore saved metadata for this script"))
+
+                Spacer(minLength: 8)
+
+                Button(localization.tr("Cancel")) {
+                    editingScriptPluginID = nil
+                    scriptEditError = ""
+                }
+                .controlSize(.small)
+                .accessibilityLabel(localization.tr("Cancel"))
+
+                Button(localization.tr("Save")) {
+                    saveInlineUserScriptMetadata(for: plugin)
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .accessibilityLabel(localization.tr("Save"))
+                .accessibilityHint(localization.tr("Save updated metadata to this script manifest"))
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(WorkbenchPalette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(WorkbenchPalette.line.opacity(0.85), lineWidth: 1)
+        )
+    }
+
+    private func loadInlineScriptEditorValues(for plugin: ScriptPlugin) {
+        scriptEditDisplayName = plugin.displayName
+        scriptEditDescription = plugin.descriptionText
+        scriptEditAuthor = plugin.author
+        scriptEditVersion = plugin.version
+    }
+
+    private func saveInlineUserScriptMetadata(for plugin: ScriptPlugin) {
+        scriptEditError = ""
+        errorBanner = ""
+        do {
+            _ = try workbench.updateUserScriptPluginMetadata(
+                pluginID: plugin.id,
+                displayName: scriptEditDisplayName,
+                description: scriptEditDescription,
+                author: scriptEditAuthor,
+                version: scriptEditVersion
+            )
+            editingScriptPluginID = nil
+        } catch {
+            scriptEditError = error.localizedDescription
+        }
+    }
+
     private func runScriptPluginFromManager(pluginID: String) {
         errorBanner = ""
         isRunningScript = true
@@ -3003,6 +3161,10 @@ struct WorkbenchDialogSheetView: View {
             if kind == "transition" && editingTransitionPluginID == id {
                 editingTransitionPluginID = nil
                 transitionEditError = ""
+            }
+            if kind == "script" && editingScriptPluginID == id {
+                editingScriptPluginID = nil
+                scriptEditError = ""
             }
         } catch {
             errorBanner = error.localizedDescription

@@ -285,25 +285,37 @@ final class Wave18UpstreamCppParityTests: XCTestCase {
     private func launchSession(userDataDir: URL, files: [URL] = []) throws -> AgentSession {
         try FileManager.default.createDirectory(at: userDataDir, withIntermediateDirectories: true)
         let executable = try locateTreeSheetsAppExecutable()
+        let endpointMarker = userDataDir.appendingPathComponent("agent-endpoint-\(UUID().uuidString).txt")
         let proc = Process()
         proc.executableURL = executable
-        proc.arguments = ["--isolated", "--headless", "--agent", "--user-data-dir=\(userDataDir.path)"] + files.map(\.path)
+        proc.arguments = [
+            "--isolated",
+            "--headless",
+            "--agent",
+            "--user-data-dir=\(userDataDir.path)",
+            "--agent-endpoint=\(endpointMarker.path)"
+        ] + files.map(\.path)
         try proc.run()
 
-        let pid = proc.processIdentifier
-        let expectedSock = "/tmp/TreeSheets-agent-\(NSUserName())-\(pid).sock"
-        let expectedTok = expectedSock + ".token"
-        let deadline = Date().addingTimeInterval(10.0)
-        while Date() < deadline {
-            if FileManager.default.fileExists(atPath: expectedSock) {
-                let tok = try String(contentsOfFile: expectedTok, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-                return AgentSession(process: proc, socketPath: expectedSock, tokenPath: expectedTok, token: tok)
+        let endpoint: (socketPath: String, token: String)
+        do {
+            endpoint = try TestUnixSocketHelper.waitForAgentEndpoint(
+                process: proc,
+                endpointMarker: endpointMarker
+            )
+        } catch {
+            if proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
             }
-            usleep(20_000)
+            throw error
         }
-        proc.terminate()
-        XCTFail("Timed out waiting for agent socket at \(expectedSock)")
-        throw NSError(domain: "Wave18Agent", code: -1)
+        return AgentSession(
+            process: proc,
+            socketPath: endpoint.socketPath,
+            tokenPath: endpoint.socketPath + ".token",
+            token: endpoint.token
+        )
     }
 
     private func flattenMenus(_ menus: [[String: Any]]) -> [String: [String: Any]] {

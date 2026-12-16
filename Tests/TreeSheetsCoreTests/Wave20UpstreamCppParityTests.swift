@@ -346,32 +346,20 @@ final class Wave20UpstreamCppParityTests: XCTestCase {
         ] + files.map(\.path)
         try proc.run()
 
-        let expectedSock = "/tmp/TreeSheets-agent-\(NSUserName())-\(proc.processIdentifier).sock"
-        let deadline = Date().addingTimeInterval(10.0)
-        var resolvedSock: String? = nil
-        var resolvedToken: String? = nil
-        while Date() < deadline {
-            if let text = try? String(contentsOf: marker, encoding: .utf8) {
-                let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !s.isEmpty && FileManager.default.fileExists(atPath: s) { resolvedSock = s }
+        let endpoint: (socketPath: String, token: String)
+        do {
+            endpoint = try TestUnixSocketHelper.waitForAgentEndpoint(
+                process: proc,
+                endpointMarker: marker
+            )
+        } catch {
+            if proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
             }
-            if resolvedSock == nil && FileManager.default.fileExists(atPath: expectedSock) {
-                resolvedSock = expectedSock
-            }
-            if let s = resolvedSock {
-                let tPath = s + ".token"
-                if let tok = try? String(contentsOfFile: tPath, encoding: .utf8) {
-                    let trimmed = tok.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty { resolvedToken = trimmed; break }
-                }
-            }
-            usleep(25_000)
+            throw error
         }
-        guard let sock = resolvedSock, let tok = resolvedToken else {
-            proc.terminate()
-            throw NSError(domain: "Agent", code: -1, userInfo: [NSLocalizedDescriptionKey: "Agent failed to start"])
-        }
-        return AgentSession(process: proc, socketPath: sock, token: tok)
+        return AgentSession(process: proc, socketPath: endpoint.socketPath, token: endpoint.token)
     }
 
     func testAutoExportEncryptedSaveRecoverySafetyAndCompactionE2E() throws {

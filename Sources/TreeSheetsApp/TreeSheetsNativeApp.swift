@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import TreeSheetsCore
 import TreeSheetsMetal
@@ -11,10 +12,17 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
     private var window: NSWindow?
     private var localKeyMonitor: Any? = nil
     private var singleInstanceIPC: SingleInstanceIPCController? = nil
+    private var terminationSignalSources: [DispatchSourceSignal] = []
     /// Buffers macOS `application(_:open:)` URLs delivered before `workbench` finishes launching (`MacOpenFiles`, `upstream/src/tsapp.h:143-152`).
     private(set) var pendingOpenURLs: [URL] = []
 
     static func main() {
+        let cliConfig = LaunchConfiguration.parse()
+        if cliConfig.showVersion {
+            let output = "\(TreeSheetsAboutInfo.cliVersionLine)\n"
+            FileHandle.standardOutput.write(Data(output.utf8))
+            Darwin.exit(0)
+        }
         let app = NSApplication.shared
         let delegate = TreeSheetsApplicationDelegate()
         app.delegate = delegate
@@ -74,6 +82,7 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
             wb.settings.bottomTabs = true
         }
         self.workbench = wb
+        installTerminationSignalHandlers()
 
         if config.headless {
             // Headless background mode for automated E2E tests: zero Dock bounce, zero window flash, zero focus steal!
@@ -413,7 +422,39 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         }
     }
 
+    private func installTerminationSignalHandlers() {
+        cancelTerminationSignalHandlers()
+        for sig in [SIGTERM, SIGINT] {
+            Darwin.signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                guard let self else {
+                    Darwin.exit(0)
+                }
+                self.cancelTerminationSignalHandlers()
+                self.singleInstanceIPC?.stop()
+                self.singleInstanceIPC = nil
+                if let mon = self.localKeyMonitor {
+                    NSEvent.removeMonitor(mon)
+                    self.localKeyMonitor = nil
+                }
+                self.workbench?.shutdown()
+                Darwin.exit(0)
+            }
+            source.resume()
+            terminationSignalSources.append(source)
+        }
+    }
+
+    private func cancelTerminationSignalHandlers() {
+        for source in terminationSignalSources {
+            source.cancel()
+        }
+        terminationSignalSources.removeAll()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        cancelTerminationSignalHandlers()
         singleInstanceIPC?.stop()
         singleInstanceIPC = nil
         if let mon = localKeyMonitor {

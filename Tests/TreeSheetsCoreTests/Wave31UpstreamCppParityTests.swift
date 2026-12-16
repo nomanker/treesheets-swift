@@ -185,37 +185,21 @@ final class Wave31UpstreamCppParityTests: XCTestCase {
         proc.arguments = args
         try proc.run()
 
-        let pid = proc.processIdentifier
-        let expectedSockPath = "/tmp/TreeSheets-agent-\(NSUserName())-\(pid).sock"
-        let deadline = Date().addingTimeInterval(10.0)
-        var resolvedSockPath: String? = nil
-        var resolvedToken: String? = nil
-
-        while Date() < deadline {
-            if !proc.isRunning {
-                XCTFail("TreeSheetsApp exited prematurely with status \(proc.terminationStatus)")
-                break
+        let endpoint: (socketPath: String, token: String)
+        do {
+            endpoint = try TestUnixSocketHelper.waitForAgentEndpoint(
+                process: proc,
+                endpointMarker: endpointMarker
+            )
+        } catch {
+            if proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
             }
-            let candidateSock: String
-            if let written = try? String(contentsOf: endpointMarker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-               !written.isEmpty {
-                candidateSock = written
-            } else {
-                candidateSock = expectedSockPath
-            }
-            let tokPath = candidateSock + ".token"
-            if FileManager.default.fileExists(atPath: candidateSock),
-               let tok = try? String(contentsOfFile: tokPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-               !tok.isEmpty {
-                resolvedSockPath = candidateSock
-                resolvedToken = tok
-                break
-            }
-            usleep(25_000)
+            throw error
         }
-
-        let sockPath = try XCTUnwrap(resolvedSockPath, "Agent socket did not appear within timeout")
-        let token = try XCTUnwrap(resolvedToken, "Agent auth token did not appear within timeout")
+        let sockPath = endpoint.socketPath
+        let token = endpoint.token
         return RunningWorkbenchSession(process: proc, socketPath: sockPath, tokenPath: sockPath + ".token", token: token)
     }
 
