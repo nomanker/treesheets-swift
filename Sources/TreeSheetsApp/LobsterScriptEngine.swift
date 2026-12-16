@@ -3826,6 +3826,16 @@ final class AgentSocketServer {
                 info["canSaveAndAddToMenu"] = workbench.canSaveAndAddLobsterScriptToMenu
                 info["menuScripts"] = workbench.availableMenuScriptsForEditor().map(\.path)
                 info["errorMessage"] = workbench.lobsterScriptEditorDraft.errorMessage
+            case .about:
+                let about = workbench.aboutInfo()
+                info["name"] = about.name
+                info["version"] = about.version
+                info["copyright"] = about.copyright
+                info["tagline"] = about.tagline
+                info["usesLabel"] = about.usesLabel
+                info["libraries"] = about.libraries
+                info["iconsAttribution"] = about.iconsAttribution
+                info["description"] = about.description
             default:
                 break
             }

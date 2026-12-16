@@ -1258,7 +1258,13 @@ final class DesktopExportReloadAndR100Tests: XCTestCase {
         _ = try session.command("SELECTALL")
         let afterMultiCellFilterAttempt = try session.command("FILTERBYCELLBG")
         XCTAssertEqual(afterMultiCellFilterAttempt["filteredPaths"] as? [String], ["2", "3", "4", "5"], "R061: Multi-cell FILTERBYCELLBG must keep prior filter")
-        XCTAssertTrue(((afterMultiCellFilterAttempt["statusMessage"] as? String) ?? "").lowercased().contains("single"))
+        let filterStatusMsg = (afterMultiCellFilterAttempt["statusMessage"] as? String) ?? ""
+        XCTAssertTrue(
+            filterStatusMsg.lowercased().contains("single")
+                || filterStatusMsg.contains("单个")
+                || filterStatusMsg.contains("單一"),
+            "R061: Multi-cell FILTERBYCELLBG must report OneCell(), got: \(filterStatusMsg)"
+        )
 
         // R063: Tag filter matches formula cell whose evaluated display text equals `"Active"` (`path = [3]`)
         let afterTagFilter = try session.command("filterByTag", args: ["tag": "Active"])

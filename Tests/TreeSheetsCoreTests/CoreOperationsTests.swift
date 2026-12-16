@@ -1204,7 +1204,7 @@ final class CoreOperationsTests: XCTestCase {
         d.doc.root.grid!.cells[0].text = "Plain"
         d.choose(GridSelection(grid: [], x: 0, y: 0, w: 1, h: 1))
         XCTAssertThrowsError(try runCommand("DELGRID", on: d)) { err in
-            XCTAssertTrue(err.localizedDescription.contains("no subgrid"))
+            XCTAssertEqual(err.localizedDescription, "This operation requires a cell that contains a grid.")
         }
         d.doc.root.grid!.cells[0].grid = try Grid(cols: 1, rows: 1)
         try runCommand("DELGRID", on: d)

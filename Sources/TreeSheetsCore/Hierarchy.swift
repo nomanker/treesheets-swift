@@ -69,7 +69,7 @@ public enum TreeSheetsHierarchy {
             throw TreeSheetsError.missingSelection
         }
         guard sel.w == 1 && sel.h == 1 else {
-            throw TreeSheetsError.invalidDimensions("Single cell required.")
+            throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
         }
         guard !sel.grid.isEmpty else {
             throw TreeSheetsError.invalidDimensions("Cannot move this cell up in the hierarchy.")

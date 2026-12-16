@@ -149,6 +149,7 @@ struct WorkbenchDialogSheetView: View {
         case .lobsterScriptRunner: return 680
         case .customizeShortcuts: return 460
         case .editNote: return 440
+        case .about: return 440
         case .colorsPreferences: return 400
         default: return 380
         }
@@ -283,7 +284,7 @@ struct WorkbenchDialogSheetView: View {
                     errorMessage: ""
                 )
             }
-        case .dirtyReloadConflict:
+        case .dirtyReloadConflict, .about:
             break
         }
     }
@@ -953,6 +954,54 @@ struct WorkbenchDialogSheetView: View {
                     closeSheet()
                 }
                 .keyboardShortcut(.defaultAction)
+            }
+
+        case .about:
+            let about = workbench.aboutInfo()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(about.name)
+                        .font(.title2.bold())
+                    Text(about.version)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Text(about.tagline)
+                    .font(.body)
+                Text(about.copyright)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(about.usesLabel):")
+                        .font(.subheadline.weight(.semibold))
+                    ForEach(about.libraries, id: \.self) { lib in
+                        Text(lib)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(about.iconsAttributionHeader)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(about.iconsSourceURL)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    Text(about.iconsLicenseURL)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                HStack {
+                    Spacer()
+                    Button(localization.tr("Close")) {
+                        closeSheet()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+                .padding(.top, 4)
             }
         }
     }

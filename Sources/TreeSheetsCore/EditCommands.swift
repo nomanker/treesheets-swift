@@ -183,7 +183,13 @@ public enum TreeSheetsEditCommands {
         }
 
         guard var s = d.doc.selection, let g = d.grid else {
-            if id == "TOGGLECHECK" || id == "CHECKCLICK" || id == "TAGADD" || id == "TAGREMOVE" || id.hasPrefix("tag:") {
+            let requiresSelectionCommands: Set<String> = [
+                "TOGGLECHECK", "CHECKCLICK", "TAGADD", "TAGREMOVE",
+                "COLLAPSE", "DELGRID", "IMAGER",
+                "LINK", "LINKREV", "LINKIMG", "LINKIMGREV",
+                "HIFY", "FLATTEN", "HSWAP"
+            ]
+            if requiresSelectionCommands.contains(id) || id.hasPrefix("tag:") {
                 throw TreeSheetsError.missingSelection
             }
             return false
@@ -578,13 +584,14 @@ public enum TreeSheetsEditCommands {
             }
 
         case "DELGRID":
-            // `upstream/src/document.h:3611-3624`: require at least one selected cell with a subgrid.
+            // `upstream/src/document.h:3611-3624`: require at least one directly selected cell with a subgrid;
+            // both thin selections (0 cells collected) and non-subgrid cells return exact C++ `NoGrid()`.
             guard !s.isThin else {
-                throw TreeSheetsError.invalidDimensions("Selected cell(s) have no subgrid.")
+                throw TreeSheetsError.invalidDimensions("This operation requires a cell that contains a grid.")
             }
             let directCells = d.doc.selectedCells(recursive: false)
             guard directCells.contains(where: { $0.grid != nil }) else {
-                throw TreeSheetsError.invalidDimensions("Selected cell(s) have no subgrid.")
+                throw TreeSheetsError.invalidDimensions("This operation requires a cell that contains a grid.")
             }
             try d.apply { $0.grid = nil }
 
@@ -597,32 +604,41 @@ public enum TreeSheetsEditCommands {
             d.begin(.end)
 
         case "COLLAPSE":
+            // `upstream/src/document.h:3158-3185`, `cell.h:80-84`:
+            // Exact C++ `NoThin()`, multi-cell guard, and `!fc->HasContent() && ct.IsEmpty()` check
+            // where `HasContent()` is `!text.isEmpty || image >= 0 || grid != nil`.
             if s.isThin {
-                throw TreeSheetsError.invalidDimensions("Can't do that on a thin selection.")
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
             }
             if s.w * s.h < 2 {
                 throw TreeSheetsError.invalidDimensions("More than one cell must be selected.")
             }
-            let allSelected = d.doc.selectedCells(recursive: true)
-            if !allSelected.contains(where: { !$0.text.isEmpty || $0.image >= 0 || !$0.note.isEmpty }) {
-                throw TreeSheetsError.invalidDimensions("There is no content to collapse.")
+            let firstIdx = s.y * g.cols + s.x
+            guard s.x >= 0, s.y >= 0, firstIdx >= 0, firstIdx < g.cells.count else {
+                throw TreeSheetsError.missingSelection
             }
-            try d.change {
-                guard let curGrid = d.doc.cell(at: s.grid)?.grid else { return }
-                let firstPath = s.grid + [s.y * curGrid.cols + s.x]
-                var joinedParts: [String] = []
-                for y in s.y..<(s.y + s.h) {
-                    for x in s.x..<(s.x + s.w) {
-                        let topIdx = y * curGrid.cols + x
-                        let topPath = s.grid + [topIdx]
-                        curGrid.cells[topIdx].walk(prefix: topPath) { child, path in
-                            if path != firstPath && !child.text.isEmpty {
-                                joinedParts.append(child.text)
-                            }
+            let fc = g.cells[firstIdx]
+            let firstPath = s.grid + [firstIdx]
+            var joinedParts: [String] = []
+            let maxY = min(g.rows, s.y + s.h)
+            let maxX = min(g.cols, s.x + s.w)
+            for y in s.y..<maxY {
+                for x in s.x..<maxX {
+                    let topIdx = y * g.cols + x
+                    let topPath = s.grid + [topIdx]
+                    g.cells[topIdx].walk(prefix: topPath) { child, path in
+                        if path != firstPath && !child.text.isEmpty {
+                            joinedParts.append(child.text)
                         }
                     }
                 }
-                let joined = joinedParts.joined(separator: " ")
+            }
+            let fcHasContent = !fc.text.isEmpty || fc.image >= 0 || fc.grid != nil
+            if !fcHasContent && joinedParts.isEmpty {
+                throw TreeSheetsError.invalidDimensions("There is no content to collapse.")
+            }
+            let joined = joinedParts.joined(separator: " ")
+            try d.change {
                 d.doc.root.modifyCell(at: s.grid) { owner in
                     guard owner.grid != nil else { return }
                     let cols = owner.grid!.cols
@@ -1050,13 +1066,27 @@ public enum TreeSheetsEditCommands {
             options.message("")
 
         case "IMAGER":
+            // `upstream/src/document.h:3469-3476`, `grid.h:1559` (`ClearImages`):
+            // - Missing selection throws `NoSel()` at the top of `execute`.
+            // - Thin selection iterates 0 cells via `foreachcellinsel` -> clean no-op with zero undo/dirty.
+            // - Direct (non-recursive) clearing only; avoid pushing an undo step when no directly selected cell has an image.
+            guard !s.isThin else {
+                options.message("")
+                return true
+            }
+            let directCells = d.doc.selectedCells(recursive: false)
+            guard directCells.contains(where: { $0.image >= 0 }) else {
+                options.message("")
+                return true
+            }
             try d.apply { $0.image = -1 }
+            options.message("")
 
         case "LINK", "LINKREV", "LINKIMG", "LINKIMGREV":
-            // Matches `Document::Action` (`upstream/src/document.h:3851-3873`),
+            // Matches `Document::Action` (`upstream/src/document.h:3845-3873`),
             // `Cell::FindLink` (`upstream/src/cell.h:677-699`), and `Grid::FindLink` (`upstream/src/grid.h:457-467`).
             guard let c, let currentPath = d.onePath else {
-                throw TreeSheetsError.invalidDimensions("Single cell required.")
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
             }
             let matchImage = (id == "LINKIMG" || id == "LINKIMGREV")
             let forward = (id == "LINK" || id == "LINKIMG")

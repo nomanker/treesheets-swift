@@ -533,6 +533,7 @@ enum WorkbenchDialog: Identifiable {
     case openExamplePicker
     case lobsterScriptRunner(initialCode: String, initialFile: String = "")
     case dirtyReloadConflict(documentID: String, fileURL: URL)
+    case about
 
     var id: String {
         switch self {
@@ -559,6 +560,7 @@ enum WorkbenchDialog: Identifiable {
         case .openExamplePicker: return "openExamplePicker"
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict(let docID, _): return "dirtyReload:\(docID)"
+        case .about: return "about"
         }
     }
 
@@ -587,6 +589,7 @@ enum WorkbenchDialog: Identifiable {
         case .openExamplePicker: return "openExamplePicker"
         case .lobsterScriptRunner: return "lobsterScriptRunner"
         case .dirtyReloadConflict: return "dirtyReloadConflict"
+        case .about: return "about"
         }
     }
 
@@ -621,7 +624,29 @@ enum WorkbenchDialog: Identifiable {
             let trimmed = initialFile.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? base : "\(base) - \(trimmed)"
         case .dirtyReloadConflict: return localization.tr("External File Modification")
+        case .about: return localization.tr("About TreeSheets")
         }
+    }
+}
+
+/// Structured About metadata matching `upstream/src/document.h:2619-2642`.
+struct TreeSheetsAboutInfo: Equatable {
+    let name: String
+    let version: String
+    let copyright: String
+    let tagline: String
+    let usesLabel: String
+    let libraries: [String]
+    let iconsAttributionHeader: String
+    let iconsSourceURL: String
+    let iconsLicenseURL: String
+
+    var iconsAttribution: String {
+        "\(iconsAttributionHeader)\n\(iconsSourceURL)\n\(iconsLicenseURL)"
+    }
+
+    var description: String {
+        "\(tagline)\n\n\(usesLabel):\n\(libraries.joined(separator: "\n"))\n\n\(iconsAttribution)"
     }
 }
 
@@ -5369,11 +5394,9 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "ABOUT":
-            guard !launchConfig.headless else { return }
-            let alert = NSAlert()
-            alert.messageText = "TreeSheets 2.24.14 (Swift + Metal)"
-            alert.informativeText = "\(localization.tr("The Free Form Hierarchical Information Organizer"))\n\nNative macOS Swift + Apple Metal edition.\nOriginal TreeSheets by Wouter van Oortmerssen & contributors (zlib License)."
-            alert.runModal()
+            // `upstream/src/document.h:2619-2642`: present localized About dialog cleanly in both GUI and headless inspection.
+            statusMessage = ""
+            activeDialog = .about
             return
         case "FULLSCREEN":
             toggleFullScreen()
@@ -6576,6 +6599,26 @@ final class WorkbenchState: ObservableObject {
             try? fm.removeItem(at: tempURL)
             throw error
         }
+    }
+
+    /// Builds localized About dialog metadata matching `upstream/src/document.h:2619-2642`.
+    func aboutInfo() -> TreeSheetsAboutInfo {
+        TreeSheetsAboutInfo(
+            name: "TreeSheets",
+            version: "2.24.14",
+            copyright: "(C) 2026 Wouter van Oortmerssen and Tobias Predel",
+            tagline: localization.tr("The Free Form Hierarchical Information Organizer"),
+            usesLabel: localization.tr("Uses"),
+            libraries: [
+                "Swift + Apple Metal (Native macOS)",
+                "Lobster (Apache License 2.0)",
+                "Monocypher (BSD 2-Clause License)",
+                "libunibreak (zlib License)"
+            ],
+            iconsAttributionHeader: localization.tr("Some icons are based on vscode-icons by Microsoft (CC BY 4.0):"),
+            iconsSourceURL: "https://github.com/microsoft/vscode-icons",
+            iconsLicenseURL: "https://creativecommons.org/licenses/by/4.0/"
+        )
     }
 }
 

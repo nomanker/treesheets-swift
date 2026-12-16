@@ -1339,11 +1339,11 @@ public enum TreeSheetsGrids {
         guard let g = owner.grid else {
             throw TreeSheetsError.invalidDimensions("This operation requires a cell that contains a grid.")
         }
-        if g.cols < 2 {
-            throw TreeSheetsError.invalidDimensions("Select a table with at least two columns.")
-        }
         if g.cells.contains(where: { $0.grid != nil }) {
             throw TreeSheetsError.invalidDimensions("Selected grid is not a table: cells must not already have sub-grids.")
+        }
+        if g.cols < 2 {
+            throw TreeSheetsError.invalidDimensions("Select a table with at least two columns.")
         }
 
         struct IndexedRow {

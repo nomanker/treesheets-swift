@@ -2722,8 +2722,11 @@ public final class SheetDocument {
         var rawMatches = Set<CellPath>()
         switch kind {
         case .byCellBackground:
+            guard doc.selection != nil else {
+                throw TreeSheetsError.missingSelection
+            }
             guard let src = one else {
-                throw TreeSheetsError.invalidDimensions("Single cell required.")
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
             }
             let bg = src.background
             for (c, path) in items where c.background == bg {
@@ -2731,8 +2734,11 @@ public final class SheetDocument {
             }
 
         case .byCellText:
+            guard doc.selection != nil else {
+                throw TreeSheetsError.missingSelection
+            }
             guard let src = one else {
-                throw TreeSheetsError.invalidDimensions("Single cell required.")
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
             }
             let txt = src.text
             for (c, path) in items where c.text == txt {
@@ -2740,8 +2746,11 @@ public final class SheetDocument {
             }
 
         case .byCellStyle:
+            guard doc.selection != nil else {
+                throw TreeSheetsError.missingSelection
+            }
             guard let src = one else {
-                throw TreeSheetsError.invalidDimensions("Single cell required.")
+                throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
             }
             let st = src.style
             for (c, path) in items where c.style == st {

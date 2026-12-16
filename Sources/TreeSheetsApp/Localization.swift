@@ -1085,7 +1085,19 @@ final class AppLocalization: ObservableObject {
         "Zoomed out.": "已缩小。",
         "Saved %s successfully (in %lld milliseconds).": "已成功保存 %s（用时 %lld 毫秒）。",
         "Please select example file(s) to load:": "请选择要加载的示例文件：",
-        "Browse…": "浏览…"
+        "Browse…": "浏览…",
+        "This operation requires a cell that contains a grid.": "此操作要求单元格包含一个网格。",
+        "More than one cell must be selected.": "必须选择多个单元格。",
+        "There is no content to collapse.": "没有可折叠的内容。",
+        "Selected grid is not a table: cells must not already have sub-grids.": "所选网格不是表格：单元格不能已有子网格。",
+        "Select a table with at least two columns.": "请选择至少包含两列的表格。",
+        "Cannot move this cell up in the hierarchy.": "无法在层级中上移此单元格。",
+        "Can only swap a cell that has text.": "只能互换包含文本的单元格。",
+        "Can only move this cell into a Nx1 or 1xN grid.": "只能将此单元格移动到 Nx1 或 1xN 网格中。",
+        "Can only move this cell from a Nx1 or 1xN grid.": "只能从 Nx1 或 1xN 网格中移动此单元格。",
+        "No image in this cell.": "此单元格中没有图像。",
+        "Uses": "使用",
+        "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):": "部分图标基于 Microsoft 的 vscode-icons（CC BY 4.0）："
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1649,7 +1661,19 @@ final class AppLocalization: ObservableObject {
         "Zoomed out.": "已縮小。",
         "Saved %s successfully (in %lld milliseconds).": "已成功儲存 %s（耗時 %lld 毫秒）。",
         "Please select example file(s) to load:": "請選擇要載入的範例檔案：",
-        "Browse…": "瀏覽…"
+        "Browse…": "瀏覽…",
+        "This operation requires a cell that contains a grid.": "此操作需要包含網格的儲存格。",
+        "More than one cell must be selected.": "必須選取多個儲存格。",
+        "There is no content to collapse.": "沒有可摺疊的內容。",
+        "Selected grid is not a table: cells must not already have sub-grids.": "選取的網格不是表格：儲存格不能已有子網格。",
+        "Select a table with at least two columns.": "請選取至少包含兩欄的表格。",
+        "Cannot move this cell up in the hierarchy.": "無法在階層中上移此儲存格。",
+        "Can only swap a cell that has text.": "只能互換包含文字的儲存格。",
+        "Can only move this cell into a Nx1 or 1xN grid.": "只能將此儲存格移入 Nx1 或 1xN 網格中。",
+        "Can only move this cell from a Nx1 or 1xN grid.": "只能從 Nx1 或 1xN 網格中移動此儲存格。",
+        "No image in this cell.": "此儲存格中沒有圖片。",
+        "Uses": "使用",
+        "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):": "部分圖示基於 Microsoft 的 vscode-icons（CC BY 4.0）："
     ]
 }
 
