@@ -517,7 +517,7 @@ enum WorkbenchDialog: Identifiable {
     case resizeImageInView(currentWidth: Int, minWidth: Int, maxWidth: Int)
     case scaleOrResampleImage(mode: ImageSizePromptMode, initialValue: Int)
     case filterDateRange(from: String, to: String)
-    case filterByTag(tags: [String])
+    case filterByTag(tags: [String], preselected: [String] = [])
     case applyTagPrompt(tags: [String])
     case gridSizePrompt(isSubgrid: Bool)
     case pageSetup(settings: PrintSettings)
@@ -2301,6 +2301,7 @@ final class WorkbenchState: ObservableObject {
             sib.diskDigest = source.diskDigest
             sib.protection = source.protection
             sib.printing = source.printing
+            sib.filterTags = source.filterTags
             if !source.dirty {
                 sib.markWritten(sib.saveVersion, recovery: false)
             } else if source.modificationIndicator == "+" {
@@ -2326,6 +2327,7 @@ final class WorkbenchState: ObservableObject {
         )
         companion.diskDigest = sourceDoc.diskDigest
         companion.protection = sourceDoc.protection
+        companion.filterTags = sourceDoc.filterTags
         if sourceDoc.dirty {
             companion.saved = nil
             if sourceDoc.modificationIndicator == "+" {
@@ -2728,6 +2730,94 @@ final class WorkbenchState: ObservableObject {
         syncLinkedViews(from: doc)
     }
 
+    /// Validates and applies the Set Password dialog (`A_SETPASSWORD`, `upstream/src/document.h:2514-2533`).
+    /// Returns `nil` on success (dialog dismissed) or a localized error message when passwords differ / encryption fails.
+    @discardableResult
+    func applySetPasswordDialog(password: String, confirm: String, for doc: SheetDocument? = nil) -> String? {
+        guard let target = doc ?? activeDocument else {
+            if case .setPassword = activeDialog {
+                activeDialog = nil
+            }
+            return nil
+        }
+        guard password == confirm else {
+            let msg = localization.tr("The passwords differ.")
+            statusMessage = msg
+            bumpRevision()
+            return msg
+        }
+        do {
+            try setDocumentPassword(password, for: target)
+            if case .setPassword = activeDialog {
+                activeDialog = nil
+            }
+            bumpRevision()
+            return nil
+        } catch {
+            let msg = localization.tr(error.localizedDescription)
+            statusMessage = msg
+            bumpRevision()
+            return msg
+        }
+    }
+
+    /// Cancels the Set Password dialog (`A_SETPASSWORD`, `upstream/src/document.h:2519, 2526`):
+    /// emits localized `"Password unchanged."` without dirtying the document.
+    func cancelSetPasswordDialog() {
+        if case .setPassword = activeDialog {
+            activeDialog = nil
+        }
+        statusMessage = localization.tr("Password unchanged.")
+        bumpRevision()
+    }
+
+    /// Applies the Filter by Tags dialog (`A_FILTERBYTAGS`, `upstream/src/document.h:2940-2957`).
+    /// Empty selection leaves prior `filterTags` and active filter unchanged (`wxGetSelectedChoices(...) <= 0`).
+    @discardableResult
+    func applyFilterByTagsDialog(selectedTags: Set<String>, for doc: SheetDocument? = nil) throws -> Bool {
+        guard let target = doc ?? activeDocument else {
+            if case .filterByTag = activeDialog {
+                activeDialog = nil
+            }
+            return false
+        }
+        guard !target.doc.tags.isEmpty else {
+            throw TreeSheetsError.invalidDimensions("There are no tags in this document.")
+        }
+        guard !selectedTags.isEmpty else {
+            if case .filterByTag = activeDialog {
+                activeDialog = nil
+            }
+            bumpRevision()
+            return false
+        }
+        let fOpts = FilterOptions(
+            union: settings.filterUnion,
+            showSubgrids: settings.filterShowSubgrids,
+            showRows: settings.filterShowRows
+        )
+        try target.applyFilter(
+            .tags(selectedTags),
+            options: fOpts,
+            viewOptions: settings.viewOptions,
+            variables: variables(for: target)
+        )
+        syncLinkedViews(from: target)
+        if case .filterByTag = activeDialog {
+            activeDialog = nil
+        }
+        bumpRevision()
+        return true
+    }
+
+    /// Cancels the Filter by Tags dialog (`upstream/src/document.h:2948-2951`), leaving `filterTags` & active filter unchanged.
+    func cancelFilterByTagsDialog() {
+        if case .filterByTag = activeDialog {
+            activeDialog = nil
+        }
+        bumpRevision()
+    }
+
     private func discardPlaintextRecoveryCopies(for doc: SheetDocument) {
         let fm = FileManager.default
         let recURL = recoveryFileURL(for: doc)
@@ -2853,6 +2943,11 @@ final class WorkbenchState: ObservableObject {
         return true
     }
 
+    /// Returns the bundled `examples/` directory URL (`upstream/src/document.h:2654` `GetDocPath("examples")`).
+    func examplesDirectoryURL() -> URL? {
+        AppResources.examplesRootURL()
+    }
+
     @discardableResult
     func openExample(named relativeName: String) throws -> SheetDocument {
         if let existing = documents.first(where: { $0.fileURL == nil && $0.name == (relativeName as NSString).lastPathComponent }) {
@@ -2869,6 +2964,63 @@ final class WorkbenchState: ObservableObject {
         statusMessage = "\(localization.tr("Loaded")) \(url.lastPathComponent)"
         bumpRevision()
         return doc
+    }
+
+    /// Opens one or more bundled example `.cts` files by relative name (`A_HELP_EXAMPLES`, `upstream/src/document.h:2650-2658`).
+    @discardableResult
+    func openExamples(named relativeNames: [String]) throws -> [SheetDocument] {
+        var opened: [SheetDocument] = []
+        for name in relativeNames where !name.isEmpty {
+            let doc = try openExample(named: name)
+            opened.append(doc)
+        }
+        return opened
+    }
+
+    /// Opens one or more example `.cts` files by URL (`A_HELP_EXAMPLES`, `upstream/src/document.h:2650-2658`).
+    /// Files inside `examplesDirectoryURL()` open as detached examples so bundled app resources stay immutable;
+    /// external `.cts` files open through `openDocument(at:)`.
+    @discardableResult
+    func openExamples(at urls: [URL]) throws -> [SheetDocument] {
+        guard !urls.isEmpty else { return [] }
+        let examplesRootPath: String? = examplesDirectoryURL().map {
+            let p = $0.standardizedFileURL.path
+            return p.hasSuffix("/") ? p : p + "/"
+        }
+        var opened: [SheetDocument] = []
+        for rawURL in urls {
+            let url = rawURL.standardizedFileURL
+            if let rootPrefix = examplesRootPath, url.path.hasPrefix(rootPrefix) {
+                let rel = String(url.path.dropFirst(rootPrefix.count))
+                let doc = try openExample(named: rel)
+                opened.append(doc)
+            } else if let doc = try openDocument(at: url, addToRecent: false) {
+                opened.append(doc)
+            }
+        }
+        return opened
+    }
+
+    /// Opens the native multi-select `NSOpenPanel` rooted in `examples/` (`upstream/src/document.h:2650-2658`).
+    func openExamplesWithSystemPanel() {
+        guard !launchConfig.headless else { return }
+        let panel = NSOpenPanel()
+        panel.title = localization.tr("Open example...")
+        panel.message = localization.tr("Please select example file(s) to load:")
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "cts") ?? .data]
+        if let dir = examplesDirectoryURL() {
+            panel.directoryURL = dir
+        }
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            do {
+                _ = try openExamples(at: panel.urls)
+            } catch {
+                statusMessage = localization.tr(error.localizedDescription)
+                bumpRevision()
+            }
+        }
     }
 
     func serializeCTSBytes(for doc: SheetDocument) throws -> Data {
@@ -2928,6 +3080,7 @@ final class WorkbenchState: ObservableObject {
             destination = destination.appendingPathExtension("cts")
         }
         do {
+            let saveStart = ContinuousClock.now
             let bytes = try serializeCTSBytes(sheet: snap.sheet, protection: snap.protection)
             let previousFileURL = doc.fileURL
             try writeCTSFileAtomically(bytes, to: destination, createBackup: settings.backupOnSave)
@@ -2969,10 +3122,20 @@ final class WorkbenchState: ObservableObject {
                 }
             }
 
+            // `upstream/src/document.h:296, 358, 384-385`: localized timed save status message.
+            let elapsed = saveStart.duration(to: .now)
+            let elapsedMs = max(
+                Int64(0),
+                elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000
+            )
+            let savedMessage = localization
+                .tr("Saved %s successfully (in %lld milliseconds).")
+                .replacingOccurrences(of: "%s", with: destination.path)
+                .replacingOccurrences(of: "%lld", with: "\(elapsedMs)")
             if let companionError {
-                statusMessage = "\(localization.tr("Saved")) \(doc.name) · \(localization.tr("Export failed")) \(companionError)"
+                statusMessage = "\(savedMessage) · \(localization.tr("Export failed")) \(companionError)"
             } else {
-                statusMessage = "\(localization.tr("Saved")) \(doc.name)"
+                statusMessage = savedMessage
             }
             bumpRevision(persistSession: true)
             return true
@@ -5991,11 +6154,15 @@ final class WorkbenchState: ObservableObject {
         case "FILTERL":
             try doc.applyFilter(.lessRecent, options: fOpts, viewOptions: settings.viewOptions, variables: vars)
         case "FILTERBYTAGS":
+            // `upstream/src/document.h:2940-2957`: exact error when no tags exist + persisted `filtertags` pre-selection.
             let tagNames = doc.doc.tags.map(\.name)
             guard !tagNames.isEmpty else {
-                throw TreeSheetsError.invalidDimensions("No tags.")
+                throw TreeSheetsError.invalidDimensions("There are no tags in this document.")
             }
-            activeDialog = .filterByTag(tags: tagNames)
+            let validSet = Set(tagNames)
+            doc.filterTags = doc.filterTags.intersection(validSet)
+            let preselected = tagNames.filter { doc.filterTags.contains($0) }
+            activeDialog = .filterByTag(tags: tagNames, preselected: preselected)
         case "FILTERRANGE":
             let fmt = DateFormatter()
             fmt.calendar = Calendar(identifier: .gregorian)

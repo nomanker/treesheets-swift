@@ -307,6 +307,10 @@ private struct NotebookPaneView: View {
                             },
                             onHoverSelection: { targetDoc, hoverSel in
                                 workbench.updateHoverStatus(for: targetDoc, selection: hoverSel)
+                            },
+                            onStatusMessage: { _, rawMessage in
+                                workbench.statusMessage = rawMessage.isEmpty ? "" : workbench.localization.tr(rawMessage)
+                                workbench.bumpRevision()
                             }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

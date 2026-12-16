@@ -1063,7 +1063,21 @@ final class AppLocalization: ObservableObject {
         "Invert in dark mode": "深色模式下反色",
         "Press F11 to exit fullscreen mode.": "按 F11 退出全屏模式。",
         "No text selected.": "未选择文本。",
-        "This operation doesn't work on thin selections.": "此操作不适用于细长选择区。"
+        "This operation doesn't work on thin selections.": "此操作不适用于细长选择区。",
+        "The passwords differ.": "两次输入的密码不一致。",
+        "There are no tags in this document.": "此文档中没有标签。",
+        "Show cells with any of these tags:": "显示带有以下任一标签的单元格：",
+        "Filter by tags": "按标签筛选",
+        "nothing to resize": "没有可调整大小的内容",
+        "Column width increased.": "列宽已增大。",
+        "Column width decreased.": "列宽已减小。",
+        "Text size increased.": "文本大小已增大。",
+        "Text size decreased.": "文本大小已减小。",
+        "Zoomed in.": "已放大。",
+        "Zoomed out.": "已缩小。",
+        "Saved %s successfully (in %lld milliseconds).": "已成功保存 %s（用时 %lld 毫秒）。",
+        "Please select example file(s) to load:": "请选择要加载的示例文件：",
+        "Browse…": "浏览…"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1605,7 +1619,21 @@ final class AppLocalization: ObservableObject {
         "Invert in dark mode": "在深色模式中反轉",
         "Press F11 to exit fullscreen mode.": "按 F11 離開全螢幕模式。",
         "No text selected.": "未選取文字。",
-        "This operation doesn't work on thin selections.": "此操作不適用於細長的選取範圍。"
+        "This operation doesn't work on thin selections.": "此操作不適用於細長的選取範圍。",
+        "The passwords differ.": "兩次輸入的密碼不一致。",
+        "There are no tags in this document.": "此文件中沒有標籤。",
+        "Show cells with any of these tags:": "顯示含以下任一標籤的儲存格：",
+        "Filter by tags": "依標籤篩選",
+        "nothing to resize": "沒有可調整大小的項目",
+        "Column width increased.": "已增加欄寬。",
+        "Column width decreased.": "已縮減欄寬。",
+        "Text size increased.": "已放大文字大小。",
+        "Text size decreased.": "已縮小文字大小。",
+        "Zoomed in.": "已放大。",
+        "Zoomed out.": "已縮小。",
+        "Saved %s successfully (in %lld milliseconds).": "已成功儲存 %s（耗時 %lld 毫秒）。",
+        "Please select example file(s) to load:": "請選擇要載入的範例檔案：",
+        "Browse…": "瀏覽…"
     ]
 }
 

@@ -138,7 +138,10 @@ public enum TreeSheetsEditCommands {
             }
             return true
         case "ZOOMIN", "ZOOMOUT":
-            _ = d.zoom(id == "ZOOMIN" ? 1 : -1)
+            // `upstream/src/document.h:1417-1431, 2692-2697`
+            let dir = (id == "ZOOMIN") ? 1 : -1
+            _ = d.zoom(dir)
+            options.message(dir > 0 ? "Zoomed in." : "Zoomed out.")
             return true
         case "CLRVIEW":
             d.change {
@@ -424,13 +427,23 @@ public enum TreeSheetsEditCommands {
             return true
         }
 
-        // Width & text size step commands
+        // Width & text size step commands (`upstream/src/document.h:1379-1417, 2698-2705`)
         if ["INCWIDTH", "DECWIDTH", "INCWIDTHNH", "DECWIDTHNH",
             "INCSIZE", "DECSIZE", "INCSIZENH", "DECSIZENH"].contains(id) {
-            let kind: ResizeKind = id.contains("WIDTH") ? .width : .text
+            let isWidth = id.contains("WIDTH")
             let steps = id.hasPrefix("INC") ? 1 : -1
             let recursive = !id.hasSuffix("NH")
-            d.resize(kind, steps: steps, recursive: recursive)
+            if isWidth {
+                if s.w == 0 {
+                    options.message("nothing to resize")
+                    return true
+                }
+                d.resize(.width, steps: steps, recursive: recursive)
+                options.message(steps > 0 ? "Column width increased." : "Column width decreased.")
+            } else {
+                d.resize(.text, steps: steps, recursive: recursive)
+                options.message(steps > 0 ? "Text size increased." : "Text size decreased.")
+            }
             return true
         }
 

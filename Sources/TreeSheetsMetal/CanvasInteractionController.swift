@@ -222,6 +222,8 @@ public final class CanvasInteractionController {
 
     private var pinchTicks: Double = 0.0
     private var wheelTicks: Double = 0.0
+    /// Status message produced by the most recent wheel/pinch gesture (`upstream/src/document.h:1376-1436`, `tscanvas.h:338-339, 369-370`).
+    public private(set) var lastWheelStatusMessage: String? = nil
     private var activeDrag: ActiveDrag = .none
     private var edgeAutoScrollPoint: CGPoint? = nil
     private var lastEdgeScrollTimestamp: CFTimeInterval = 0.0
@@ -934,6 +936,7 @@ public final class CanvasInteractionController {
         phase: NSEvent.Phase,
         animated: Bool = true
     ) -> Bool {
+        lastWheelStatusMessage = nil
         guard !isResizingPhoto else { return false }
         if phase.contains(.began) {
             pinchTicks = 0.0
@@ -951,7 +954,9 @@ public final class CanvasInteractionController {
         let steps = Int((pinchTicks + eps).rounded(.towardZero))
         guard steps != 0 else { return false }
         pinchTicks -= Double(steps)
-        return zoomSteps(at: viewPoint, steps: steps, animated: animated)
+        let didZoom = zoomSteps(at: viewPoint, steps: steps, animated: animated)
+        lastWheelStatusMessage = steps > 0 ? "Zoomed in." : "Zoomed out."
+        return didZoom
     }
 
     public func handleScrollWheel(
@@ -963,6 +968,7 @@ public final class CanvasInteractionController {
         deltaMode: Int? = nil,
         animated: Bool = true
     ) -> CanvasWheelOutcome {
+        lastWheelStatusMessage = nil
         guard !isResizingPhoto else { return .none }
         let cmd = modifiers.contains(.command) || modifiers.contains(.control)
         let opt = modifiers.contains(.option)
@@ -1016,16 +1022,33 @@ public final class CanvasInteractionController {
             return .adjustedFontSize(steps)
         }
         if opt {
+            guard let s = document.doc.selection else {
+                lastWheelStatusMessage = "This operation requires a selection."
+                return .none
+            }
+            // `upstream/src/document.h:1381-1399`: vertical thin selection (`xs == 0`) emits `"nothing to resize"` with zero mutation/undo.
+            guard s.w > 0 else {
+                lastWheelStatusMessage = "nothing to resize"
+                return .none
+            }
             document.resize(.width, steps: steps, recursive: !cmd, wheel: true)
+            lastWheelStatusMessage = steps > 0 ? "Column width increased." : "Column width decreased."
             recomputeTargetCamera(clampScroll: true)
             return .resizedWidth
         }
         if shift {
+            guard document.doc.selection != nil else {
+                lastWheelStatusMessage = "This operation requires a selection."
+                return .none
+            }
             document.resize(.text, steps: steps, recursive: !cmd, wheel: true)
+            lastWheelStatusMessage = steps > 0 ? "Text size increased." : "Text size decreased."
             recomputeTargetCamera(clampScroll: true)
             return .resizedText
         }
-        return zoomSteps(at: viewPoint, steps: steps, animated: animated) ? .zoomed : .none
+        let didZoom = zoomSteps(at: viewPoint, steps: steps, animated: animated)
+        lastWheelStatusMessage = steps > 0 ? "Zoomed in." : "Zoomed out."
+        return didZoom ? .zoomed : .none
     }
 
     /// Convenience adapter for DOM/Web-convention wheel deltas (`deltaY < 0` zooms in, `deltaX > 0` scrolls right, `canvas-gestures.ts` parity).

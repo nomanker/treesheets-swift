@@ -175,6 +175,8 @@ public final class SheetDocument {
     /// Raw predicate-matched cell paths before `filterShowRows` / `filterShowSubgrids` display expansion
     /// (`upstream/src/document.h:4879-4915` `filteredraw` vs `filtered`).
     public private(set) var filteredRaw: Set<CellPath>? = nil
+    /// Persisted tag selection for `A_FILTERBYTAGS` (`upstream/src/document.h:220, 2940-2957` `filtertags`).
+    public var filterTags: Set<String> = []
     public var anchor: GridSelection? = nil
     public var selectionDirection: (Int, Int) = (0, 0)
     public var extraSelections: [GridSelection] = []
@@ -2750,7 +2752,10 @@ public final class SheetDocument {
 
         case .tag(let tagName):
             guard !doc.tags.isEmpty else {
-                throw TreeSheetsError.invalidDimensions("No tags.")
+                throw TreeSheetsError.invalidDimensions("There are no tags in this document.")
+            }
+            if !tagName.isEmpty {
+                filterTags = [tagName]
             }
             let results = evaluatedFormulas(variables: variables)
             for (c, path) in items where (results[path] ?? c.text) == tagName {
@@ -2759,8 +2764,13 @@ public final class SheetDocument {
 
         case .tags(let tagNames):
             guard !doc.tags.isEmpty else {
-                throw TreeSheetsError.invalidDimensions("No tags.")
+                throw TreeSheetsError.invalidDimensions("There are no tags in this document.")
             }
+            // `upstream/src/document.h:2948-2956`: empty selection leaves prior `filtertags` & filter unchanged.
+            guard !tagNames.isEmpty else {
+                return nil
+            }
+            filterTags = tagNames
             let results = evaluatedFormulas(variables: variables)
             for (c, path) in items where tagNames.contains(results[path] ?? c.text) {
                 rawMatches.insert(path)

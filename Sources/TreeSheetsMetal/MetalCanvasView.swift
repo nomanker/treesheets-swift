@@ -827,7 +827,13 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             modifiers: event.modifierFlags,
             at: pt
         )
-        guard outcome != .none else { return }
+        let wheelStatus = controller.lastWheelStatusMessage
+        if outcome == .none {
+            if let wheelStatus, !wheelStatus.isEmpty {
+                delegate?.canvas(document, didReportStatus: wheelStatus)
+            }
+            return
+        }
         if outcome != .panned {
             delegate?.canvasDidActivate(document)
             if case .adjustedFontSize(let steps) = outcome {
@@ -835,6 +841,9 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
                 for _ in 0..<abs(steps) {
                     delegate?.canvas(document, didRequestCommand: cmdID, recursive: false)
                 }
+            }
+            if let wheelStatus, !wheelStatus.isEmpty {
+                delegate?.canvas(document, didReportStatus: wheelStatus)
             }
             delegate?.canvasDidMutateDocument(document)
         }
@@ -847,11 +856,15 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         if event.phase.contains(.began) {
             delegate?.canvasDidActivate(document)
         }
-        if controller.handleMagnify(
+        let didZoom = controller.handleMagnify(
             magnification: Double(event.magnification),
             at: pt,
             phase: event.phase
-        ) {
+        )
+        if let pinchStatus = controller.lastWheelStatusMessage, !pinchStatus.isEmpty {
+            delegate?.canvas(document, didReportStatus: pinchStatus)
+        }
+        if didZoom {
             delegate?.canvasDidMutateDocument(document)
             updateDisplayLinkState()
             requestRender()

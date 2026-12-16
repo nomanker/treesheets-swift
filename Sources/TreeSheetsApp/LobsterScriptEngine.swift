@@ -1911,6 +1911,16 @@ final class AgentSocketServer {
             }
             _ = try workbench.openExample(named: exName)
 
+        case "openExamples":
+            if let names = args["names"] as? [String] {
+                _ = try workbench.openExamples(named: names)
+            } else if let paths = args["paths"] as? [String] {
+                let urls = paths.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) }
+                _ = try workbench.openExamples(at: urls)
+            } else {
+                throw TreeSheetsError.invalidDimensions("Missing example names or paths.")
+            }
+
         case "save", "saveFile":
             guard let doc = workbench.activeDocument else {
                 throw TreeSheetsError.scriptError("No document open.")
@@ -2202,6 +2212,20 @@ final class AgentSocketServer {
             let pw = (args["password"] as? String) ?? ""
             try workbench.setDocumentPassword(pw, for: doc)
             workbench.bumpRevision()
+
+        case "submitSetPasswordDialog":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let pw = (args["password"] as? String) ?? ""
+            let confirm = (args["confirm"] as? String) ?? ""
+            let err = workbench.applySetPasswordDialog(password: pw, confirm: confirm, for: doc)
+            var state = buildStateInspection(inspectedPath: inspectedPath)
+            state["setPasswordError"] = err ?? NSNull()
+            return state
+
+        case "cancelSetPasswordDialog":
+            workbench.cancelSetPasswordDialog()
 
         case "setDefaultFontSize":
             guard let raw = (args["size"] as? NSNumber)?.doubleValue, raw.isFinite else {
@@ -3042,10 +3066,26 @@ final class AgentSocketServer {
                         variables: workbench.variables(for: doc)
                     )
                 }
+                workbench.syncLinkedViews(from: doc)
             } catch {
                 workbench.statusMessage = workbench.localization.tr(error.localizedDescription)
             }
             workbench.bumpRevision()
+
+        case "submitFilterByTagsDialog":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let tagList = (args["tags"] as? [String]) ?? []
+            do {
+                _ = try workbench.applyFilterByTagsDialog(selectedTags: Set(tagList), for: doc)
+            } catch {
+                workbench.statusMessage = workbench.localization.tr(error.localizedDescription)
+                workbench.bumpRevision()
+            }
+
+        case "cancelFilterByTagsDialog":
+            workbench.cancelFilterByTagsDialog()
 
         case "setHoverSelection":
             guard let doc = workbench.activeDocument else {
@@ -3698,8 +3738,17 @@ final class AgentSocketServer {
             case .languagePrompt(let currentPref):
                 info["currentPreference"] = currentPref
                 info["options"] = workbench.localization.supportedLanguageOptions().map(\.code)
+            case .filterByTag(let tags, let preselected):
+                info["tags"] = tags
+                info["preselected"] = preselected
+                info["prompt"] = workbench.localization.tr("Show cells with any of these tags:")
             case .applyTagPrompt(let tags):
                 info["tags"] = tags
+            case .openExamplePicker:
+                info["prompt"] = workbench.localization.tr("Please select example file(s) to load:")
+                info["examples"] = AppResources.allExampleNames()
+                info["allowsMultipleSelection"] = true
+                info["examplesDirectory"] = workbench.examplesDirectoryURL()?.path ?? NSNull()
             case .colorsPreferences:
                 info["labels"] = [
                     workbench.localization.tr("Cursor"),
@@ -3970,6 +4019,8 @@ final class AgentSocketServer {
             "pendingSaveAs": workbench.hasPendingSaveAs,
             "filteredPaths": (doc.filtered ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
             "filteredRawPaths": (doc.filteredRaw ?? []).map { $0.map(String.init).joined(separator: ".") }.sorted(),
+            "filterTags": doc.filterTags.sorted(),
+            "examplesDirectory": workbench.examplesDirectoryURL()?.path ?? NSNull(),
             "baseSize": workbench.settings.viewOptions.baseSize,
             "defaultBaseSize": workbench.settings.defaultBaseSize,
             "defaultColumnWidth": workbench.settings.defaultColumnWidth,

@@ -74,6 +74,7 @@ struct WorkbenchDialogSheetView: View {
     @State private var printVerticalPagesValue: Int = 1
     @State private var selectedTag: String = ""
     @State private var selectedFilterTags: Set<String> = []
+    @State private var selectedExampleNames: Set<String> = []
     @State private var selectedListValue: String = ""
     @State private var shortcutCommandID: String = "NEW"
     @State private var shortcutKeyInput: String = ""
@@ -183,6 +184,17 @@ struct WorkbenchDialogSheetView: View {
             workbench.focusActiveCanvas()
             return
         }
+        if wasCancelled, case .setPassword = dialog {
+            // `upstream/src/document.h:2519, 2526`: emit localized `"Password unchanged."` without dirtying.
+            workbench.cancelSetPasswordDialog()
+            workbench.focusActiveCanvas()
+            return
+        }
+        if wasCancelled, case .filterByTag = dialog {
+            workbench.cancelFilterByTagsDialog()
+            workbench.focusActiveCanvas()
+            return
+        }
         if wasCancelled, case .customizeShortcuts = dialog {
             // `upstream/src/document.h:3005`: emit localized `"Keybinding cancelled."`.
             workbench.cancelCustomizeShortcuts()
@@ -215,9 +227,9 @@ struct WorkbenchDialogSheetView: View {
         case .filterDateRange(let from, let to):
             textFieldInput = from
             secondaryTextInput = to
-        case .filterByTag(let tags):
-            selectedTag = tags.first ?? ""
-            selectedFilterTags = tags.first.map { [$0] } ?? []
+        case .filterByTag(let tags, let preselected):
+            selectedTag = preselected.first ?? tags.first ?? ""
+            selectedFilterTags = Set(preselected).intersection(Set(tags))
         case .applyTagPrompt(let tags):
             selectedTag = tags.first ?? ""
         case .gridSizePrompt:
@@ -259,7 +271,9 @@ struct WorkbenchDialogSheetView: View {
             textFieldInput = suggestedName
         case .openExamplePicker:
             let examples = AppResources.allExampleNames()
-            selectedListValue = examples.contains("todo_calendar.cts") ? "todo_calendar.cts" : (examples.first ?? "")
+            let defaultPick = examples.contains("todo_calendar.cts") ? "todo_calendar.cts" : (examples.first ?? "")
+            selectedListValue = defaultPick
+            selectedExampleNames = defaultPick.isEmpty ? [] : [defaultPick]
         case .lobsterScriptRunner(let initialCode, let initialFile):
             scriptCode = initialCode
             if workbench.lobsterScriptEditorDraft.code != initialCode || workbench.lobsterScriptEditorDraft.scriptFile != initialFile {
@@ -424,9 +438,12 @@ struct WorkbenchDialogSheetView: View {
                 submitFilterDateRange()
             }
 
-        case .filterByTag(let tags):
-            Text(localization.tr("Filter by Tag…"))
+        case .filterByTag(let tags, _):
+            Text(localization.tr("Filter by tags"))
                 .font(.headline)
+            Text(localization.tr("Show cells with any of these tags:"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(tags, id: \.self) { t in
@@ -447,26 +464,11 @@ struct WorkbenchDialogSheetView: View {
             .frame(maxHeight: 180)
             dialogButtons(primaryTitle: localization.tr("Apply")) {
                 guard let doc = workbench.activeDocument else { closeSheet(); return }
-                guard !selectedFilterTags.isEmpty else {
-                    closeSheet()
-                    return
-                }
                 do {
-                    let fOpts = FilterOptions(
-                        union: workbench.settings.filterUnion,
-                        showSubgrids: workbench.settings.filterShowSubgrids,
-                        showRows: workbench.settings.filterShowRows
-                    )
-                    try doc.applyFilter(
-                        .tags(selectedFilterTags),
-                        options: fOpts,
-                        viewOptions: workbench.settings.viewOptions,
-                        variables: workbench.variables(for: doc)
-                    )
-                    workbench.bumpRevision()
+                    _ = try workbench.applyFilterByTagsDialog(selectedTags: selectedFilterTags, for: doc)
                     closeSheet()
                 } catch {
-                    errorBanner = error.localizedDescription
+                    errorBanner = localization.tr(error.localizedDescription)
                 }
             }
 
@@ -803,14 +805,45 @@ struct WorkbenchDialogSheetView: View {
             let examples = AppResources.allExampleNames()
             Text(localization.tr("Open example..."))
                 .font(.headline)
-            Picker(localization.tr("File"), selection: $selectedListValue) {
-                ForEach(examples, id: \.self) { ex in
-                    Text(ex).tag(ex)
+            Text(localization.tr("Please select example file(s) to load:"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(examples, id: \.self) { ex in
+                        Toggle(ex, isOn: Binding(
+                            get: { selectedExampleNames.contains(ex) },
+                            set: { on in
+                                if on {
+                                    selectedExampleNames.insert(ex)
+                                } else {
+                                    selectedExampleNames.remove(ex)
+                                }
+                            }
+                        ))
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            dialogButtons(primaryTitle: localization.tr("OK")) {
-                _ = try? workbench.openExample(named: selectedListValue)
-                closeSheet()
+            .frame(maxHeight: 220)
+            HStack {
+                Button(localization.tr("Browse…")) {
+                    closeSheet()
+                    workbench.openExamplesWithSystemPanel()
+                }
+                Spacer()
+                Button(localization.tr("Cancel"), role: .cancel) {
+                    closeSheet(wasCancelled: true)
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(localization.tr("OK")) {
+                    let chosen = examples.filter { selectedExampleNames.contains($0) }
+                    if !chosen.isEmpty {
+                        _ = try? workbench.openExamples(named: chosen)
+                    }
+                    closeSheet()
+                }
+                .keyboardShortcut(.defaultAction)
             }
 
         case .lobsterScriptRunner:
@@ -1106,18 +1139,15 @@ struct WorkbenchDialogSheetView: View {
     }
 
     private func submitSetPassword() {
-        guard passwordInput == confirmPasswordInput else {
-            errorBanner = localization.tr("Passwords do not match.")
+        if let err = workbench.applySetPasswordDialog(
+            password: passwordInput,
+            confirm: confirmPasswordInput,
+            for: workbench.activeDocument
+        ) {
+            errorBanner = err
             return
         }
-        guard let doc = workbench.activeDocument else { closeSheet(); return }
-        do {
-            try workbench.setDocumentPassword(passwordInput, for: doc)
-            workbench.bumpRevision()
-            closeSheet()
-        } catch {
-            errorBanner = error.localizedDescription
-        }
+        closeSheet()
     }
 
     private func submitResizeImageInView(minW: Int, maxW: Int) {
