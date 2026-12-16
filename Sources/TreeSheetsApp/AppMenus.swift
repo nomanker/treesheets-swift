@@ -216,6 +216,13 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             ("INCWIDTH", "Increase Column Width"),
             ("DECWIDTH", "Decrease Column Width"),
             ("EXECUTE", "Execute Program"),
+            ("MARKDATA", "Mark as Data"),
+            ("MARKCODE", "Mark as Operation Code"),
+            ("MARKVARD", "Mark as Variable Assign"),
+            ("MARKVARU", "Mark as Variable Read (Horizontal View)"),
+            ("MARKVIEWH", "Mark as Horizontal View"),
+            ("MARKVIEWV", "Mark as Vertical View"),
+            ("MARKFORMULA", "Mark as Formula (=)"),
             ("RUNSCRIPTCODE", "Run Lobster Code…"),
             ("SPLITHORIZONTAL", "Split Pane Right"),
             ("SPLITVERTICAL", "Split Pane Down")
@@ -402,7 +409,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
     private static let globalOptionToggleCommands: Set<String> = [
         "SHOWTBAR", "SHOWSBAR", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
-        "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
+        "FULLSCREEN", "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
         "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINCLOSE", "MINIMIZEONCLOSE",
         "STARTMINIMIZED", "GLOBALKEY", "TOTRAY", "SINGLETRAY",
         "HOVERZOOM", "HOVERSHADOW", "ZOOMSCR", "FLATCOPY",
@@ -552,7 +559,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return hasCells && (doc.one?.grid != nil || isFullGrid)
         case "PASTETEXT", "PASTETSV", "DELETE", "BACKSPACE",
              "INSROW", "INSROWBELOW", "INSCOL", "INSCOLR", "DELROW", "DELCOL",
-             "ENTERGRID", "ENTERGRIDN", "IMAGE":
+             "ENTERGRID", "ENTERGRIDN":
             return hasSel
         case "LASTIMAGE":
             return hasSel && (workbench.lastPicture != nil || doc.lastInsertedPicture != nil)
@@ -576,7 +583,8 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
             return doc.one != nil && !(doc.one?.text.isEmpty ?? true)
         case "LINKIMG", "LINKIMGREV", "GOTOIMAGE":
             return (doc.one?.image ?? -1) >= 0
-        case "EDITNOTE":
+        case "EDITNOTE", "IMAGE":
+            // `upstream/src/document.h:3386, 3453`: enabled for single selected cell OR thin selection.
             return doc.one != nil || (doc.doc.selection?.isThin == true)
         case "HYPERLINK", "HSWAP", "COLCELL":
             return doc.one != nil
@@ -644,7 +652,7 @@ final class AppMenuController: NSObject, NSMenuItemValidation, NSMenuDelegate {
         "ORIENTATION", "TEXTGRID", "TOGGLECHECK", "HYPERLINK", "EDITNOTE",
         "SHOWTBAR", "SHOWSBAR", "BOTTOMTABS", "CENTERED", "THINSELC",
         "SHRINKTEXT", "FASTRENDER", "INNERBORDERCOLOR", "INVERTRENDER",
-        "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
+        "FULLSCREEN", "SCALED", "CASESENSITIVESEARCH", "RESTRICTVIEW", "MAKEBAKS",
         "AUTOSAVE", "FSWATCH", "SAVEDISMISS", "MINCLOSE", "MINIMIZEONCLOSE",
         "STARTMINIMIZED", "GLOBALKEY",
         "HOVERZOOM", "HOVERSHADOW", "ZOOMSCR", "FLATCOPY",

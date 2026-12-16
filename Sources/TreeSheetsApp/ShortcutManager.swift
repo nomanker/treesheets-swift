@@ -97,6 +97,19 @@ enum ShortcutManager {
                     key = String(digit)
                 }
             }
+            let punctuationByCode: [String: String] = [
+                "Period": ".",
+                "Comma": ",",
+                "Minus": "-",
+                "BracketLeft": "[",
+                "BracketRight": "]"
+            ]
+            if let punct = punctuationByCode[code] {
+                let isKnownASCIIPunct = (key == "." || key == "," || key == "-" || key == "[" || key == "]" || key == "+")
+                if option || (commandOrControl && !isKnownASCIIPunct) {
+                    key = punct
+                }
+            }
         }
 
         var components: [String] = []
@@ -146,6 +159,11 @@ enum ShortcutManager {
         case kVK_ANSI_7: return ("Digit7", nil)
         case kVK_ANSI_8: return ("Digit8", nil)
         case kVK_ANSI_9: return ("Digit9", nil)
+        case kVK_ANSI_Period: return ("Period", nil)
+        case kVK_ANSI_Comma: return ("Comma", nil)
+        case kVK_ANSI_Minus: return ("Minus", nil)
+        case kVK_ANSI_LeftBracket: return ("BracketLeft", nil)
+        case kVK_ANSI_RightBracket: return ("BracketRight", nil)
         case kVK_ANSI_KeypadPlus: return (nil, "+")
         case kVK_LeftArrow: return (nil, "LEFT")
         case kVK_RightArrow: return (nil, "RIGHT")

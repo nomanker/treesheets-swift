@@ -2161,6 +2161,28 @@ final class AgentSocketServer {
             workbench.simulatedFullScreen = enabled
             workbench.bumpRevision()
 
+        case "setDarkMode":
+            if args["enabled"] is NSNull || args["enabled"] == nil {
+                workbench.simulatedDarkMode = nil
+            } else {
+                workbench.simulatedDarkMode = (args["enabled"] as? Bool) ?? false
+            }
+            workbench.handleSystemAppearanceDidChange()
+
+        case "insertImageFile":
+            guard let doc = workbench.activeDocument else {
+                throw TreeSheetsError.scriptError("No document open.")
+            }
+            let path = args["path"] as? String
+            let fileURL = (path?.isEmpty == false) ? URL(fileURLWithPath: path!) : nil
+            do {
+                try workbench.insertImageFromFile(at: fileURL, into: doc)
+            } catch {
+                workbench.statusMessage = workbench.localization.tr(error.localizedDescription)
+            }
+            workbench.syncLinkedViews(from: doc)
+            workbench.bumpRevision()
+
         case "macOpenFiles":
             let rawPaths = (args["paths"] as? [String]) ?? []
             let urls = rawPaths.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) }
@@ -2417,7 +2439,14 @@ final class AgentSocketServer {
                 state["normalizedCombo"] = ShortcutManager.combo(rawCombo)
             }
             if let rawKey = args["key"] as? String {
-                let code = args["code"] as? String
+                let code: String?
+                if let explicitCode = args["code"] as? String {
+                    code = explicitCode
+                } else if let kc = (args["keyCode"] as? NSNumber)?.uint16Value {
+                    code = ShortcutManager.physicalCode(forMacKeyCode: kc).w3cCode
+                } else {
+                    code = nil
+                }
                 let cmd = (args["cmd"] as? Bool) ?? false
                 let opt = (args["opt"] as? Bool) ?? false
                 let shift = (args["shift"] as? Bool) ?? false
@@ -3915,6 +3944,11 @@ final class AgentSocketServer {
             "scaled": workbench.settings.viewOptions.scaled,
             "isFullScreen": workbench.isFullScreen,
             "fullScreenToggleCount": workbench.fullScreenToggleCount,
+            "followDarkMode": workbench.settings.inverted,
+            "isDarkMode": workbench.isSystemDarkMode,
+            "effectiveInvertRender": workbench.effectiveInvertRender,
+            "colorMask": Int(workbench.colorMask),
+            "canvasInverted": workbench.canvasConfiguration(for: doc).inverted,
             "windowMinimized": workbench.isWindowMinimized,
             "trayVisible": workbench.trayIconController.isVisible,
             "dockReopenCount": workbench.dockReopenCount,

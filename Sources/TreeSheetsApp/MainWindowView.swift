@@ -6,6 +6,7 @@ import TreeSheetsMetal
 struct MainWindowView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
+    @Environment(\.colorScheme) private var colorScheme
 
     init(workbench: WorkbenchState) {
         self.workbench = workbench
@@ -88,6 +89,9 @@ struct MainWindowView: View {
             }
         }
         .frame(minWidth: 380, minHeight: 360)
+        .onChange(of: colorScheme) { _, _ in
+            workbench.handleSystemAppearanceDidChange()
+        }
         .sheet(
             item: $workbench.activeDialog,
             onDismiss: {

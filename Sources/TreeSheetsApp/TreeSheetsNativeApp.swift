@@ -378,6 +378,14 @@ final class TreeSheetsApplicationDelegate: NSObject, NSApplicationDelegate, NSWi
         workbench?.saveSession()
     }
 
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        workbench?.bumpRevision()
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        workbench?.bumpRevision()
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let wb = workbench else { return true }
         return wb.handleWindowCloseButton()

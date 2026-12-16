@@ -263,7 +263,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let v = boolVal("singleClickTray", "SINGLETRAY") { result.singleClickTray = v }
         if let v = boolVal("zoomWheel") { result.zoomWheel = v }
         if let v = boolVal("hoverZoom") { result.hoverZoom = v }
-        if let v = boolVal("inverted") { result.inverted = v }
+        if let v = boolVal("inverted", "followdarkmode") { result.inverted = v }
         if let v = boolVal("filterShowRows", "showRows") { result.filterShowRows = v }
         if let v = boolVal("filterShowSubgrids", "showSubgrids") { result.filterShowSubgrids = v }
         if let v = boolVal("filterUnion", "union") { result.filterUnion = v }
@@ -983,6 +983,9 @@ final class WorkbenchState: ObservableObject {
     @Published var isWindowMinimized: Bool = false
     /// Headless/testable fullscreen state override for `FULLSCREEN` & `CANCELEDIT` (`upstream/src/document.h:3301-3304`).
     var simulatedFullScreen: Bool? = nil
+    /// Headless/testable macOS Dark Mode override for `INVERTRENDER` (`followdarkmode` / `colormask`, `upstream/src/system.h:174`).
+    var simulatedDarkMode: Bool? = nil
+    private var appearanceObservation: NSKeyValueObservation? = nil
     private(set) var fullScreenToggleCount: Int = 0
     private(set) var pendingExternalOpenURLs: [URL] = []
     private(set) var dockReopenCount: Int = 0
@@ -1084,6 +1087,13 @@ final class WorkbenchState: ObservableObject {
             guard let self, !self.launchConfig.headless else { return }
             NSApp.terminate(nil)
         }
+        if let app = NSApp {
+            appearanceObservation = app.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemAppearanceDidChange()
+                }
+            }
+        }
     }
 
     // MARK: - Computed Document, Pane & Focus Accessors
@@ -1169,12 +1179,45 @@ final class WorkbenchState: ObservableObject {
         documentVariables[key] = vars
     }
 
-    func canvasConfiguration(for doc: SheetDocument) -> CanvasHostConfiguration {
+    /// Resolves whether a macOS `NSAppearance` is dark (`wxSystemSettings::GetAppearance().IsDark()`, `upstream/src/system.h:174`).
+    static func isDarkAppearance(_ appearance: NSAppearance?) -> Bool {
+        appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    var isSystemDarkMode: Bool {
+        if let simulatedDarkMode {
+            return simulatedDarkMode
+        }
+        let appearance = mainWindow?.effectiveAppearance ?? NSApp?.effectiveAppearance
+        return Self.isDarkAppearance(appearance)
+    }
+
+    /// Mirrors `sys->colormask = (followdarkmode && wxSystemSettings::GetAppearance().IsDark()) ? 0x00FFFFFF : 0` (`upstream/src/system.h:174`).
+    var effectiveInvertRender: Bool {
+        settings.inverted && isSystemDarkMode
+    }
+
+    var colorMask: UInt32 {
+        effectiveInvertRender ? 0x00FFFFFF : 0
+    }
+
+    func effectiveInvertRender(isDarkAppearance: Bool?) -> Bool {
+        let isDark = simulatedDarkMode ?? isDarkAppearance ?? isSystemDarkMode
+        return settings.inverted && isDark
+    }
+
+    /// Mirrors `TSFrame::OnSysColourChanged` (`upstream/src/tsframe.h:2236-2240`): recomputes `colormask` and refreshes live canvases.
+    func handleSystemAppearanceDidChange() {
+        guard !isTerminating else { return }
+        bumpRevision()
+    }
+
+    func canvasConfiguration(for doc: SheetDocument, isDarkAppearance: Bool? = nil) -> CanvasHostConfiguration {
         CanvasHostConfiguration(
             viewOptions: settings.viewOptions,
             zoomWheel: settings.zoomWheel,
             hoverZoom: settings.hoverZoom,
-            inverted: settings.inverted,
+            inverted: effectiveInvertRender(isDarkAppearance: isDarkAppearance),
             flatCopy: settings.flatCopy,
             defaultJPEG: settings.defaultJPEG,
             defaultColumnWidth: settings.defaultColumnWidth,
@@ -1600,6 +1643,8 @@ final class WorkbenchState: ObservableObject {
 
     func shutdown() {
         isTerminating = true
+        appearanceObservation?.invalidate()
+        appearanceObservation = nil
         periodicTimer?.invalidate()
         periodicTimer = nil
         globalHotKeyController.unregister()
@@ -1728,16 +1773,28 @@ final class WorkbenchState: ObservableObject {
     func toggleFullScreen() {
         fullScreenToggleCount += 1
         if let current = simulatedFullScreen {
-            simulatedFullScreen = !current
+            let entering = !current
+            simulatedFullScreen = entering
+            if entering {
+                // `upstream/src/tsframe.h:1888-1891`
+                statusMessage = localization.tr("Press F11 to exit fullscreen mode.")
+            }
             bumpRevision()
             return
         }
         if launchConfig.headless && mainWindow == nil {
             simulatedFullScreen = true
+            statusMessage = localization.tr("Press F11 to exit fullscreen mode.")
             bumpRevision()
             return
         }
+        let entering = !isFullScreen
         mainWindow?.toggleFullScreen(nil)
+        if entering {
+            // `upstream/src/tsframe.h:1888-1891`
+            statusMessage = localization.tr("Press F11 to exit fullscreen mode.")
+        }
+        bumpRevision()
     }
 
     func exitFullScreenIfNeeded() {
@@ -3768,12 +3825,23 @@ final class WorkbenchState: ObservableObject {
     // MARK: - System Clipboard (`SystemPasteboardControlling`) (`R006`, `R026`, `R027`, `R028`, `R068`, `R070`)
 
     func copyOrCutToSystemPasteboard(doc: SheetDocument, mode: CopyMode, isCut: Bool) throws {
+        // Match `upstream/src/document.h:3105-3128` (`wxID_CUT`, `wxID_COPY`, `A_COPYWI`, `A_COPYCT`):
+        // 1. Reject thin selections with exact C++ `NoThin()`.
+        if let sel = doc.doc.selection, sel.isThin {
+            throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
+        }
+        // 2. While inline-editing, a collapsed caret (`cursor == cursorend`) returns localized `"No text selected."`
+        //    without mutating the pasteboard or cell.
+        if let edit = doc.editing, edit.caret.start == edit.caret.end {
+            throw TreeSheetsError.invalidDimensions("No text selected.")
+        }
+
         // Match `upstream/src/document.h:1128-1145, 1197-1222` (`CopyTextRange`):
-        // plain `COPY` / `CUT` while inline-editing copies/cuts the selected text slice (`caret.start..<caret.end`,
-        // no-op when collapsed), retaining sliced rich runs & hyperlinks when rich, while `COPYWI`/`COPYCT` copy cells.
+        // plain `COPY` / `CUT` while inline-editing copies/cuts the selected text slice (`caret.start..<caret.end`),
+        // retaining sliced rich runs & hyperlinks when rich, while `COPYWI`/`COPYCT` copy cells.
         if mode == .normal, doc.editing != nil {
             guard let rangeCopy = doc.copyEditingTextRange() else {
-                return
+                throw TreeSheetsError.invalidDimensions("No text selected.")
             }
             if let richClip = rangeCopy.richClipboard {
                 let ctsTile = try? TreeSheetsCTS.writeCTS(richClip.sheet)
@@ -4187,6 +4255,7 @@ final class WorkbenchState: ObservableObject {
         case "FASTRENDER": return p.viewOptions.fast
         case "INNERBORDERCOLOR": return p.viewOptions.innerBorder
         case "INVERTRENDER": return p.inverted
+        case "FULLSCREEN": return isFullScreen
         case "SCALED": return p.viewOptions.scaled
         case "CASESENSITIVESEARCH": return p.viewOptions.caseSensitive
         case "RESTRICTVIEW": return p.restrictSearchToView
@@ -5515,12 +5584,10 @@ final class WorkbenchState: ObservableObject {
             }
             return
 
-        // Image commands
+        // Image commands (`upstream/src/document.h:3450-3467`)
         case "IMAGE":
+            try validateImageInsertSelection(in: doc)
             guard !launchConfig.headless else { return }
-            if doc.one == nil, let sel = doc.doc.selection, sel.w > 0, sel.h > 0 {
-                throw TreeSheetsError.invalidDimensions("Single cell required.")
-            }
             let originatingPath = doc.onePath
             let originatingSelection = doc.doc.selection
             let panel = NSOpenPanel()
@@ -5528,17 +5595,12 @@ final class WorkbenchState: ObservableObject {
             panel.canChooseDirectories = false
             panel.allowedContentTypes = [.png, .jpeg, .tiff, .gif, .bmp, .heic]
             if panel.runModal() == .OK, let url = panel.url {
-                let bytes = try Data(contentsOf: url)
-                let pic = try makePicture(fromImageData: bytes)
-                if let originatingPath {
-                    if doc.doc.cell(at: originatingPath) != nil {
-                        doc.putPicture(pic, targetPath: originatingPath)
-                        lastPicture = doc.lastInsertedPicture ?? pic
-                    }
-                } else if doc.doc.selection == originatingSelection {
-                    doc.putPicture(pic)
-                    lastPicture = doc.lastInsertedPicture ?? pic
-                }
+                try insertImageFromFile(
+                    at: url,
+                    into: doc,
+                    originatingPath: originatingPath,
+                    originatingSelection: originatingSelection
+                )
             }
             return
         case "LASTIMAGE":
@@ -5947,11 +6009,43 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
+    /// Validates selection for `A_IMAGE` (`upstream/src/document.h:3450-3453`):
+    /// single cell OR thin selection allowed; multi-cell non-thin or missing selection throws exact C++ `OneCell()`.
+    func validateImageInsertSelection(in doc: SheetDocument) throws {
+        let isThin = doc.doc.selection?.isThin == true
+        if doc.one == nil && !isThin {
+            throw TreeSheetsError.invalidDimensions("This operation works on a single selected cell only.")
+        }
+    }
+
+    /// Inserts an image file into `doc` (`A_IMAGE`, `upstream/src/document.h:3450-3467`).
+    /// Passing `url == nil` models cancelling the file selector (zero grid expansion, zero undo).
+    func insertImageFromFile(
+        at url: URL?,
+        into doc: SheetDocument,
+        originatingPath explicitOriginatingPath: CellPath? = nil,
+        originatingSelection explicitOriginatingSelection: GridSelection? = nil
+    ) throws {
+        try validateImageInsertSelection(in: doc)
+        let originatingPath = explicitOriginatingPath ?? doc.onePath
+        let originatingSelection = explicitOriginatingSelection ?? doc.doc.selection
+        guard let url else { return }
+        let bytes = try Data(contentsOf: url)
+        let pic = try makePicture(fromImageData: bytes)
+        if let originatingPath {
+            if doc.doc.cell(at: originatingPath) != nil {
+                doc.putPicture(pic, targetPath: originatingPath)
+                lastPicture = doc.lastInsertedPicture ?? pic
+            }
+        } else if doc.doc.selection == originatingSelection {
+            doc.putPicture(pic)
+            lastPicture = doc.lastInsertedPicture ?? pic
+        }
+    }
+
     /// Asynchronous image insertion preserving the initiating cell (`R069`, `io.ts:191-201`) even if selection moves while choosing a file.
     func insertPictureAsync(on doc: SheetDocument, chooseImageData: () async throws -> Data?) async throws {
-        if doc.one == nil, let sel = doc.doc.selection, sel.w > 0, sel.h > 0 {
-            throw TreeSheetsError.invalidDimensions("Single cell required.")
-        }
+        try validateImageInsertSelection(in: doc)
         let originatingPath = doc.onePath
         let originatingSelection = doc.doc.selection
         guard let bytes = try await chooseImageData() else { return }

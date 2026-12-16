@@ -1729,7 +1729,18 @@ public final class SheetDocument {
             }
             _ = try? TreeSheetsGrids.expand(in: &doc, tracker: &tracker)
             applyFilterPathTracker(tracker)
-            guard let path = onePath ?? (try? doc.selectedPath()) else { return }
+            let resolvedPath: CellPath?
+            if let path = onePath ?? (try? doc.selectedPath()) {
+                resolvedPath = path
+            } else if let expandedSel = doc.selection,
+                      let expandedGrid = doc.cell(at: expandedSel.grid)?.grid,
+                      expandedSel.x >= 0, expandedSel.x < expandedGrid.cols,
+                      expandedSel.y >= 0, expandedSel.y < expandedGrid.rows {
+                resolvedPath = expandedSel.grid + [expandedSel.y * expandedGrid.cols + expandedSel.x]
+            } else {
+                resolvedPath = nil
+            }
+            guard let path = resolvedPath else { return }
             let idx = TreeSheetsPictures.pictureIndex(in: &doc, picture: picture)
             lastInsertedPicture = doc.images[idx]
             doc.root.modifyCell(at: path) { $0.image = idx }
@@ -2020,8 +2031,12 @@ public final class SheetDocument {
         variables: [String: Cell] = [:],
         flatHidden: ((Cell, CellPath) -> Bool)? = nil
     ) throws -> StructuredClipboard {
-        guard let s = doc.selection, s.w > 0, s.h > 0, let g = grid else {
+        guard let s = doc.selection, let g = grid else {
             throw TreeSheetsError.invalidDimensions("No cells selected.")
+        }
+        // `upstream/src/document.h:3109-3111`: reject thin selections with exact C++ `NoThin()`.
+        if s.isThin {
+            throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
         }
         let results = evaluatedFormulas(variables: variables)
         var clipSheet = Sheet.makeEmpty(cols: 1, rows: 1)

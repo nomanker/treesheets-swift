@@ -457,7 +457,16 @@ final class AppLocalization: ObservableObject {
             ("Align Top", ["Align top"]),
             ("Align Middle", ["Align middle"]),
             ("Align Bottom", ["Align bottom"]),
-            ("Reset Text Style", ["Reset text styles"])
+            ("Reset Text Style", ["Reset text styles"]),
+            ("Invert Dark Appearance", ["Invert in dark mode"]),
+            ("Toggle Full Screen", ["Toggle Fullscreen View"]),
+            ("Mark as Data", ["Data"]),
+            ("Mark as Operation Code", ["Operation"]),
+            ("Mark as Variable Assign", ["Variable Assign"]),
+            ("Mark as Variable Read (Horizontal View)", ["Variable Read"]),
+            ("Mark as Horizontal View", ["Horizontal View"]),
+            ("Mark as Vertical View", ["Vertical View"]),
+            ("Mark as Formula (=)", ["Formula"])
         ]
         for (appKey, upstreamKeys) in upstreamMenuAliases where table[appKey] == nil {
             for upKey in upstreamKeys {
@@ -1050,7 +1059,11 @@ final class AppLocalization: ObservableObject {
         "Please save the document first.": "请先保存文档。",
         "Agent socket: %s": "Agent 套接字：%s",
         "Agent socket closed": "Agent 套接字已关闭",
-        "Keybinding cancelled.": "已取消快捷键设置。"
+        "Keybinding cancelled.": "已取消快捷键设置。",
+        "Invert in dark mode": "深色模式下反色",
+        "Press F11 to exit fullscreen mode.": "按 F11 退出全屏模式。",
+        "No text selected.": "未选择文本。",
+        "This operation doesn't work on thin selections.": "此操作不适用于细长选择区。"
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1588,7 +1601,11 @@ final class AppLocalization: ObservableObject {
         "Please save the document first.": "請先儲存文件。",
         "Agent socket: %s": "Agent 通訊端：%s",
         "Agent socket closed": "Agent 通訊端已關閉",
-        "Keybinding cancelled.": "已取消快捷鍵設定。"
+        "Keybinding cancelled.": "已取消快捷鍵設定。",
+        "Invert in dark mode": "在深色模式中反轉",
+        "Press F11 to exit fullscreen mode.": "按 F11 離開全螢幕模式。",
+        "No text selected.": "未選取文字。",
+        "This operation doesn't work on thin selections.": "此操作不適用於細長的選取範圍。"
     ]
 }
 

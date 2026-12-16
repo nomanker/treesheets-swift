@@ -223,6 +223,7 @@ private struct SplitDividerView: View {
 private struct NotebookPaneView: View {
     @ObservedObject var workbench: WorkbenchState
     @ObservedObject var localization: AppLocalization
+    @Environment(\.colorScheme) private var colorScheme
     let group: TabGroup
 
     private var groupAnchorID: String {
@@ -267,7 +268,10 @@ private struct NotebookPaneView: View {
                         // preserves each tab's independent viewport scroll/zoom camera across tab switches!
                         TreeSheetsMetalCanvas(
                             document: doc,
-                            configuration: workbench.canvasConfiguration(for: doc),
+                            configuration: workbench.canvasConfiguration(
+                                for: doc,
+                                isDarkAppearance: colorScheme == .dark
+                            ),
                             onActivate: { activated in
                                 if workbench.activeInspectorPicker != nil {
                                     workbench.activeInspectorPicker = nil

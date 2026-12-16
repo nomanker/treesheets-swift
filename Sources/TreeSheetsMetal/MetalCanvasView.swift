@@ -118,6 +118,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
     public private(set) var renderedFrameCount: Int = 0
     public private(set) var caretVisible: Bool = true
     public private(set) var postedAccessibilityNotifications: [NSAccessibility.Notification] = []
+    /// Most recent standalone canvas status/error message (e.g. `NoThin()` or `"No text selected."`).
+    public private(set) var lastStatusMessage: String? = nil
 
     private struct AccessibilityObservationKey: Equatable {
         var documentID: String
@@ -2248,10 +2250,30 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         .copy
     }
 
-    public func copyToPasteboard(mode: CopyMode = .normal, pasteboard pb: NSPasteboard = .general) {
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        requestRender()
+    }
+
+    @discardableResult
+    public func copyToPasteboard(mode: CopyMode = .normal, pasteboard pb: NSPasteboard = .general) -> String? {
+        // `upstream/src/document.h:3105-3115`: reject thin selections with `NoThin()` and collapsed inline caret with `"No text selected."`.
+        if let sel = document.doc.selection, sel.isThin {
+            let msg = "This operation doesn't work on thin selections."
+            lastStatusMessage = msg
+            return msg
+        }
+        if let edit = document.editing, edit.caret.start == edit.caret.end {
+            let msg = "No text selected."
+            lastStatusMessage = msg
+            return msg
+        }
+
         if mode == .normal, document.editing != nil {
             guard let rangeCopy = document.copyEditingTextRange() else {
-                return
+                let msg = "No text selected."
+                lastStatusMessage = msg
+                return msg
             }
             pb.clearContents()
             if let richClip = rangeCopy.richClipboard {
@@ -2266,7 +2288,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
                 pb.setString(rangeCopy.text, forType: .string)
                 Self.lastInProcessClipboardMatchesText = false
             }
-            return
+            lastStatusMessage = nil
+            return nil
         }
 
         guard let clip = try? document.copySelection(
@@ -2274,7 +2297,7 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             viewOptions: configuration.viewOptions,
             flatHidden: flatCopyHiddenPredicate()
         ) else {
-            return
+            return nil
         }
 
         // `upstream/src/document.h:1181-1196`: `A_COPYCT` clears the cell clipboard and writes plain text only.
@@ -2284,7 +2307,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             Self.lastInProcessClipboardMatchesText = false
             pb.clearContents()
             pb.setString(clip.text, forType: .string)
-            return
+            lastStatusMessage = nil
+            return nil
         }
 
         pb.clearContents()
@@ -2311,12 +2335,29 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         Self.lastInProcessClipboard = clip
         Self.lastInProcessClipboardChangeCount = pb.changeCount
         Self.lastInProcessClipboardMatchesText = true
+        lastStatusMessage = nil
+        return nil
     }
 
-    public func cutToPasteboard(pasteboard pb: NSPasteboard = .general) {
+    @discardableResult
+    public func cutToPasteboard(pasteboard pb: NSPasteboard = .general) -> String? {
+        // `upstream/src/document.h:3105-3128`: reject thin selections with `NoThin()` and collapsed inline caret with `"No text selected."`.
+        if let sel = document.doc.selection, sel.isThin {
+            let msg = "This operation doesn't work on thin selections."
+            lastStatusMessage = msg
+            return msg
+        }
+        if let edit = document.editing, edit.caret.start == edit.caret.end {
+            let msg = "No text selected."
+            lastStatusMessage = msg
+            return msg
+        }
+
         if document.editing != nil {
             guard let rangeCopy = document.copyEditingTextRange() else {
-                return
+                let msg = "No text selected."
+                lastStatusMessage = msg
+                return msg
             }
             pb.clearContents()
             if let richClip = rangeCopy.richClipboard {
@@ -2334,11 +2375,12 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
             document.eraseText(before: true, word: false)
             resetCaretBlinkSolid()
             notifyDocumentMutatedAndRender()
-            return
+            lastStatusMessage = nil
+            return nil
         }
 
         guard let clip = try? document.cutSelection(viewOptions: configuration.viewOptions) else {
-            return
+            return nil
         }
         pb.clearContents()
         if let ctsBytes = try? TreeSheetsCTS.writeCTS(clip.sheet) {
@@ -2354,6 +2396,8 @@ public final class MetalCanvasView: NSView, @preconcurrency NSTextInputClient, N
         controller.revealSelection(animated: true)
         resetCaretBlinkSolid()
         notifyDocumentMutatedAndRender()
+        lastStatusMessage = nil
+        return nil
     }
 
     public func pasteFromPasteboard(
