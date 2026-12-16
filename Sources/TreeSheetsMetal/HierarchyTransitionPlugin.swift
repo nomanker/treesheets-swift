@@ -488,13 +488,49 @@ public struct SmoothCameraZoomTransitionPlugin: HierarchyTransitionPlugin {
     public let id = SmoothCameraZoomTransitionPlugin.pluginID
     public let displayName = "Smooth Camera Zoom"
     public let descriptionText = "Continuous physical camera zoom across the sheet with zero seams, blur, or extra overlay."
-    public let defaultDuration: TimeInterval = 0.28
+    public let defaultDuration: TimeInterval = 0.48
 
     public init() {}
 
     private static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
         let u = TransitionMath.clamp01((x - edge0) / max(1e-6, edge1 - edge0))
         return u * u * (3.0 - 2.0 * u)
+    }
+
+    /// Silky camera ease curve: gentle unmistakable launch, smooth peak velocity across the middle,
+    /// and a long feathered settle (avoids the overly front-loaded snap of high-omega springs).
+    private static func smoothCameraEase(_ t: Double) -> Double {
+        let x = TransitionMath.clamp01(t)
+        let easeInOut = x < 0.5
+            ? 4.0 * x * x * x
+            : 1.0 - pow(-2.0 * x + 2.0, 3.0) * 0.5
+        let easeOut = 1.0 - pow(1.0 - x, 3.0)
+        return 0.72 * easeInOut + 0.28 * easeOut
+    }
+
+    /// Computes a smooth, aspect-safe camera magnification ratio even when a tall/wide cell extends
+    /// past the viewport and `targetRect` is viewport-clipped.
+    private static func cameraRatio(small: CGRect, large: CGRect) -> Double {
+        let wRatio = Double(large.width) / max(1.0, Double(small.width))
+        let hRatio = Double(large.height) / max(1.0, Double(small.height))
+        let rawRatio: Double
+        if wRatio >= 1.0 && hRatio >= 1.0 {
+            rawRatio = min(wRatio, hRatio)
+        } else {
+            rawRatio = max(wRatio, hRatio)
+        }
+        return min(6.0, max(1.45, rawRatio))
+    }
+
+    /// Uses the visible on-screen portion of a rect for the camera pivot when a tall/wide cell
+    /// overflows the viewport, while preserving exact center for all in-viewport cells.
+    private static func visiblePivot(of rect: CGRect, in viewportSize: CGSize) -> CGPoint {
+        let vpRect = CGRect(origin: .zero, size: viewportSize)
+        let clipped = rect.intersection(vpRect)
+        if !clipped.isNull && clipped.width >= 24.0 && clipped.height >= 24.0 {
+            return CGPoint(x: clipped.midX, y: clipped.midY)
+        }
+        return CGPoint(x: rect.midX, y: rect.midY)
     }
 
     public func evaluate(
@@ -505,19 +541,15 @@ public struct SmoothCameraZoomTransitionPlugin: HierarchyTransitionPlugin {
         viewportSize: CGSize
     ) -> HierarchyTransitionFrame {
         let t = TransitionMath.clamp01(progress)
-        let e = TransitionMath.criticallyDampedSpring(t, omega: 7.4)
+        let e = Self.smoothCameraEase(t)
         let src = TransitionMath.sanitizedRect(rawSource, viewportSize: viewportSize)
         let dst = TransitionMath.sanitizedRect(rawTarget, viewportSize: viewportSize)
 
         switch direction {
         case .zoomIn:
-            let srcCenter = CGPoint(x: src.midX, y: src.midY)
-            let dstCenter = CGPoint(x: dst.midX, y: dst.midY)
-            let rawRatio = min(
-                Double(dst.width) / max(1.0, Double(src.width)),
-                Double(dst.height) / max(1.0, Double(src.height))
-            )
-            let ratio = min(6.0, max(1.18, rawRatio))
+            let srcCenter = Self.visiblePivot(of: src, in: viewportSize)
+            let dstCenter = Self.visiblePivot(of: dst, in: viewportSize)
+            let ratio = Self.cameraRatio(small: src, large: dst)
 
             // Exact logarithmic camera scale locked 1:1 between outgoing parent & incoming child.
             let outScale = pow(ratio, e)
@@ -530,11 +562,11 @@ public struct SmoothCameraZoomTransitionPlugin: HierarchyTransitionPlugin {
             let incoming = TransitionMath.pivotScaleTransform(scale: inScale, fromPivot: dstCenter, toPivot: pivot)
 
             // Crisp non-dipping cross-dissolve:
-            // - Parent stays 100% opaque underneath while zooming, then fades out cleanly as child completes.
-            // - Child fades cleanly in inside `dst` (clipped so its white margins never cover parent neighbors).
-            let outOpacity: Float = (t >= 1.0) ? 0.0 : Float(1.0 - Self.smoothstep(0.68, 1.0, e))
-            let inOpacity: Float = (t <= 0.0) ? 0.0 : (t >= 1.0 ? 1.0 : Float(Self.smoothstep(0.08, 0.72, e)))
-            let unclippedMix: Float = (t >= 1.0) ? 1.0 : Float(Self.smoothstep(0.90, 1.0, e))
+            // - Parent stays 100% opaque while gliding toward the camera, then fades cleanly as child completes.
+            // - Child dissolves cleanly in inside `dst` (clipped so white margins never cover parent neighbors).
+            let outOpacity: Float = (t >= 1.0) ? 0.0 : Float(1.0 - Self.smoothstep(0.62, 0.98, e))
+            let inOpacity: Float = (t <= 0.0) ? 0.0 : (t >= 1.0 ? 1.0 : Float(Self.smoothstep(0.14, 0.72, e)))
+            let unclippedMix: Float = (t >= 1.0) ? 1.0 : Float(Self.smoothstep(0.88, 1.0, e))
 
             return HierarchyTransitionFrame(
                 progress: t,
@@ -558,13 +590,9 @@ public struct SmoothCameraZoomTransitionPlugin: HierarchyTransitionPlugin {
             )
 
         case .zoomOut:
-            let srcCenter = CGPoint(x: src.midX, y: src.midY)
-            let dstCenter = CGPoint(x: dst.midX, y: dst.midY)
-            let rawRatio = min(
-                Double(src.width) / max(1.0, Double(dst.width)),
-                Double(src.height) / max(1.0, Double(dst.height))
-            )
-            let ratio = min(6.0, max(1.18, rawRatio))
+            let srcCenter = Self.visiblePivot(of: src, in: viewportSize)
+            let dstCenter = Self.visiblePivot(of: dst, in: viewportSize)
+            let ratio = Self.cameraRatio(small: dst, large: src)
 
             // Exact inverse logarithmic camera pull-back:
             // - Parent (`incoming`) pulls smoothly from `ratio` -> `1.0`, gliding all surrounding cells in from 4 edges.
@@ -578,9 +606,9 @@ public struct SmoothCameraZoomTransitionPlugin: HierarchyTransitionPlugin {
             let outgoing = TransitionMath.pivotScaleTransform(scale: outScale, fromPivot: srcCenter, toPivot: pivot)
             let incoming = TransitionMath.pivotScaleTransform(scale: inScale, fromPivot: dstCenter, toPivot: pivot)
 
-            let inOpacity: Float = (t <= 0.0) ? 0.0 : Float(Self.smoothstep(0.0, 0.24, e))
-            let outOpacity: Float = (t <= 0.0) ? 1.0 : (t >= 1.0 ? 0.0 : Float(1.0 - Self.smoothstep(0.18, 0.84, e)))
-            let unclippedMix: Float = (t <= 0.0) ? 1.0 : Float(1.0 - Self.smoothstep(0.0, 0.12, e))
+            let inOpacity: Float = (t <= 0.0) ? 0.0 : Float(Self.smoothstep(0.0, 0.28, e))
+            let outOpacity: Float = (t <= 0.0) ? 1.0 : (t >= 1.0 ? 0.0 : Float(1.0 - Self.smoothstep(0.24, 0.86, e)))
+            let unclippedMix: Float = (t <= 0.0) ? 1.0 : Float(1.0 - Self.smoothstep(0.0, 0.14, e))
 
             return HierarchyTransitionFrame(
                 progress: t,

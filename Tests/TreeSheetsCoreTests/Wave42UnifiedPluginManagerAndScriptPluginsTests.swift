@@ -496,7 +496,7 @@ final class Wave42UnifiedPluginManagerAndScriptPluginsTests: XCTestCase {
             let transList = try XCTUnwrap(dlg0["transitionPlugins"] as? [[String: Any]])
             XCTAssertEqual(transList.first?["id"] as? String, "smoothCameraZoom")
             XCTAssertEqual(transList.first?["active"] as? Bool, true)
-            XCTAssertEqual(transList.first?["durationMs"] as? Int, 280)
+            XCTAssertEqual(transList.first?["durationMs"] as? Int, 480)
             let scriptList0 = try XCTUnwrap(dlg0["scriptPlugins"] as? [[String: Any]])
             XCTAssertEqual(scriptList0.count, 1)
             XCTAssertEqual(scriptList0.first?["id"] as? String, "stampCell")

@@ -479,8 +479,8 @@ final class Wave43ThemePluginsAndStarterInstallerE2ETests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(dlg["hierarchyTransitionDurationScale"] as? Double), 1.45, accuracy: 0.0001)
             let trans = try XCTUnwrap(dlg["transitionPlugins"] as? [[String: Any]])
             XCTAssertEqual(trans.first?["id"] as? String, "smoothCameraZoom")
-            XCTAssertEqual(trans.first?["durationMs"] as? Int, 280)
-            XCTAssertEqual(trans.first?["effectiveDurationMs"] as? Int, 406)
+            XCTAssertEqual(trans.first?["durationMs"] as? Int, 480)
+            XCTAssertEqual(trans.first?["effectiveDurationMs"] as? Int, 696)
 
             // Verify clamping via numeric RPC (0.05 -> 0.4, 8.0 -> 2.5), then persist Fast (0.65)
             let clampedLow = try session1.command("setTransitionDurationScale", args: ["scale": 0.05])
