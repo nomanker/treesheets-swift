@@ -4,6 +4,7 @@ import ImageIO
 import Metal
 import QuartzCore
 import simd
+import UniformTypeIdentifiers
 import TreeSheetsCore
 
 // MARK: - Camera & Interactive Overlay State
@@ -552,6 +553,90 @@ public final class TreeSheetsMetalRenderer {
             throw TreeSheetsMetalError.imageEncodingFailed
         }
         return mutableData as Data
+    }
+
+    /// Encodes a `CGImage` as Lossless WebP (`upstream/src/document.h:2109-2115`), trying `ImageIO`
+    /// (`UTType.webP`) first and falling back to the built-in RFC 9649 `VP8L` lossless encoder when macOS
+    /// ImageIO has no WebP destination registered. Always verifies `RIFF....WEBP` magic bytes.
+    public static func encodeLosslessWebP(cgImage: CGImage) throws -> Data {
+        let mutableData = CFDataCreateMutable(kCFAllocatorDefault, 0)!
+        if let dest = CGImageDestinationCreateWithData(
+            mutableData,
+            UTType.webP.identifier as CFString,
+            1,
+            nil
+        ) {
+            let options: CFDictionary = [
+                kCGImageDestinationLossyCompressionQuality: 1.0
+            ] as CFDictionary
+            CGImageDestinationAddImage(dest, cgImage, options)
+            if CGImageDestinationFinalize(dest) {
+                let candidate = mutableData as Data
+                if isWebPData(candidate) {
+                    return candidate
+                }
+            }
+        }
+
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        let drew = rgba.withUnsafeMutableBytes { buf -> Bool in
+            guard let ptr = buf.baseAddress,
+                  let ctx = CGContext(
+                    data: ptr,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo.rawValue
+                  ) else {
+                return false
+            }
+            ctx.setBlendMode(.copy)
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drew else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+
+        // Unpremultiply semi-transparent pixels for straight RGBA VP8L encoding.
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            let a = Int(rgba[i + 3])
+            if a == 0 {
+                rgba[i] = 0
+                rgba[i + 1] = 0
+                rgba[i + 2] = 0
+            } else if a < 255 {
+                rgba[i] = UInt8(min(255, (Int(rgba[i]) * 255 + (a / 2)) / a))
+                rgba[i + 1] = UInt8(min(255, (Int(rgba[i + 1]) * 255 + (a / 2)) / a))
+                rgba[i + 2] = UInt8(min(255, (Int(rgba[i + 2]) * 255 + (a / 2)) / a))
+            }
+        }
+
+        let encoded = try TreeSheetsWebPEncoder.encodeLosslessWebP(rgba: rgba, width: width, height: height)
+        guard isWebPData(encoded) else {
+            throw TreeSheetsMetalError.imageEncodingFailed
+        }
+        return encoded
+    }
+
+    public static func isWebPData(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        return data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46 // "RIFF"
+            && data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50 // "WEBP"
+    }
+
+    public func renderLosslessWebPData(scene: CanvasRenderScene) throws -> Data {
+        let cgImage = try renderOffscreen(scene: scene)
+        return try Self.encodeLosslessWebP(cgImage: cgImage)
     }
 
     // MARK: - Render Pass Encoding

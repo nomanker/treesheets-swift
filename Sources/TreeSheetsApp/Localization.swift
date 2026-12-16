@@ -1029,7 +1029,21 @@ final class AppLocalization: ObservableObject {
         "Views": "视图",
         "Custom dropdown color": "自定义下拉颜色",
         "Nothing more to undo.": "没有可撤销的操作。",
-        "Nothing more to redo.": "没有可重做的操作。"
+        "Nothing more to redo.": "没有可重做的操作。",
+        "Run Lobster code": "运行 Lobster 代码",
+        "Open from Menu…": "从菜单打开…",
+        "Open from Menu": "从菜单打开",
+        "Save and Add to Menu": "保存并添加到菜单",
+        "Please select the Lobster script to open:": "请选择要打开的 Lobster 脚本：",
+        "Please select the script to open:": "请选择要打开的脚本：",
+        "Choose Lobster file to write": "选择要写入的 Lobster 文件",
+        "Cannot open file.": "无法打开文件。",
+        "Error writing to file!": "写入文件出错！",
+        "Error writing to file.": "写入文件出错。",
+        "Error exporting to SVG file!": "导出 SVG 文件出错！",
+        "Error exporting to PDF file!": "导出 PDF 文件出错！",
+        "File exported successfully.": "文件导出成功。",
+        "Choose image file to save:": "选择要保存的图像文件："
     ]
 
     // MARK: - Traditional Chinese (`zh_TW` / `zh-Hant`) Built-in Catalog
@@ -1546,7 +1560,21 @@ final class AppLocalization: ObservableObject {
         "Views": "檢視",
         "Custom dropdown color": "自訂下拉色彩",
         "Nothing more to undo.": "沒有可復原的操作。",
-        "Nothing more to redo.": "沒有可重做的操作。"
+        "Nothing more to redo.": "沒有可重做的操作。",
+        "Run Lobster code": "執行 Lobster 程式碼",
+        "Open from Menu…": "從選單打開…",
+        "Open from Menu": "從選單打開",
+        "Save and Add to Menu": "儲存並加入選單",
+        "Please select the Lobster script to open:": "請選擇要打開的 Lobster 腳本：",
+        "Please select the script to open:": "請選擇要打開的腳本：",
+        "Choose Lobster file to write": "選擇要寫入的 Lobster 檔案",
+        "Cannot open file.": "無法打開檔案。",
+        "Error writing to file!": "寫入檔案出錯！",
+        "Error writing to file.": "寫入檔案出錯。",
+        "Error exporting to SVG file!": "輸出 SVG 檔案出錯！",
+        "Error exporting to PDF file!": "輸出 PDF 檔案出錯！",
+        "File exported successfully.": "檔案輸出成功。",
+        "Choose image file to save:": "選擇要儲存的影像檔案："
     ]
 }
 

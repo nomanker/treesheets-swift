@@ -136,8 +136,25 @@ public final class SheetDocument {
     public var printing: PrintSettings
 
     public private(set) var revision: Int = 0
-    public var saved: String? = "0/0"
+    public var saved: String? = "0/0" {
+        didSet {
+            if dirty {
+                if recovery != saveVersion {
+                    hasPendingChangesSinceAutoSave = true
+                }
+            } else {
+                hasPendingChangesSinceAutoSave = false
+            }
+        }
+    }
     private var recovery: String? = nil
+    /// Tracks whether the document has changes not yet written by either autosave or manual save
+    /// (`upstream/src/document.h:155, 269, 356, 461, 2276, 4406` `lastmodsinceautosave != 0`).
+    public private(set) var hasPendingChangesSinceAutoSave: Bool = false
+    /// Convenience alias for `hasPendingChangesSinceAutoSave`.
+    public var modifiedSinceAutoSave: Bool {
+        hasPendingChangesSinceAutoSave
+    }
     private var changedAtMs: Int64
     private var writtenAtMs: Int64
     private var settingsRevision: Int = 0
@@ -207,15 +224,21 @@ public final class SheetDocument {
         saveVersion != saved
     }
 
-    public var modifiedMark: String {
+    /// Upstream dirty-vs-autosaved indicator (`upstream/src/document.h:269`):
+    /// `""` when clean, `"*"` when dirty with pending changes since last autosave, `"+"` when dirty but autosaved.
+    public var modificationIndicator: String {
         guard dirty else { return "" }
-        return (recovery == saveVersion) ? "+" : "*"
+        return (hasPendingChangesSinceAutoSave || recovery != saveVersion) ? "*" : "+"
+    }
+
+    public var modifiedMark: String {
+        modificationIndicator
     }
 
     public func recoveryDue(inactive: Bool, now: Date = Date()) -> Bool {
         let nowMs = Self.nowMillis(now)
         return dirty
-            && recovery != saveVersion
+            && (hasPendingChangesSinceAutoSave || recovery != saveVersion)
             && (inactive || (nowMs - changedAtMs > 60_000) || (nowMs - writtenAtMs > 300_000))
     }
 
@@ -226,12 +249,25 @@ public final class SheetDocument {
             saved = version
             lastResize = nil
         }
+        if version == saveVersion {
+            hasPendingChangesSinceAutoSave = false
+        }
+    }
+
+    /// Marks the document dirty with pending changes since autosave (e.g. when syncing linked split-pane views).
+    public func markDirtyPendingAutoSave(now: Date = Date()) {
+        recovery = nil
+        saved = nil
+        changedAtMs = Self.nowMillis(now)
+        hasPendingChangesSinceAutoSave = true
     }
 
     private func markChanged() {
         changedAtMs = Self.nowMillis()
+        recovery = nil
         serial += 1
         revision = serial
+        hasPendingChangesSinceAutoSave = true
     }
 
     public func sheetForSave(copy: Bool = true) -> Sheet {
@@ -253,9 +289,11 @@ public final class SheetDocument {
     /// Invalidates `saved` and advances `settingsRevision` so undoing prior cell edits can never
     /// accidentally flip `dirty` back to `false` and recovery autosave schedules a fresh write.
     public func markModifiedWithoutUndo(now: Date = Date()) {
+        recovery = nil
         saved = nil
         changedAtMs = Self.nowMillis(now)
         settingsRevision += 1
+        hasPendingChangesSinceAutoSave = true
     }
 
     public func setAutoExport(_ flags: UInt8) {
@@ -452,6 +490,8 @@ public final class SheetDocument {
             finish()
         }
         let before = makeSnapshot(caret: savedCaret)
+        let beforeRecovery = recovery
+        let beforePendingAutoSave = hasPendingChangesSinceAutoSave
         let beforeFilter = filtered
         let beforeFilterRaw = filteredRaw
         let visibleCellsSnapshot: [(path: CellPath, cell: Cell)]? = beforeFilter.map { set in
@@ -513,6 +553,8 @@ public final class SheetDocument {
             }
         } catch {
             restore(before)
+            recovery = beforeRecovery
+            hasPendingChangesSinceAutoSave = beforePendingAutoSave
             throw error
         }
     }
@@ -621,6 +663,8 @@ public final class SheetDocument {
         futureSnap.textEdit = previous.textEdit
         future.append(futureSnap)
         restore(previous, keepView: true)
+        recovery = nil
+        hasPendingChangesSinceAutoSave = dirty
         return true
     }
 
@@ -633,6 +677,8 @@ public final class SheetDocument {
         pastSnap.textEdit = next.textEdit
         past.append(pastSnap)
         restore(next, keepView: true)
+        recovery = nil
+        hasPendingChangesSinceAutoSave = dirty
         return true
     }
 

@@ -65,6 +65,7 @@ final class LobsterScriptEngine {
         }
 
         isRunning = true
+        workbench.lastExecutedLobsterScriptFile = file
         agentResult = ""
         lastAgentResult = ""
         beginScriptSession()
@@ -1215,8 +1216,13 @@ final class LobsterScriptEngine {
             let outURL = resolveFilePath(str, defaultExtension: "png")
             do {
                 let crop: CellPath? = (box.path == layoutRoot.path) ? nil : currentPath
-                let pngData = try workbench.renderRetinaPNGData(for: d, scale: 2.0, cropPath: crop)
-                try WorkbenchState.writeDataAtomically(pngData, to: outURL)
+                let imgData = try workbench.renderExportImageData(
+                    for: d,
+                    destinationURL: outURL,
+                    scale: 2.0,
+                    cropPath: crop
+                )
+                try WorkbenchState.writeDataAtomically(imgData, to: outURL)
                 return true
             } catch {
                 return false
@@ -2910,6 +2916,44 @@ final class AgentSocketServer {
             }
             inspectedPath = initialPath
 
+        case "scriptEditorSetCode":
+            if let code = args["code"] as? String {
+                workbench.lobsterScriptEditorDraft.code = code
+                workbench.bumpRevision()
+            }
+
+        case "scriptEditorOpen":
+            guard let path = args["path"] as? String, !path.isEmpty else {
+                throw TreeSheetsError.invalidDimensions("Missing script path.")
+            }
+            _ = workbench.openLobsterScriptIntoEditor(at: URL(fileURLWithPath: path))
+
+        case "scriptEditorOpenFromMenu":
+            let target = (args["target"] as? String) ?? (args["path"] as? String) ?? ""
+            _ = workbench.openLobsterScriptFromMenu(target)
+
+        case "scriptEditorSave":
+            let code = (args["code"] as? String) ?? workbench.lobsterScriptEditorDraft.code
+            let explicitURL = (args["path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            let addToMenu = (args["addToMenu"] as? Bool) ?? false
+            _ = workbench.saveLobsterScriptFromEditor(code: code, to: explicitURL, addToMenu: addToMenu)
+
+        case "scriptEditorCancel":
+            let code = (args["code"] as? String) ?? workbench.lobsterScriptEditorDraft.code
+            workbench.cancelLobsterScriptEditor(code: code)
+
+        case "scriptEditorRun":
+            let code = (args["code"] as? String) ?? workbench.lobsterScriptEditorDraft.code
+            _ = try await workbench.runLobsterScriptFromEditor(code: code)
+
+        case "setBundledScriptsOverride":
+            if let arr = args["scripts"] as? [String] {
+                workbench.bundledScriptsOverride = arr
+            } else {
+                workbench.bundledScriptsOverride = nil
+            }
+            workbench.bumpRevision()
+
         case "testConcurrentOpens":
             guard let filePath = args["path"] as? String, !filePath.isEmpty else {
                 throw TreeSheetsError.invalidDimensions("Missing file path.")
@@ -3091,6 +3135,14 @@ final class AgentSocketServer {
                     workbench.localization.tr("Custom dropdown color")
                 ]
                 info["defaultsButton"] = workbench.localization.tr("Defaults")
+            case .lobsterScriptRunner:
+                info["title"] = workbench.lobsterScriptEditorTitle
+                info["code"] = workbench.lobsterScriptEditorDraft.code
+                info["scriptFile"] = workbench.lobsterScriptEditorDraft.scriptFile
+                info["canOpenFromMenu"] = workbench.canOpenLobsterScriptFromMenu
+                info["canSaveAndAddToMenu"] = workbench.canSaveAndAddLobsterScriptToMenu
+                info["menuScripts"] = workbench.availableMenuScriptsForEditor().map(\.path)
+                info["errorMessage"] = workbench.lobsterScriptEditorDraft.errorMessage
             default:
                 break
             }
@@ -3277,6 +3329,8 @@ final class AgentSocketServer {
             "canUndo": doc.canUndo,
             "canRedo": doc.canRedo,
             "modifiedMark": doc.modifiedMark,
+            "modificationIndicator": doc.modificationIndicator,
+            "hasPendingChangesSinceAutoSave": doc.hasPendingChangesSinceAutoSave,
             "hasRecoveryCopy": workbench.hasRecoveryCopy(for: doc),
             "protected": doc.protection != nil,
             "view": doc.doc.view,
@@ -3357,7 +3411,10 @@ final class AgentSocketServer {
             "preferences": prefsDict,
             "shortcuts": workbench.settings.shortcuts,
             "templates": workbench.settings.templates,
-            "userScripts": workbench.settings.userScripts
+            "userScripts": workbench.settings.userScripts,
+            "lastLobsterScript": workbench.settings.lastLobsterScript,
+            "lastLobsterScriptFile": workbench.settings.lastLobsterScriptFile,
+            "lastExecutedLobsterScriptFile": workbench.lastExecutedLobsterScriptFile ?? NSNull()
         ]
     }
 }

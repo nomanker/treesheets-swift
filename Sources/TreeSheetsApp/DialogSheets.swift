@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import TreeSheetsCore
 import TreeSheetsMetal
 
@@ -144,7 +145,7 @@ struct WorkbenchDialogSheetView: View {
 
     private var minDialogWidth: CGFloat {
         switch dialog {
-        case .lobsterScriptRunner: return 540
+        case .lobsterScriptRunner: return 680
         case .customizeShortcuts: return 460
         case .editNote: return 440
         case .colorsPreferences: return 400
@@ -173,6 +174,12 @@ struct WorkbenchDialogSheetView: View {
         }
         if wasCancelled, case .gridSizePrompt(let isSubgrid) = dialog {
             workbench.cancelGridSizePrompt(isSubgrid: isSubgrid)
+            workbench.focusActiveCanvas()
+            return
+        }
+        if wasCancelled, case .lobsterScriptRunner = dialog {
+            // `upstream/src/tsframe.h:1728`: persist drafted script code even on Cancel/Close.
+            workbench.cancelLobsterScriptEditor(code: scriptCode)
             workbench.focusActiveCanvas()
             return
         }
@@ -247,8 +254,15 @@ struct WorkbenchDialogSheetView: View {
         case .openExamplePicker:
             let examples = AppResources.allExampleNames()
             selectedListValue = examples.contains("todo_calendar.cts") ? "todo_calendar.cts" : (examples.first ?? "")
-        case .lobsterScriptRunner(let initialCode):
+        case .lobsterScriptRunner(let initialCode, let initialFile):
             scriptCode = initialCode
+            if workbench.lobsterScriptEditorDraft.code != initialCode || workbench.lobsterScriptEditorDraft.scriptFile != initialFile {
+                workbench.lobsterScriptEditorDraft = WorkbenchState.LobsterScriptEditorDraft(
+                    code: initialCode,
+                    scriptFile: initialFile,
+                    errorMessage: ""
+                )
+            }
         case .dirtyReloadConflict:
             break
         }
@@ -795,40 +809,82 @@ struct WorkbenchDialogSheetView: View {
 
         case .lobsterScriptRunner:
             HStack {
-                Text(localization.tr("Run Lobster Code…"))
+                Text(workbench.lobsterScriptEditorTitle)
                     .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer()
-                Menu("Load Example Script") {
-                    ForEach(AppResources.allBundledScriptNames(), id: \.self) { name in
-                        Button(name) {
-                            if let url = AppResources.bundledScriptURL(named: name),
-                               let code = try? String(contentsOf: url, encoding: .utf8) {
-                                scriptCode = code
-                            }
-                        }
-                    }
-                }
-                .fixedSize()
             }
 
             TextEditor(text: $scriptCode)
                 .font(.system(size: 12, design: .monospaced))
-                .frame(minHeight: 220)
+                .frame(minHeight: 260)
                 .focused($focusedField, equals: .primary)
+                .onChange(of: scriptCode) { _, newValue in
+                    workbench.lobsterScriptEditorDraft.code = newValue
+                }
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(Color.primary.opacity(0.16), lineWidth: 1)
                 )
 
-            HStack {
-                if !workbench.statusMessage.isEmpty {
-                    Text(workbench.statusMessage)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            if !workbench.lobsterScriptEditorDraft.errorMessage.isEmpty {
+                Text(workbench.lobsterScriptEditorDraft.errorMessage)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 6) {
+                Button(localization.tr("Open…")) {
+                    let panel = NSOpenPanel()
+                    panel.title = localization.tr("Please select the Lobster script to open:")
+                    panel.allowsMultipleSelection = false
+                    panel.canChooseDirectories = false
+                    panel.allowedContentTypes = [UTType(filenameExtension: "lobster") ?? .plainText]
+                    if let initialDir = workbench.scriptPickerInitialDirectoryURL() {
+                        panel.directoryURL = initialDir
+                    }
+                    if panel.runModal() == .OK, let chosen = panel.url {
+                        if workbench.openLobsterScriptIntoEditor(at: chosen) {
+                            scriptCode = workbench.lobsterScriptEditorDraft.code
+                            errorBanner = ""
+                        } else {
+                            errorBanner = workbench.lobsterScriptEditorDraft.errorMessage
+                        }
+                    }
                 }
+                Menu(localization.tr("Open from Menu…")) {
+                    ForEach(workbench.availableMenuScriptsForEditor(), id: \.path) { item in
+                        Button(item.label) {
+                            if workbench.openLobsterScriptFromMenu(item.path) {
+                                scriptCode = workbench.lobsterScriptEditorDraft.code
+                                errorBanner = ""
+                            } else {
+                                errorBanner = workbench.lobsterScriptEditorDraft.errorMessage
+                            }
+                        }
+                    }
+                }
+                .fixedSize()
+                .disabled(!workbench.canOpenLobsterScriptFromMenu)
+                Button(localization.tr("Save")) {
+                    if workbench.saveLobsterScriptFromEditor(code: scriptCode, addToMenu: false) {
+                        errorBanner = ""
+                    } else if !workbench.lobsterScriptEditorDraft.errorMessage.isEmpty {
+                        errorBanner = workbench.lobsterScriptEditorDraft.errorMessage
+                    }
+                }
+                Button(localization.tr("Save and Add to Menu")) {
+                    if workbench.saveLobsterScriptFromEditor(code: scriptCode, addToMenu: true) {
+                        errorBanner = ""
+                    } else if !workbench.lobsterScriptEditorDraft.errorMessage.isEmpty {
+                        errorBanner = workbench.lobsterScriptEditorDraft.errorMessage
+                    }
+                }
+                .disabled(!workbench.canSaveAndAddLobsterScriptToMenu)
                 Spacer()
-                Button(localization.tr("Close"), role: .cancel) {
+                Button(localization.tr("Cancel"), role: .cancel) {
                     closeSheet(wasCancelled: true)
                 }
                 .keyboardShortcut(.cancelAction)
@@ -1100,17 +1156,12 @@ struct WorkbenchDialogSheetView: View {
     private func runLobsterSnippet() {
         errorBanner = ""
         isRunningScript = true
-        workbench.settings.lastLobsterScript = scriptCode
-        workbench.savePreferences()
         let codeToRun = scriptCode
         Task { @MainActor in
             defer { isRunningScript = false }
             do {
-                let res = try await workbench.lobsterEngine.runScript(file: "editor.lobster", code: codeToRun)
-                if !res.isEmpty {
-                    workbench.statusMessage = res
-                }
-                workbench.bumpRevision()
+                _ = try await workbench.runLobsterScriptFromEditor(code: codeToRun)
+                workbench.focusActiveCanvas()
             } catch {
                 errorBanner = error.localizedDescription
             }

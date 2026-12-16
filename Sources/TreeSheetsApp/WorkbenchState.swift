@@ -178,6 +178,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var customColor: UInt32 = 0xffffff
     var lastIconName: String = ""
     var lastLobsterScript: String = "import std\nts.goto_root()\nts.set_status_message(\"Hello from Lobster!\")\n"
+    var lastLobsterScriptFile: String = ""
     var userScripts: [String] = []
     var templates: [String] = []
     var recentFiles: [String] = []
@@ -270,6 +271,7 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
         if let v = uint32Val("customColor", "customcolor") { result.customColor = v }
         if let v = strVal("lastIconName", "lastImage") { result.lastIconName = v }
         if let v = strVal("lastLobsterScript", "lastScript") { result.lastLobsterScript = v }
+        if let v = strVal("lastLobsterScriptFile", "lastScriptFile") { result.lastLobsterScriptFile = v }
         if let v = strArrayVal("userScripts", "scripts") {
             // `upstream/src/system.h:622`, `tsframe.h:2475-2477`: ignore empty paths and deduplicate canonical paths.
             var seenCanonical = Set<String>()
@@ -525,7 +527,7 @@ enum WorkbenchDialog: Identifiable {
     case removeFromList(kind: RemoveListItemKind, items: [String])
     case saveTemplateNamePrompt(suggestedName: String)
     case openExamplePicker
-    case lobsterScriptRunner(initialCode: String)
+    case lobsterScriptRunner(initialCode: String, initialFile: String = "")
     case dirtyReloadConflict(documentID: String, fileURL: URL)
 
     var id: String {
@@ -614,7 +616,10 @@ enum WorkbenchDialog: Identifiable {
         case .removeFromList(let kind, _): return kind == .template ? localization.tr("Remove Template…") : localization.tr("Remove Script from Menu…")
         case .saveTemplateNamePrompt: return localization.tr("Save Current Document as Template…")
         case .openExamplePicker: return localization.tr("Open example...")
-        case .lobsterScriptRunner: return localization.tr("Run Lobster Code…")
+        case .lobsterScriptRunner(_, let initialFile):
+            let base = localization.tr("Run Lobster code")
+            let trimmed = initialFile.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? base : "\(base) - \(trimmed)"
         case .dirtyReloadConflict: return localization.tr("External File Modification")
         }
     }
@@ -927,8 +932,26 @@ final class WorkbenchState: ObservableObject {
         }
     }
 
+    /// Live editable draft for the `RUNSCRIPTCODE` ("Run Lobster code") dialog (`upstream/src/tsframe.h:1642-1735`).
+    struct LobsterScriptEditorDraft: Equatable, Sendable {
+        var code: String = ""
+        var scriptFile: String = ""
+        var errorMessage: String = ""
+    }
+
+    struct MenuScriptItem: Equatable, Hashable, Sendable {
+        let label: String
+        let path: String
+        let isBundled: Bool
+    }
+
     @Published var gridSizePromptDraft: GridSizePromptState = GridSizePromptState()
     @Published var hyperlinkDialogDraft: HyperlinkDialogDraft = HyperlinkDialogDraft()
+    @Published var lobsterScriptEditorDraft: LobsterScriptEditorDraft = LobsterScriptEditorDraft()
+    /// Optional bundled script list override for deterministic empty-menu testing.
+    var bundledScriptsOverride: [String]? = nil
+    /// Records the `file` argument passed to the most recent `lobsterEngine.runScript(file:code:)` invocation.
+    var lastExecutedLobsterScriptFile: String? = nil
     @Published var agentServerRunning: Bool = false
     /// 3-choice prompt action for single-file `"TSFF"` paste/drop (`upstream/src/document.h:4253-4265`).
     enum FileDropCTSChoice: String, Sendable {
@@ -1089,7 +1112,7 @@ final class WorkbenchState: ObservableObject {
             return localization.windowTitle(documentName: "", modifiedMark: "")
         }
         let displayName = doc.name.isEmpty ? localization.tr("Untitled") : doc.name
-        return localization.windowTitle(documentName: displayName, modifiedMark: doc.modifiedMark)
+        return localization.windowTitle(documentName: displayName, modifiedMark: doc.modificationIndicator)
     }
 
     func ensureMenuController(managesMainMenuBar: Bool) -> AppMenuController {
@@ -2138,11 +2161,11 @@ final class WorkbenchState: ObservableObject {
             sib.printing = source.printing
             if !source.dirty {
                 sib.markWritten(sib.saveVersion, recovery: false)
-            } else if source.modifiedMark == "+" {
+            } else if source.modificationIndicator == "+" {
                 sib.saved = nil
                 sib.markWritten(sib.saveVersion, recovery: true)
             } else {
-                sib.saved = nil
+                sib.markDirtyPendingAutoSave()
             }
         }
     }
@@ -2163,8 +2186,10 @@ final class WorkbenchState: ObservableObject {
         companion.protection = sourceDoc.protection
         if sourceDoc.dirty {
             companion.saved = nil
-            if sourceDoc.modifiedMark == "+" {
+            if sourceDoc.modificationIndicator == "+" {
                 companion.markWritten(companion.saveVersion, recovery: true)
+            } else {
+                companion.markDirtyPendingAutoSave()
             }
         } else {
             companion.markWritten(companion.saveVersion, recovery: false)
@@ -3194,7 +3219,11 @@ final class WorkbenchState: ObservableObject {
             let stem = (doc.name as NSString).deletingPathExtension
             let defaultBase = stem.isEmpty ? "untitled" : stem
             panel.nameFieldStringValue = "\(defaultBase).\(fileExt)"
-            if let ut = UTType(filenameExtension: fileExt) {
+            if commandID == "EXPIMAGE" {
+                // `upstream/src/document.h:2553-2559`: allow both PNG and WebP exports.
+                panel.title = localization.tr("Choose image file to save:")
+                panel.allowedContentTypes = [.png, .webP]
+            } else if let ut = UTType(filenameExtension: fileExt) {
                 panel.allowedContentTypes = [ut]
             }
             guard panel.runModal() == .OK, let chosen = panel.url else {
@@ -3220,56 +3249,129 @@ final class WorkbenchState: ObservableObject {
                     filename: doc.fileURL?.path ?? doc.name
                 )
             )
-            try writeHTMLExport(out, to: dest)
+            do {
+                try writeHTMLExport(out, to: dest)
+            } catch {
+                let imageErrMsg = localization.tr("Error writing image file!")
+                if error.localizedDescription == imageErrMsg {
+                    statusMessage = imageErrMsg
+                    bumpRevision()
+                    throw error
+                }
+                let msg = localization.tr("Error writing to file.")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
+            }
 
         case "EXPSVG":
-            let svgData = try renderVectorSVGData(for: doc, cropToSelection: false, includeLinks: true)
-            try Self.writeDataAtomically(svgData, to: dest)
+            do {
+                let svgData = try renderVectorSVGData(for: doc, cropToSelection: false, includeLinks: true)
+                try Self.writeDataAtomically(svgData, to: dest)
+            } catch {
+                // `upstream/src/document.h:2127-2129`
+                let msg = localization.tr("Error exporting to SVG file!")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
+            }
 
         case "EXPPDF":
-            let pdfData = try renderVectorPDFData(for: doc, usePrintSettings: false)
-            try Self.writeDataAtomically(pdfData, to: dest)
+            do {
+                let pdfData = try renderVectorPDFData(for: doc, usePrintSettings: false)
+                try Self.writeDataAtomically(pdfData, to: dest)
+            } catch {
+                // `upstream/src/document.h:2134-2136`
+                let msg = localization.tr("Error exporting to PDF file!")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
+            }
 
         case "EXPIMAGE":
-            let pngData = try renderRetinaPNGData(for: doc, scale: 2.0)
-            try Self.writeDataAtomically(pngData, to: dest)
+            do {
+                let imageData = try renderExportImageData(for: doc, destinationURL: dest, scale: 2.0)
+                try Self.writeDataAtomically(imageData, to: dest)
+            } catch {
+                // `upstream/src/document.h:2121-2122`
+                let msg = localization.tr("Error writing to file.")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
+            }
 
         case "EXPXML":
-            let xmlText = TreeSheetsExchange.xml(viewCell, depth: 0, includeHeader: true)
-            try Self.writeDataAtomically(Data(xmlText.utf8), to: dest)
+            do {
+                let xmlText = TreeSheetsExchange.xml(viewCell, depth: 0, includeHeader: true)
+                try Self.writeDataAtomically(Data(xmlText.utf8), to: dest)
+            } catch {
+                let msg = localization.tr("Error writing to file.")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
+            }
 
         case "EXPCSV", "EXPTSV":
-            let sep: Character = (commandID == "EXPCSV") ? "," : "\t"
-            let outText: String
-            if let g = viewCell.grid {
-                outText = TreeSheetsExchange.csv(g, separator: sep, gridPath: viewPath, evaluated: evaluated) + "\n"
-            } else {
-                let val = evaluated[viewPath] ?? viewCell.text
-                if commandID == "EXPTSV" && !val.hasPrefix("\"") && !val.contains("\t") {
-                    outText = val
+            do {
+                let sep: Character = (commandID == "EXPCSV") ? "," : "\t"
+                let outText: String
+                if let g = viewCell.grid {
+                    outText = TreeSheetsExchange.csv(g, separator: sep, gridPath: viewPath, evaluated: evaluated) + "\n"
                 } else {
-                    outText = "\"\(val.replacingOccurrences(of: "\"", with: "\"\""))\""
+                    let val = evaluated[viewPath] ?? viewCell.text
+                    if commandID == "EXPTSV" && !val.hasPrefix("\"") && !val.contains("\t") {
+                        outText = val
+                    } else {
+                        outText = "\"\(val.replacingOccurrences(of: "\"", with: "\"\""))\""
+                    }
                 }
+                try Self.writeDataAtomically(Data(outText.utf8), to: dest)
+            } catch {
+                let msg = localization.tr("Error writing to file.")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
             }
-            try Self.writeDataAtomically(Data(outText.utf8), to: dest)
 
         case "EXPTEXT":
-            let txt = TreeSheetsExchange.plain(viewCell, depth: 0, path: viewPath, evaluated: evaluated)
-            try Self.writeDataAtomically(Data(txt.utf8), to: dest)
+            do {
+                let txt = TreeSheetsExchange.plain(viewCell, depth: 0, path: viewPath, evaluated: evaluated)
+                try Self.writeDataAtomically(Data(txt.utf8), to: dest)
+            } catch {
+                let msg = localization.tr("Error writing to file.")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
+            }
 
         case "EXPMD":
-            let md = TreeSheetsExchange.exportMarkdown(doc.doc, view: viewPath, evaluated: evaluated)
-            try Self.writeDataAtomically(Data(md.utf8), to: dest)
+            do {
+                let md = TreeSheetsExchange.exportMarkdown(doc.doc, view: viewPath, evaluated: evaluated)
+                try Self.writeDataAtomically(Data(md.utf8), to: dest)
+            } catch {
+                let msg = localization.tr("Error writing to file.")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
+            }
 
         case "EXPJSON":
-            let json = try TreeSheetsExchange.exportJSON(doc.doc, view: viewPath, evaluated: evaluated)
-            try Self.writeDataAtomically(Data(json.utf8), to: dest)
+            do {
+                let json = try TreeSheetsExchange.exportJSON(doc.doc, view: viewPath, evaluated: evaluated)
+                try Self.writeDataAtomically(Data(json.utf8), to: dest)
+            } catch {
+                let msg = localization.tr("Error writing to file.")
+                statusMessage = msg
+                bumpRevision()
+                throw TreeSheetsError.corruptedFile(msg)
+            }
 
         default:
             throw TreeSheetsError.invalidDimensions("Unsupported export format \(commandID)")
         }
 
-        statusMessage = "\(localization.tr("Exported")) \(dest.lastPathComponent)"
+        // `upstream/src/document.h:2143`
+        statusMessage = localization.tr("File exported successfully.")
         bumpRevision()
         return dest
     }
@@ -3404,6 +3506,79 @@ final class WorkbenchState: ObservableObject {
             camera: camera
         )
         return try renderer.renderPNGData(scene: scene)
+    }
+
+    /// Renders `doc` as Lossless WebP when `destinationURL` ends in `.webp` (case-insensitive)
+    /// or crisp Retina PNG otherwise (`upstream/src/document.h:2103-2117`).
+    func renderExportImageData(
+        for doc: SheetDocument,
+        destinationURL: URL,
+        scale: CGFloat = 2.0,
+        cropPath: CellPath? = nil,
+        cropToSelection: Bool = false
+    ) throws -> Data {
+        guard destinationURL.pathExtension.lowercased() == "webp" else {
+            return try renderRetinaPNGData(
+                for: doc,
+                scale: scale,
+                cropPath: cropPath,
+                cropToSelection: cropToSelection
+            )
+        }
+        if sharedMetalRenderer == nil {
+            sharedMetalRenderer = try TreeSheetsMetalRenderer()
+        }
+        guard let renderer = sharedMetalRenderer else {
+            throw TreeSheetsError.corruptedFile("Metal renderer unavailable.")
+        }
+        let evaluated = doc.evaluatedFormulas(variables: variables(for: doc))
+        var cleanOpts = settings.viewOptions
+        let layoutRoot = TreeSheetsLayout.layout(
+            sheet: doc.doc,
+            options: cleanOpts,
+            filter: doc.filtered,
+            formulaResults: evaluated
+        )
+        cleanOpts.search = ""
+
+        let viewportSize: CGSize
+        let camera: CanvasCamera
+        if cropToSelection, let sel = doc.doc.selection {
+            if sel.isThin {
+                throw TreeSheetsError.invalidDimensions("This operation doesn't work on thin selections.")
+            }
+            if let selRect = TreeSheetsLayout.selectionRect(for: sel, in: layoutRoot, sheet: doc.doc) {
+                viewportSize = CGSize(width: max(1.0, ceil(selRect.width)), height: max(1.0, ceil(selRect.height)))
+                camera = CanvasCamera(panX: -selRect.minX, panY: -selRect.minY, zoom: 1.0)
+            } else {
+                let fullSize = TreeSheetsLayout.documentSize(for: layoutRoot)
+                viewportSize = CGSize(width: max(1.0, ceil(fullSize.width)), height: max(1.0, ceil(fullSize.height)))
+                camera = CanvasCamera(panX: 0.0, panY: 0.0, zoom: 1.0)
+            }
+        } else if let cropPath,
+           !cropPath.isEmpty,
+           cropPath != doc.doc.view,
+           let subBox = TreeSheetsLayout.box(for: cropPath, in: layoutRoot) {
+            viewportSize = CGSize(width: max(1.0, ceil(subBox.w)), height: max(1.0, ceil(subBox.h)))
+            camera = CanvasCamera(panX: -subBox.x, panY: -subBox.y, zoom: 1.0)
+        } else {
+            let fullSize = TreeSheetsLayout.documentSize(for: layoutRoot)
+            viewportSize = CGSize(width: max(1.0, ceil(fullSize.width)), height: max(1.0, ceil(fullSize.height)))
+            camera = CanvasCamera(panX: 0.0, panY: 0.0, zoom: 1.0)
+        }
+
+        var exportSheet = doc.doc
+        exportSheet.selection = nil
+
+        let scene = CanvasRenderScene(
+            sheet: exportSheet,
+            layoutRoot: layoutRoot,
+            options: cleanOpts,
+            viewportSize: viewportSize,
+            contentsScale: scale,
+            camera: camera
+        )
+        return try renderer.renderLosslessWebPData(scene: scene)
     }
 
     func printActiveDocument() {
@@ -4082,6 +4257,228 @@ final class WorkbenchState: ObservableObject {
         return false
     }
 
+    // MARK: - Full `A_RUNSCRIPTCODE` ("Run Lobster code") Editor Dialog (`upstream/src/tsframe.h:1642-1735`)
+
+    var lobsterScriptEditorTitle: String {
+        let base = localization.tr("Run Lobster code")
+        let file = lobsterScriptEditorDraft.scriptFile.trimmingCharacters(in: .whitespacesAndNewlines)
+        return file.isEmpty ? base : "\(base) - \(file)"
+    }
+
+    func availableMenuScriptsForEditor() -> [MenuScriptItem] {
+        var items: [MenuScriptItem] = []
+        var seenCanonical = Set<String>()
+        let bundledNames = bundledScriptsOverride ?? AppResources.allBundledScriptNames()
+        for name in bundledNames {
+            if let url = AppResources.bundledScriptURL(named: name) {
+                let canonical = Self.canonicalFileURL(url).path
+                if seenCanonical.insert(canonical).inserted {
+                    items.append(MenuScriptItem(
+                        label: (name as NSString).deletingPathExtension,
+                        path: canonical,
+                        isBundled: true
+                    ))
+                }
+            }
+        }
+        for rawPath in settings.userScripts {
+            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let canonical = Self.canonicalFileURL(URL(fileURLWithPath: trimmed)).path
+            if seenCanonical.insert(canonical).inserted {
+                items.append(MenuScriptItem(
+                    label: (canonical as NSString).lastPathComponent,
+                    path: canonical,
+                    isBundled: false
+                ))
+            }
+        }
+        return items
+    }
+
+    func isScriptInUserMenu(_ scriptPath: String) -> Bool {
+        let trimmed = scriptPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let targetCanonical = Self.canonicalFileURL(URL(fileURLWithPath: trimmed)).path
+        return settings.userScripts.contains { existing in
+            existing == trimmed || Self.canonicalFileURL(URL(fileURLWithPath: existing)).path == targetCanonical
+        }
+    }
+
+    var canOpenLobsterScriptFromMenu: Bool {
+        !availableMenuScriptsForEditor().isEmpty
+    }
+
+    /// `upstream/src/tsframe.h:1652`: disabled when `scriptFile` is already in `settings.userScripts`.
+    var canSaveAndAddLobsterScriptToMenu: Bool {
+        !isScriptInUserMenu(lobsterScriptEditorDraft.scriptFile)
+    }
+
+    func openLobsterScriptEditor() {
+        lobsterScriptEditorDraft = LobsterScriptEditorDraft(
+            code: settings.lastLobsterScript,
+            scriptFile: settings.lastLobsterScriptFile,
+            errorMessage: ""
+        )
+        activeDialog = .lobsterScriptRunner(
+            initialCode: settings.lastLobsterScript,
+            initialFile: settings.lastLobsterScriptFile
+        )
+        bumpRevision()
+    }
+
+    /// `upstream/src/tsframe.h:1659-1668`: reads `.lobster` file into editor, updates `scriptFile`,
+    /// and sets localized `"Cannot open file."` on failure.
+    @discardableResult
+    func openLobsterScriptIntoEditor(at url: URL) -> Bool {
+        let stdURL = url.standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: stdURL.path, isDirectory: &isDir),
+              !isDir.boolValue,
+              let code = try? String(contentsOf: stdURL, encoding: .utf8) else {
+            let msg = localization.tr("Cannot open file.")
+            lobsterScriptEditorDraft.errorMessage = msg
+            statusMessage = msg
+            bumpRevision()
+            return false
+        }
+        let canonicalPath = Self.canonicalFileURL(stdURL).path
+        lobsterScriptEditorDraft.code = code
+        lobsterScriptEditorDraft.scriptFile = canonicalPath
+        lobsterScriptEditorDraft.errorMessage = ""
+        settings.lastLobsterScript = code
+        settings.lastLobsterScriptFile = canonicalPath
+        if case .lobsterScriptRunner = activeDialog {
+            activeDialog = .lobsterScriptRunner(initialCode: code, initialFile: canonicalPath)
+        }
+        savePreferences()
+        bumpRevision()
+        return true
+    }
+
+    @discardableResult
+    func openLobsterScriptFromMenu(_ target: String) -> Bool {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            let msg = localization.tr("Cannot open file.")
+            lobsterScriptEditorDraft.errorMessage = msg
+            statusMessage = msg
+            bumpRevision()
+            return false
+        }
+        if let bundledURL = AppResources.bundledScriptURL(named: trimmed.lowercased().hasSuffix(".lobster") ? trimmed : "\(trimmed).lobster")
+            ?? AppResources.bundledScriptURL(named: trimmed) {
+            return openLobsterScriptIntoEditor(at: bundledURL)
+        }
+        return openLobsterScriptIntoEditor(at: URL(fileURLWithPath: trimmed))
+    }
+
+    /// `upstream/src/tsframe.h:1670-1692`: saves editor code to existing `scriptFile` or prompts/uses `explicitURL`,
+    /// appending `.lobster` if the chosen filename has no extension, writing atomically, and optionally adding to Script menu.
+    @discardableResult
+    func saveLobsterScriptFromEditor(
+        code: String,
+        to explicitURL: URL? = nil,
+        addToMenu: Bool = false
+    ) -> Bool {
+        var targetURL: URL? = explicitURL
+        let needsExtNormalization: Bool
+        if targetURL != nil {
+            needsExtNormalization = true
+        } else if !lobsterScriptEditorDraft.scriptFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            targetURL = URL(fileURLWithPath: lobsterScriptEditorDraft.scriptFile)
+            needsExtNormalization = false
+        } else {
+            guard !launchConfig.headless else {
+                return false
+            }
+            let panel = NSSavePanel()
+            panel.title = localization.tr("Choose Lobster file to write")
+            panel.allowedContentTypes = [UTType(filenameExtension: "lobster") ?? .plainText]
+            if !settings.userScripts.isEmpty, let initialDir = scriptPickerInitialDirectoryURL() {
+                panel.directoryURL = initialDir
+            }
+            panel.nameFieldStringValue = "script.lobster"
+            guard panel.runModal() == .OK, let chosen = panel.url else {
+                return false
+            }
+            targetURL = chosen
+            needsExtNormalization = true
+        }
+
+        guard var destination = targetURL?.standardizedFileURL else { return false }
+        if needsExtNormalization && destination.pathExtension.isEmpty {
+            destination = destination.appendingPathExtension("lobster")
+        }
+
+        do {
+            try Self.writeDataAtomically(Data(code.utf8), to: destination)
+        } catch {
+            let msg = localization.tr("Error writing to file!")
+            lobsterScriptEditorDraft.errorMessage = msg
+            statusMessage = msg
+            bumpRevision()
+            return false
+        }
+
+        let canonicalPath = Self.canonicalFileURL(destination).path
+        lobsterScriptEditorDraft.code = code
+        lobsterScriptEditorDraft.scriptFile = canonicalPath
+        lobsterScriptEditorDraft.errorMessage = ""
+        settings.lastLobsterScript = code
+        settings.lastLobsterScriptFile = canonicalPath
+        if addToMenu {
+            _ = addUserScripts(at: [destination])
+        }
+        if case .lobsterScriptRunner = activeDialog {
+            activeDialog = .lobsterScriptRunner(initialCode: code, initialFile: canonicalPath)
+        }
+        savePreferences()
+        bumpRevision()
+        return true
+    }
+
+    /// `upstream/src/tsframe.h:1728`: Cancel/Close still persists drafted `scriptCode` to `settings.lastLobsterScript`.
+    func cancelLobsterScriptEditor(code: String) {
+        lobsterScriptEditorDraft.code = code
+        lobsterScriptEditorDraft.errorMessage = ""
+        settings.lastLobsterScript = code
+        savePreferences()
+        activeDialog = nil
+        bumpRevision()
+    }
+
+    /// `upstream/src/tsframe.h:1728-1732`: persists drafted `code`, closes dialog, and executes with
+    /// `file: scriptFile.isEmpty ? "code" : scriptFile`.
+    @discardableResult
+    func runLobsterScriptFromEditor(code: String) async throws -> String {
+        lobsterScriptEditorDraft.code = code
+        lobsterScriptEditorDraft.errorMessage = ""
+        settings.lastLobsterScript = code
+        savePreferences()
+
+        let fileArg = lobsterScriptEditorDraft.scriptFile.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveFile = fileArg.isEmpty ? "code" : fileArg
+        activeDialog = nil
+        bumpRevision()
+
+        guard !code.isEmpty else {
+            return ""
+        }
+        do {
+            let res = try await lobsterEngine.runScript(file: effectiveFile, code: code)
+            if !res.isEmpty {
+                statusMessage = res
+            }
+            bumpRevision()
+            return res
+        } catch {
+            statusMessage = error.localizedDescription
+            bumpRevision()
+            throw error
+        }
+    }
+
     /// Cycles active tab across all split panes and tabs in visual display order (`upstream/src/tsframe.h:2244-2249`).
     func cycleTabs(delta: Int) {
         guard documents.count > 1, let active = activeDocument else { return }
@@ -4346,7 +4743,7 @@ final class WorkbenchState: ObservableObject {
             if let firstScript = combined.first {
                 try runBundledOrUserScript(namedOrAt: firstScript)
             } else {
-                activeDialog = .lobsterScriptRunner(initialCode: settings.lastLobsterScript)
+                openLobsterScriptEditor()
             }
             return
         case "SETLANG":
@@ -4423,8 +4820,11 @@ final class WorkbenchState: ObservableObject {
             activeDialog = .colorsPreferences
             return
         case "RESETPERSPECTIVE":
+            // `upstream/src/tsframe.h:1600-1605`
             settings.showToolbar = true
+            settings.showStatusBar = true
             savePreferences()
+            bumpRevision()
             return
         case "AGENTSERVER":
             if agentServerRunning {
@@ -4438,7 +4838,7 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "RUNSCRIPTCODE":
-            activeDialog = .lobsterScriptRunner(initialCode: settings.lastLobsterScript)
+            openLobsterScriptEditor()
             return
         case "RUNSCRIPT", "ADDSCRIPT":
             guard !launchConfig.headless else { return }
@@ -5138,8 +5538,14 @@ final class WorkbenchState: ObservableObject {
     func toggleSettingIfApplicable(_ id: String) -> Bool {
         var didToggle = true
         switch id {
-        case "SHOWTBAR": settings.showToolbar.toggle()
-        case "SHOWSBAR": settings.showStatusBar.toggle()
+        case "SHOWTBAR":
+            // `upstream/src/tsframe.h:1616-1624`: guard toolbar visibility toggle while fullscreen.
+            guard !isFullScreen else { return true }
+            settings.showToolbar.toggle()
+        case "SHOWSBAR":
+            // `upstream/src/tsframe.h:1606-1615`: guard statusbar visibility toggle while fullscreen.
+            guard !isFullScreen else { return true }
+            settings.showStatusBar.toggle()
         case "BOTTOMTABS": settings.bottomTabs.toggle()
         case "CENTERED": settings.viewOptions.centered.toggle()
         case "THINSELC": settings.viewOptions.thin.toggle()
