@@ -204,6 +204,17 @@ public struct TransitionCompositeUniforms: Sendable {
                 g.cardShadowOpacity,
                 g.cardCornerRadius
             )
+        } else if let z = frame.smoothCameraZoom {
+            self.parentHeroRect = .zero
+            self.childContentRect = SIMD4<Float>(
+                Float(z.childContentRect.origin.x),
+                Float(z.childContentRect.origin.y),
+                Float(max(1.0, z.childContentRect.width)),
+                Float(max(1.0, z.childContentRect.height))
+            )
+            self.heroBoxRect = .zero
+            self.gatherMotion = SIMD4<Float>(2.0, 0.0, 0.0, 0.0)
+            self.gatherVisual = SIMD4<Float>(z.unclippedChildMix, 0.0, 0.0, 0.0)
         } else {
             self.parentHeroRect = .zero
             self.childContentRect = .zero
@@ -874,6 +885,59 @@ public enum TreeSheetsMetalShaders {
         return acc;
     }
 
+    static inline float4 renderSmoothCameraZoomFrame(
+        float2 viewPos,
+        constant TransitionCompositeUniforms &u,
+        texture2d<float> parentTex,
+        float4 parentTransform,
+        texture2d<float> childTex,
+        float4 childTransform,
+        sampler s
+    ) {
+        float2 vp = max(float2(1.0), u.viewportAndFlags.xy);
+        float4 acc = float4(u.backdropColor.rgb, 1.0);
+
+        float pScale = max(1e-4, parentTransform.x);
+        float2 pOff = parentTransform.yz;
+        float pOpacity = clamp(parentTransform.w, 0.0, 1.0);
+        if (pOpacity > 0.001) {
+            float2 pSrc = (viewPos - pOff) / pScale;
+            float2 pUV = pSrc / vp;
+            if (pUV.x >= 0.0 && pUV.x <= 1.0 && pUV.y >= 0.0 && pUV.y <= 1.0) {
+                float4 pSample = parentTex.sample(s, pUV);
+                float pEdgeMask = 1.0;
+                if (abs(pScale - 1.0) > 0.001 || length(pOff) > 0.25) {
+                    float2 edgeDist = min(pSrc, vp - pSrc);
+                    pEdgeMask = smoothstep(0.0, 1.0, min(edgeDist.x, edgeDist.y));
+                }
+                float a = pOpacity * pEdgeMask;
+                acc = float4(mix(acc.rgb, pSample.rgb, a), 1.0);
+            }
+        }
+
+        float cScale = max(1e-4, childTransform.x);
+        float2 cOff = childTransform.yz;
+        float cOpacity = clamp(childTransform.w, 0.0, 1.0);
+        if (cOpacity > 0.001) {
+            float2 cSrc = (viewPos - cOff) / cScale;
+            float2 cUV = cSrc / vp;
+            if (cUV.x >= 0.0 && cUV.x <= 1.0 && cUV.y >= 0.0 && cUV.y <= 1.0) {
+                float4 cSample = childTex.sample(s, cUV);
+                float2 cMin = u.childContentRect.xy;
+                float2 cMax = u.childContentRect.xy + u.childContentRect.zw;
+                float2 insideDist = min(cSrc - cMin, cMax - cSrc);
+                float px = 1.0 / max(1.0, u.focusRingStyle.w * cScale);
+                float rectMask = smoothstep(-px, px, min(insideDist.x, insideDist.y));
+                float unclippedMix = clamp(u.gatherVisual.x, 0.0, 1.0);
+                float clipMask = mix(rectMask, 1.0, unclippedMix);
+                float a = cOpacity * clipMask;
+                acc = float4(mix(acc.rgb, cSample.rgb, a), 1.0);
+            }
+        }
+
+        return acc;
+    }
+
     fragment float4 ts_transition_fragment(
         TransitionVaryings in [[stage_in]],
         constant TransitionCompositeUniforms &u [[buffer(0)]],
@@ -889,7 +953,26 @@ public enum TreeSheetsMetalShaders {
         float2 vp = u.viewportAndFlags.xy;
         float4 acc = float4(u.backdropColor.rgb, 1.0);
 
-        if (u.gatherMotion.x > 0.5) {
+        if (u.gatherMotion.x > 1.5) {
+            // Unified 120Hz Smooth Continuous Camera Zoom pass (方案 A):
+            // On Zoom In (`incomingOnTop > 0.5`): outgoing = parent, incoming = child.
+            // On Zoom Out (`incomingOnTop <= 0.5`): incoming = parent, outgoing = child.
+            if (u.viewportAndFlags.w > 0.5) {
+                acc = renderSmoothCameraZoomFrame(
+                    in.viewPos, u,
+                    outgoingTex, u.outgoingTransform,
+                    incomingTex, u.incomingTransform,
+                    layerSampler
+                );
+            } else {
+                acc = renderSmoothCameraZoomFrame(
+                    in.viewPos, u,
+                    incomingTex, u.incomingTransform,
+                    outgoingTex, u.outgoingTransform,
+                    layerSampler
+                );
+            }
+        } else if (u.gatherMotion.x > 0.5) {
             // True Split-Surroundings Spatial Gather & Disperse pass:
             // On Zoom In (`incomingOnTop > 0.5`): outgoing = parent, incoming = child.
             // On Zoom Out (`incomingOnTop <= 0.5`): incoming = parent, outgoing = child.

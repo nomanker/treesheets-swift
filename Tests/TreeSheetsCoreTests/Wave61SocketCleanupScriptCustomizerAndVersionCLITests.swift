@@ -391,7 +391,7 @@ final class Wave61SocketCleanupScriptCustomizerAndVersionCLITests: XCTestCase {
         XCTAssertEqual(updatedScript["version"] as? String, "2.4.0")
 
         // Confirm `spatialGather` remains #1 default!
-        XCTAssertEqual(updatedState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(updatedState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // Verify on-disk `.tsplugin.json` preserves `kind`, `id`, `scriptFile`, `x-customScriptMeta`
         let diskData = try Data(contentsOf: manifestURL)
@@ -533,7 +533,7 @@ final class Wave61SocketCleanupScriptCustomizerAndVersionCLITests: XCTestCase {
         XCTAssertEqual(twDialog["versionLabel"] as? String, "版本")
 
         // Verify `spatialGather` remains #1 default throughout
-        XCTAssertEqual(twPluginsState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(twPluginsState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         capturedStderr = session.stopAndReadStderr()
         XCTAssertFalse(

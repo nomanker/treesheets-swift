@@ -196,8 +196,8 @@ struct WorkbenchSettings: Codable, Equatable, Sendable {
     var filterUnion: Bool = false
     var defaultJPEG: Bool = false
     var flatCopy: Bool = false
-    /// Active `HierarchyTransitionPlugin` ID (`"spatialGather"`, `"heroZoom"`, `"spatialDepth"`, `"crossfade"`, `"none"`, or custom plugin ID).
-    var hierarchyTransitionPluginID: String = SpatialGatherTransitionPlugin.pluginID
+    /// Active `HierarchyTransitionPlugin` ID (`"smoothCameraZoom"`, `"spatialGather"`, `"heroZoom"`, `"spatialDepth"`, `"radialIris"`, `"crossfade"`, `"none"`, or custom plugin ID).
+    var hierarchyTransitionPluginID: String = SmoothCameraZoomTransitionPlugin.pluginID
     /// Duration scale multiplier for hierarchy transitions (clamped to `0.4...2.5`;
     /// `0.65` = Fast, `1.0` = Smooth default, `1.45` = Cinematic).
     var hierarchyTransitionDurationScale: Double = HierarchyTransitionSpeedPreset.defaultDurationScale
@@ -3619,7 +3619,7 @@ final class WorkbenchState: ObservableObject {
             settings.disabledScriptPluginIDs.remove(trimmedID)
         }
         if pluginKind == .transition && settings.hierarchyTransitionPluginID == trimmedID {
-            settings.hierarchyTransitionPluginID = SpatialGatherTransitionPlugin.pluginID
+            settings.hierarchyTransitionPluginID = SmoothCameraZoomTransitionPlugin.pluginID
         }
 
         pluginDirectoryWatcher?.refreshBaseline()
@@ -3783,7 +3783,7 @@ final class WorkbenchState: ObservableObject {
         lastPluginLoadErrors = unified.errors
         pluginShaderErrorsByID = unified.shaderErrorsByPluginID
         if !HierarchyTransitionRegistry.shared.contains(id: settings.hierarchyTransitionPluginID) {
-            settings.hierarchyTransitionPluginID = SpatialGatherTransitionPlugin.pluginID
+            settings.hierarchyTransitionPluginID = SmoothCameraZoomTransitionPlugin.pluginID
         }
         _ = clearAllCustomTransitionPipelineCaches()
         rebuildMenus?()

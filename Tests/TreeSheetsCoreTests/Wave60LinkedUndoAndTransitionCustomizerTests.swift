@@ -438,7 +438,7 @@ final class Wave60LinkedUndoAndTransitionCustomizerTests: XCTestCase {
         // Switch to English and confirm `spatialGather` is #1 default transition
         _ = try session.command("setLanguage", args: ["lang": "en"])
         let initial = try session.inspect()
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // 3A. Duplicate built-in `radialIris` -> `radialIris-custom`
         let dupState = try session.command("duplicateBuiltInPlugin", args: [
@@ -476,7 +476,7 @@ final class Wave60LinkedUndoAndTransitionCustomizerTests: XCTestCase {
             "Updated transition settings for Wave60 Halo Pulse."
         )
         // Confirm `spatialGather` stays #1 default!
-        XCTAssertEqual(updatedState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(updatedState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
         // Confirm 0 Metal shader errors and 0 plugin load errors!
         let shaderErrors = (updatedState["pluginShaderErrors"] as? [String: String]) ?? [:]
         XCTAssertTrue(shaderErrors.isEmpty, "Expected 0 Metal shader errors after customizer save, got: \(shaderErrors)")
@@ -661,7 +661,7 @@ final class Wave60LinkedUndoAndTransitionCustomizerTests: XCTestCase {
         XCTAssertEqual(twDialog["respectReduceMotionLabel"] as? String, "遵循減少動態效果")
 
         // Verify `spatialGather` remains #1 default throughout
-        XCTAssertEqual(twPluginsState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(twPluginsState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         capturedStderr = session.stopAndReadStderr()
         XCTAssertFalse(

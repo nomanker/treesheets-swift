@@ -225,7 +225,7 @@ final class Wave47MinimapPluginShortcutsAndGraphHygieneTests: XCTestCase {
 
             let zeroDocState = try session1.command("getState")
             XCTAssertEqual(zeroDocState["openCount"] as? Int, 0)
-            XCTAssertEqual(zeroDocState["hierarchyTransitionPluginID"] as? String, "spatialGather", "Spatial Gather must remain the #1 default transition plugin")
+            XCTAssertEqual(zeroDocState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom", "Spatial Gather must remain the #1 default transition plugin")
             XCTAssertEqual(zeroDocState["showSpatialMinimap"] as? Bool, true)
             XCTAssertEqual(zeroDocState["checkedSHOWMINIMAP"] as? Bool, true)
 

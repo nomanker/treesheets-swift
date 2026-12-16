@@ -251,7 +251,7 @@ final class Wave45TransitionPreviewAndManifestTrackingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         // 1. SpatialGather remains #1 default and built-ins never report a user manifest URL
-        XCTAssertEqual(registry.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(registry.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
         for builtInID in HierarchyTransitionRegistry.builtInPluginIDs {
             XCTAssertNil(registry.userPluginManifestURL(for: builtInID))
             XCTAssertNil(HierarchyTransitionPluginLoader.userPluginManifestURL(for: builtInID, in: registry))
@@ -318,7 +318,7 @@ final class Wave45TransitionPreviewAndManifestTrackingTests: XCTestCase {
         registry.unregisterUserPlugins()
         XCTAssertNil(registry.userPluginManifestURL(for: "wave45Beta"))
         XCTAssertEqual(registry.loadedUserPluginIDs, [])
-        XCTAssertEqual(registry.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(registry.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
         XCTAssertEqual(registry.allPlugins.count, HierarchyTransitionRegistry.builtInPluginIDs.count)
     }
 }

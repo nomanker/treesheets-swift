@@ -230,8 +230,8 @@ final class Wave44PluginWatcherImporterAndFontParityTests: XCTestCase {
 
         let initial = try session.command("lang:en")
         let initialTransitionIDs = try XCTUnwrap(initial["transitionPluginIDs"] as? [String])
-        XCTAssertEqual(initialTransitionIDs.first, "spatialGather", "SpatialGatherTransitionPlugin must remain #1 default")
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(initialTransitionIDs.first, "smoothCameraZoom", "SpatialGatherTransitionPlugin must remain #1 default")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
         XCTAssertEqual(initial["pluginWatcherRunning"] as? Bool, false, "Watcher must stay disabled by default in headless tests")
 
         // Verify INSTALLPLUGIN is wired in both View > Hierarchy Transition and Script menus

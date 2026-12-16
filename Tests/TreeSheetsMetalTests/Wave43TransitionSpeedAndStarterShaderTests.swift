@@ -76,7 +76,7 @@ final class Wave43TransitionSpeedAndStarterShaderTests: XCTestCase {
 
         // Default `CanvasHostConfiguration` keeps `spatialGather` #1 and `1.0` scale
         let defaultCfg = CanvasHostConfiguration()
-        XCTAssertEqual(defaultCfg.hierarchyTransitionPluginID, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(defaultCfg.hierarchyTransitionPluginID, SmoothCameraZoomTransitionPlugin.pluginID)
         XCTAssertEqual(defaultCfg.hierarchyTransitionDurationScale, 1.0, accuracy: 0.0001)
 
         // Verify Fast (0.65x), Smooth (1.0x), Cinematic (1.45x), and clamped extremes scale BOTH
@@ -117,14 +117,12 @@ final class Wave43TransitionSpeedAndStarterShaderTests: XCTestCase {
             )
 
             let active = try XCTUnwrap(controller.activeHierarchyTransition)
-            let pulse = try XCTUnwrap(controller.landingPulse)
             let expectedDuration = baseDuration * tc.expectedScale
 
             XCTAssertEqual(active.pluginID, SpatialGatherTransitionPlugin.pluginID)
             XCTAssertEqual(active.direction, .zoomOut)
             XCTAssertEqual(active.duration, expectedDuration, accuracy: 0.0001)
-            XCTAssertEqual(pulse.cellPath, [1])
-            XCTAssertEqual(pulse.startTime, t0 + expectedDuration * 0.72, accuracy: 0.0001)
+            XCTAssertNil(controller.landingPulse, "Highlight 3 disables the blinking blue landingPulse overlay on Zoom Out")
         }
     }
 
@@ -266,7 +264,7 @@ final class Wave43TransitionSpeedAndStarterShaderTests: XCTestCase {
         let report = HierarchyTransitionPluginLoader.reload(from: pluginsDir, into: registry)
         XCTAssertEqual(report.errors, [], "Transition loader must skip kind:theme cleanly with 0 errors")
         XCTAssertEqual(report.loadedIDs, ["starterRipple"])
-        XCTAssertEqual(registry.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(registry.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
         XCTAssertNotNil(registry.plugin(for: "starterRipple").customFragmentShaderSource)
     }
 }

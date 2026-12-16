@@ -317,7 +317,7 @@ final class Wave52ScrollHoverGesturesAndShaderValidationTests: XCTestCase {
         defer { TreeSheetsMetalShaders.clearCustomTransitionShaderValidationCache() }
 
         // Confirm SpatialGatherTransitionPlugin stays #1 default transition plugin.
-        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         // 1. Built-in RadialIris & Starter Ripple shaders must validate cleanly (return nil).
         XCTAssertNil(

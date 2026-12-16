@@ -341,8 +341,8 @@ final class Wave58PluginPackRestoreAndHTMLAnchorTests: XCTestCase {
 
         // Verify Spatial Gather & Disperse remains the #1 default transition plugin
         let initialState = try session.inspect()
-        XCTAssertEqual(initialState["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((initialState["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(initialState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((initialState["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
         XCTAssertEqual(initialState["userPluginCount"] as? Int, 0)
 
         // A. Scaffold 3 user plugins: `.metal` transition, `.lobster` script, `.theme` color palette
@@ -367,7 +367,7 @@ final class Wave58PluginPackRestoreAndHTMLAnchorTests: XCTestCase {
         XCTAssertEqual(afterScaffold["userPluginCount"] as? Int, 3)
         XCTAssertEqual((afterScaffold["pluginShaderErrors"] as? [String: String])?.count ?? 0, 0)
         XCTAssertEqual((afterScaffold["pluginDiagnostics"] as? [String])?.count ?? 0, 0)
-        XCTAssertEqual((afterScaffold["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual((afterScaffold["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
 
         // B. Export full user-plugin pack via Wave 57 `exportAllUserPlugins`
         let backupZipURL = tempDir.appendingPathComponent("treesheets-plugins-backup.zip")
@@ -385,7 +385,7 @@ final class Wave58PluginPackRestoreAndHTMLAnchorTests: XCTestCase {
         XCTAssertEqual((afterUninstall["loadedUserTransitionPlugins"] as? [String]) ?? ["x"], [])
         XCTAssertEqual((afterUninstall["scriptPlugins"] as? [[String: Any]])?.count, 0)
         XCTAssertEqual((afterUninstall["loadedUserThemePlugins"] as? [String]) ?? ["x"], [])
-        XCTAssertEqual(afterUninstall["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(afterUninstall["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // Verify localized `Restore Backup…` UI button label in Plugins Manager sheet across en / zh_CN / zh_TW
         let enMgr = try session.command("runCommand", args: ["id": "MANAGEPLUGINS"])
@@ -412,8 +412,8 @@ final class Wave58PluginPackRestoreAndHTMLAnchorTests: XCTestCase {
         XCTAssertEqual(restoredEN["userPluginCount"] as? Int, 3)
         XCTAssertEqual((restoredEN["pluginShaderErrors"] as? [String: String])?.count ?? 0, 0, "Restored .metal shader must compile with 0 errors")
         XCTAssertEqual((restoredEN["pluginDiagnostics"] as? [String])?.count ?? 0, 0)
-        XCTAssertEqual(restoredEN["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((restoredEN["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(restoredEN["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((restoredEN["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
         XCTAssertEqual(restoredEN["loadedUserTransitionPlugins"] as? [String], ["wave58-aurora"])
         XCTAssertEqual(restoredEN["loadedUserThemePlugins"] as? [String], ["wave58-ocean"])
         let restoredScripts = try XCTUnwrap(restoredEN["scriptPlugins"] as? [[String: Any]])

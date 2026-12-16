@@ -558,8 +558,8 @@ final class Wave55TextModeQuickJumpTagsAndDiagnosticsCopyTests: XCTestCase {
 
         _ = try session.command("runCommand", args: ["id": "lang:en"])
         let initial = try session.inspect()
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((initial["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((initial["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
 
         let pluginsDirPath = try XCTUnwrap(initial["pluginsDirectory"] as? String)
         let pluginsDir = URL(fileURLWithPath: pluginsDirPath, isDirectory: true)
@@ -593,8 +593,8 @@ final class Wave55TextModeQuickJumpTagsAndDiagnosticsCopyTests: XCTestCase {
         // Reload plugins -> verify diagnostics populated and spatialGather stays #1 default
         _ = try session.command("runCommand", args: ["id": "RELOADPLUGINS"])
         let afterReload = try session.inspect()
-        XCTAssertEqual(afterReload["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((afterReload["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(afterReload["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((afterReload["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
 
         let diagnostics = (afterReload["pluginDiagnostics"] as? [String]) ?? []
         XCTAssertFalse(diagnostics.isEmpty, "Expected broken .metal diagnostic after RELOADPLUGINS")
@@ -616,7 +616,7 @@ final class Wave55TextModeQuickJumpTagsAndDiagnosticsCopyTests: XCTestCase {
         XCTAssertEqual(copiedEN["copiedCount"] as? Int, diagnostics.count)
         XCTAssertEqual(copiedEN["pasteboardText"] as? String, expectedReport)
         XCTAssertEqual(copiedEN["statusMessage"] as? String, "Plugin diagnostics copied to clipboard.")
-        XCTAssertEqual(copiedEN["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(copiedEN["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // Verify zh_CN localization
         _ = try session.command("runCommand", args: ["id": "lang:zh_CN"])

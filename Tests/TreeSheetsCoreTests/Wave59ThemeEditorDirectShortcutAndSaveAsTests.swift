@@ -249,7 +249,7 @@ final class Wave59ThemeEditorDirectShortcutAndSaveAsTests: XCTestCase {
         // Verify spatialGather stays #1 default transition & switch to English for deterministic assertions
         _ = try session.command("setLanguage", args: ["lang": "en"])
         let initial = try session.inspect()
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // 1A. Duplicate built-in `warmPaper` -> `warmPaper-custom`
         let dupState = try session.command("duplicateBuiltInPlugin", args: [
@@ -402,7 +402,7 @@ final class Wave59ThemeEditorDirectShortcutAndSaveAsTests: XCTestCase {
         XCTAssertEqual(twDialog["assignShortcutLabel"] as? String, "指派快捷鍵…")
 
         // Verify spatialGather remains #1 default throughout
-        XCTAssertEqual(twPluginsState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(twPluginsState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         capturedStderr = session.stopAndReadStderr()
         XCTAssertFalse(
@@ -539,7 +539,7 @@ final class Wave59ThemeEditorDirectShortcutAndSaveAsTests: XCTestCase {
         XCTAssertEqual(plainAgainDlg["selectedCommandID"] as? String, "NEW")
 
         // Keep `spatialGather` #1 default untouched
-        XCTAssertEqual(plainAgain["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(plainAgain["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         capturedStderr = session.stopAndReadStderr()
         XCTAssertFalse(

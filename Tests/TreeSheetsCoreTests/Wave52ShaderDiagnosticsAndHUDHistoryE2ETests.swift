@@ -219,7 +219,7 @@ final class Wave52ShaderDiagnosticsAndHUDHistoryE2ETests: XCTestCase {
 
         _ = try session.command("openFile", args: ["path": sheetURL.path])
         let initial = try session.inspect()
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
         let pluginsDirPath = try XCTUnwrap(initial["pluginsDirectory"] as? String)
         let pluginsDir = URL(fileURLWithPath: pluginsDirPath, isDirectory: true)
 
@@ -257,8 +257,8 @@ final class Wave52ShaderDiagnosticsAndHUDHistoryE2ETests: XCTestCase {
 
         XCTAssertEqual(
             afterBrokenReload["hierarchyTransitionPluginID"] as? String,
-            "spatialGather",
-            "SpatialGather must remain the #1 default transition plugin"
+            "smoothCameraZoom",
+            "SmoothCameraZoom must remain the #1 default transition plugin"
         )
         let loadedUsers = (afterBrokenReload["loadedUserTransitionPlugins"] as? [String]) ?? []
         XCTAssertTrue(loadedUsers.contains("wave52BrokenMetal"), "Broken shader plugin must remain registered with zero-crash fallback")

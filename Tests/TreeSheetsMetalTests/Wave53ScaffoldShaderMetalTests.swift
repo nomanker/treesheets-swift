@@ -13,7 +13,7 @@ final class Wave53ScaffoldShaderMetalTests: XCTestCase {
         // Built-in IDs alias stays in sync and protects spatialGather as #1 default
         XCTAssertEqual(HierarchyTransitionRegistry.builtInIDs, HierarchyTransitionRegistry.builtInPluginIDs)
         XCTAssertTrue(HierarchyTransitionRegistry.builtInIDs.contains(SpatialGatherTransitionPlugin.pluginID))
-        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         // Direct validation via Wave 52's validator must return nil (0 compile errors)
         TreeSheetsMetalShaders.clearCustomTransitionShaderValidationCache()

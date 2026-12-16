@@ -438,8 +438,8 @@ final class Wave50QuickJumpPaletteAndHardeningTests: XCTestCase {
 
         // Confirm SpatialGatherTransitionPlugin stays #1 default transition plugin
         let bootState = try session.command("getState")
-        XCTAssertEqual(bootState["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((bootState["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(bootState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((bootState["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
 
         _ = try session.command("runCommand", args: ["id": "lang:en"])
         _ = try session.command("openFile", args: ["path": jumpURL.path])

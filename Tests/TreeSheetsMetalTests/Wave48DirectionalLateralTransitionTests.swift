@@ -99,7 +99,7 @@ final class Wave48DirectionalLateralTransitionTests: XCTestCase {
 
     func testDirectionalLateralRightLeftDownUpAndExactBoundaryIdentity() {
         // Confirm SpatialGatherTransitionPlugin stays #1 default plugin everywhere
-        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         let viewport = CGSize(width: 800, height: 600)
         let rect = CGRect(x: 60, y: 40, width: 680, height: 520)

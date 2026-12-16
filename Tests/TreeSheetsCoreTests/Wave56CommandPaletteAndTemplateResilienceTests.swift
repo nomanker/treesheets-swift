@@ -243,8 +243,8 @@ final class Wave56CommandPaletteAndTemplateResilienceTests: XCTestCase {
 
         _ = try session.command("runCommand", args: ["id": "lang:en"])
         let initial = try session.inspect()
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((initial["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((initial["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
 
         // 1A. Programmatic zero-collision audit across defaultShortcuts & full menu bar + CUSTKEY exposure
         let scAudit = try session.command("testShortcutEngine", args: [
@@ -431,7 +431,7 @@ final class Wave56CommandPaletteAndTemplateResilienceTests: XCTestCase {
         let execHero = try session.command("executeQuickJumpEntry", args: ["query": ">hero", "commandID": "transition:heroZoom"])
         XCTAssertEqual(execHero["executed"] as? Bool, true)
         XCTAssertEqual(execHero["hierarchyTransitionPluginID"] as? String, "heroZoom")
-        XCTAssertEqual((execHero["transitionPluginIDs"] as? [String])?.first, "spatialGather", "spatialGather must remain #1 in registry")
+        XCTAssertEqual((execHero["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom", "spatialGather must remain #1 in registry")
 
         let execSpatial = try session.command("executeQuickJumpEntry", args: ["query": ">spatial", "commandID": "transition:spatialGather"])
         XCTAssertEqual(execSpatial["executed"] as? Bool, true)

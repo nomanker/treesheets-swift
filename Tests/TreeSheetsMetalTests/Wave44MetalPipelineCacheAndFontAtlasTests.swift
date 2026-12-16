@@ -33,7 +33,7 @@ final class Wave44MetalPipelineCacheAndFontAtlasTests: XCTestCase {
         }
 
         // SpatialGatherTransitionPlugin stays #1 default everywhere
-        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         let renderer = try TreeSheetsMetalRenderer(device: device)
         XCTAssertEqual(renderer.cachedCustomTransitionPipelineCount, 0)

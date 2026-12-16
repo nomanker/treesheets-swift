@@ -89,7 +89,7 @@ final class Wave41PluginLoaderAndRadialIrisTests: XCTestCase {
         let emptyReport = HierarchyTransitionPluginLoader.reload(from: pluginsDir, into: registry)
         XCTAssertEqual(emptyReport.loadedIDs, [])
         XCTAssertEqual(emptyReport.errors, [])
-        XCTAssertEqual(registry.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(registry.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
 
@@ -158,7 +158,7 @@ final class Wave41PluginLoaderAndRadialIrisTests: XCTestCase {
         XCTAssertEqual(report1.errors, [])
         XCTAssertEqual(Set(report1.loadedIDs), Set(["myRadialZoom", "subOneSlide", "subTwoPreset"]))
         XCTAssertEqual(registry.loadedUserPluginIDs.count, 3)
-        XCTAssertEqual(registry.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID, "spatialGather must remain #1 default")
+        XCTAssertEqual(registry.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID, "spatialGather must remain #1 default")
 
         let loadedRadial = registry.plugin(for: "myRadialZoom")
         XCTAssertEqual(loadedRadial.displayName, "My Radial Zoom")
@@ -200,7 +200,7 @@ final class Wave41PluginLoaderAndRadialIrisTests: XCTestCase {
         XCTAssertEqual(report3.errors, [])
         XCTAssertEqual(
             registry.allPlugins.map(\.id),
-            ["spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"]
+            ["smoothCameraZoom", "spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"]
         )
     }
 
@@ -218,7 +218,7 @@ final class Wave41PluginLoaderAndRadialIrisTests: XCTestCase {
         try Self.sampleCustomShaderMSL.write(to: outsideShader, atomically: true, encoding: .utf8)
 
         // 1. Attempt to overwrite every built-in ID
-        for builtInID in ["spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"] {
+        for builtInID in ["smoothCameraZoom", "spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"] {
             let evil = """
             {
               "id": "\(builtInID)",
@@ -322,7 +322,7 @@ final class Wave41PluginLoaderAndRadialIrisTests: XCTestCase {
         let report = HierarchyTransitionPluginLoader.reload(from: pluginsDir, into: registry)
 
         XCTAssertEqual(report.loadedIDs, ["goodSurvivor"])
-        XCTAssertEqual(report.errors.count, 11, "Expected 6 built-in rejections + 3 traversal rejections + 1 malformed JSON + 1 missing shader")
+        XCTAssertEqual(report.errors.count, 12, "Expected 7 built-in rejections + 3 traversal rejections + 1 malformed JSON + 1 missing shader")
         XCTAssertTrue(report.errors.contains { $0.contains("reserved for a built-in") })
         XCTAssertTrue(report.errors.contains { $0.contains("path traversal rejected") })
         XCTAssertTrue(report.errors.contains { $0.contains("malformed JSON") })
@@ -353,7 +353,7 @@ final class Wave41PluginLoaderAndRadialIrisTests: XCTestCase {
         let registry = HierarchyTransitionRegistry()
         XCTAssertEqual(
             registry.allPlugins.map(\.id),
-            ["spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"]
+            ["smoothCameraZoom", "spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"]
         )
 
         // Compile & cache runtime MSL pipeline on real Metal GPU

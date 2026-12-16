@@ -435,8 +435,8 @@ final class Wave51ViewHistoryAndZoomedExportsTests: XCTestCase {
 
         // Verify SpatialGatherTransitionPlugin remains #1 default plugin
         let initialState = try session.inspect()
-        XCTAssertEqual(initialState["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((initialState["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(initialState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((initialState["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
         XCTAssertEqual(initialState["canNavigateViewBack"] as? Bool, false)
         XCTAssertEqual(initialState["canNavigateViewForward"] as? Bool, false)
         XCTAssertEqual(initialState["viewHistoryBackCount"] as? Int, 0)

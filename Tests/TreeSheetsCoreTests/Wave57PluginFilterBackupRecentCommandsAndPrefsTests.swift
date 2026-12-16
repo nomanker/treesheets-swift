@@ -270,8 +270,8 @@ final class Wave57PluginFilterBackupRecentCommandsAndPrefsTests: XCTestCase {
 
         _ = try session.command("runCommand", args: ["id": "lang:en"])
         let initial = try session.inspect()
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((initial["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((initial["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
         XCTAssertEqual(initial["userPluginCount"] as? Int, 0)
 
         // 1A. Empty-plugin guard: create plugins/ with README.txt, .DS_Store, and an escaping symlink (0 real plugins)
@@ -386,7 +386,7 @@ final class Wave57PluginFilterBackupRecentCommandsAndPrefsTests: XCTestCase {
         let reloaded = try session.command("runCommand", args: ["id": "RELOADPLUGINS"])
         XCTAssertEqual(reloaded["userPluginCount"] as? Int, 3)
         XCTAssertEqual((reloaded["pluginDiagnostics"] as? [String])?.count, 0)
-        XCTAssertEqual((reloaded["transitionPluginIDs"] as? [String])?.first, "spatialGather", "spatialGather must remain #1 default")
+        XCTAssertEqual((reloaded["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom", "spatialGather must remain #1 default")
 
         // 1C. Verify kind filter pills & localization across en, zh_CN, zh_TW
         let enFilterAll = try session.command("filterPluginManager", args: ["category": "all", "query": ""])
@@ -483,7 +483,7 @@ final class Wave57PluginFilterBackupRecentCommandsAndPrefsTests: XCTestCase {
         let fixedCats = try XCTUnwrap(fixedFilter["visibleCategories"] as? [[String: Any]])
         XCTAssertEqual(fixedCats.map { $0["id"] as? String }, ["all", "transitions", "scripts", "themes"])
         XCTAssertTrue(((fixedFilter["transitionIDs"] as? [String]) ?? []).contains("spatialGather"))
-        XCTAssertEqual((fixedFilter["transitionIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual((fixedFilter["transitionIDs"] as? [String])?.first, "smoothCameraZoom")
 
         capturedStderr = session.stopAndReadStderr()
         XCTAssertFalse(capturedStderr.contains("AttributeGraph"), "Unexpected AttributeGraph warning:\n\(capturedStderr)")
@@ -522,8 +522,8 @@ final class Wave57PluginFilterBackupRecentCommandsAndPrefsTests: XCTestCase {
 
         _ = try session1.command("runCommand", args: ["id": "lang:en"])
         let initState = try session1.inspect()
-        XCTAssertEqual(initState["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((initState["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(initState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((initState["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
         XCTAssertEqual((initState["recentCommandIDs"] as? [String])?.count, 0)
 
         // Execute 2 distinct commands via `executeQuickJumpEntry`: TRANSPOSE then ZOOMIN
@@ -587,8 +587,8 @@ final class Wave57PluginFilterBackupRecentCommandsAndPrefsTests: XCTestCase {
         }
         let relaunchedState = try session2.inspect()
         XCTAssertEqual(relaunchedState["recentCommandIDs"] as? [String], ["TRANSPOSE", "ZOOMIN"])
-        XCTAssertEqual(relaunchedState["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((relaunchedState["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(relaunchedState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((relaunchedState["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
 
         _ = try session2.command("selectCell", args: ["path": [0]])
         let afterRestartCmds = try session2.command("quickJumpEntries", args: ["query": ">"])

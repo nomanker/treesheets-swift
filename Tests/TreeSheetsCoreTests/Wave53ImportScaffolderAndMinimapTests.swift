@@ -388,7 +388,7 @@ final class Wave53ImportScaffolderAndMinimapTests: XCTestCase {
         _ = try session.command("setLanguage", args: ["lang": "en"])
         _ = try session.command("openFile", args: ["path": sheetURL.path])
         let initial = try session.inspect()
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
         let pluginsDir = URL(fileURLWithPath: try XCTUnwrap(initial["pluginsDirectory"] as? String), isDirectory: true)
 
         // 2A. Test `sanitizedPluginID(from:)` normalization
@@ -427,7 +427,7 @@ final class Wave53ImportScaffolderAndMinimapTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: transShader.path))
         XCTAssertEqual(transDir.deletingLastPathComponent().standardizedFileURL.path, pluginsDir.standardizedFileURL.path)
 
-        XCTAssertEqual(transitionResp["hierarchyTransitionPluginID"] as? String, "spatialGather", "Creating a transition must NOT replace spatialGather default unless activateImmediately == true")
+        XCTAssertEqual(transitionResp["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom", "Creating a transition must NOT replace spatialGather default unless activateImmediately == true")
         let loadedTransitions = (transitionResp["loadedUserTransitionPlugins"] as? [String]) ?? []
         XCTAssertTrue(loadedTransitions.contains("my-pulse-glow"))
         let shaderErrors = (transitionResp["pluginShaderErrors"] as? [String: String]) ?? [:]
@@ -488,7 +488,7 @@ final class Wave53ImportScaffolderAndMinimapTests: XCTestCase {
         ])
         XCTAssertEqual(immediateTransResp["hierarchyTransitionPluginID"] as? String, "instant-halo")
         _ = try session.command("uninstallUserPlugin", args: ["kind": "transition", "id": "instant-halo"])
-        XCTAssertEqual((try session.inspect())["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual((try session.inspect())["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // 2E. Strict rejection tests: built-in IDs, duplicate user IDs (across kinds), empty name, path traversal
         let dirContentsBeforeRejections = Set((try FileManager.default.contentsOfDirectory(atPath: pluginsDir.path)).sorted())
@@ -552,7 +552,7 @@ final class Wave53ImportScaffolderAndMinimapTests: XCTestCase {
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: transDir.path))
         let afterUninstall = try session.inspect()
-        XCTAssertEqual(afterUninstall["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(afterUninstall["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
         XCTAssertEqual((afterUninstall["loadedUserTransitionPlugins"] as? [String]) ?? [], [])
         XCTAssertEqual((afterUninstall["scriptPlugins"] as? [[String: Any]])?.count, 0)
         XCTAssertEqual((afterUninstall["loadedUserThemePlugins"] as? [String]) ?? [], [])

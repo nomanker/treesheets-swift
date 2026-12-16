@@ -328,7 +328,7 @@ final class Wave54TimedLoadAndPluginForkEditE2ETests: XCTestCase {
         _ = try session.command("setLanguage", args: ["lang": "en"])
 
         let initial = try session.inspect()
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather", "spatialGather must remain #1 default")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom", "spatialGather must remain #1 default")
         let pluginsDirPath = try XCTUnwrap(initial["pluginsDirectory"] as? String)
         let pluginsDirPrefix = pluginsDirPath.hasSuffix("/") ? pluginsDirPath : pluginsDirPath + "/"
 
@@ -390,11 +390,11 @@ final class Wave54TimedLoadAndPluginForkEditE2ETests: XCTestCase {
         let shaderErrors1 = (dupTrans1["pluginShaderErrors"] as? [String: String]) ?? [:]
         XCTAssertNil(shaderErrors1["radialIris-custom"], "Live loader must report 0 shader errors for radialIris-custom")
 
-        // `spatialGather` MUST remain #1 active default!
+        // `smoothCameraZoom` MUST remain #1 active default!
         XCTAssertEqual(
             dupTrans1["hierarchyTransitionPluginID"] as? String,
-            "spatialGather",
-            "Duplicating radialIris must NOT overwrite spatialGather default"
+            "smoothCameraZoom",
+            "Duplicating radialIris must NOT overwrite smoothCameraZoom default"
         )
 
         // Verify `primaryEditableFileURL` for `.transition` resolves to `.metal` strictly inside `plugins/`
@@ -413,14 +413,14 @@ final class Wave54TimedLoadAndPluginForkEditE2ETests: XCTestCase {
         let dupTrans2Info = try XCTUnwrap(dupTrans2["duplicatedPlugin"] as? [String: Any])
         XCTAssertEqual(dupTrans2Info["id"] as? String, "radialIris-custom-2")
         XCTAssertTrue(dupTrans2Info["directShaderValidationError"] is NSNull)
-        XCTAssertEqual(dupTrans2["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(dupTrans2["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // Also duplicate built-in `spatialGather` -> `spatialGather-custom`, 0 shader errors, default stays `spatialGather`
         let dupGather = try session.command("duplicateBuiltInPlugin", args: ["kind": "transition", "sourceID": "spatialGather"])
         let dupGatherInfo = try XCTUnwrap(dupGather["duplicatedPlugin"] as? [String: Any])
         XCTAssertEqual(dupGatherInfo["id"] as? String, "spatialGather-custom")
         XCTAssertTrue(dupGatherInfo["directShaderValidationError"] is NSNull)
-        XCTAssertEqual(dupGather["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(dupGather["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // 2D. User `.script` plugin -> `primaryEditableFileURL` resolves to `.lobster` inside `plugins/`
         let createdScript = try session.command("createUserPlugin", args: [
@@ -472,7 +472,7 @@ final class Wave54TimedLoadAndPluginForkEditE2ETests: XCTestCase {
 
         // Verify `spatialGather` remained #1 active default throughout the entire session!
         let finalState = try session.inspect()
-        XCTAssertEqual(finalState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(finalState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         capturedStderr = session.stopAndReadStderr()
         XCTAssertFalse(

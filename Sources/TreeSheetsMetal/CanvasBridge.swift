@@ -55,7 +55,7 @@ public struct CanvasHostConfiguration: Equatable {
     public var defaultColumnWidth: Int
     public var isFocusedPane: Bool
     public var revisionToken: Int
-    /// Active `HierarchyTransitionPlugin` identifier (default: `"spatialGather"`).
+    /// Active `HierarchyTransitionPlugin` identifier (default: `"smoothCameraZoom"`).
     public var hierarchyTransitionPluginID: String
     /// Duration scale multiplier applied to `plugin.defaultDuration` (clamped safely to `0.4...2.5`;
     /// `0.65` = Fast, `1.0` = Smooth default, `1.45` = Cinematic).
@@ -73,7 +73,7 @@ public struct CanvasHostConfiguration: Equatable {
         defaultColumnWidth: Int = 80,
         isFocusedPane: Bool = true,
         revisionToken: Int = 0,
-        hierarchyTransitionPluginID: String = SpatialGatherTransitionPlugin.pluginID,
+        hierarchyTransitionPluginID: String = SmoothCameraZoomTransitionPlugin.pluginID,
         hierarchyTransitionDurationScale: Double = HierarchyTransitionSpeedPreset.defaultDurationScale,
         animationsEnabled: Bool = true
     ) {

@@ -114,7 +114,7 @@ struct WorkbenchDialogSheetView: View {
     @State private var editingTransitionPluginID: String? = nil
     @State private var transitionEditDisplayName: String = ""
     @State private var transitionEditDuration: Double = 0.30
-    @State private var transitionEditBasePreset: String = SpatialGatherTransitionPlugin.pluginID
+    @State private var transitionEditBasePreset: String = SmoothCameraZoomTransitionPlugin.pluginID
     @State private var transitionEditRespectsReduceMotion: Bool = true
     @State private var transitionEditError: String = ""
     @State private var showTransitionShaderEditor: Bool = false
@@ -3172,8 +3172,8 @@ struct WorkbenchDialogSheetView: View {
             min(TransitionPluginEditor.maxDuration, plugin.defaultDuration)
         )
         transitionEditDuration = (clampedDuration * 100.0).rounded() / 100.0
-        let rawBasePreset = (plugin as? CustomMetalTransitionPlugin)?.basePlugin.id ?? SpatialGatherTransitionPlugin.pluginID
-        transitionEditBasePreset = TransitionPluginEditor.normalizeBasePreset(rawBasePreset) ?? SpatialGatherTransitionPlugin.pluginID
+        let rawBasePreset = (plugin as? CustomMetalTransitionPlugin)?.basePlugin.id ?? SmoothCameraZoomTransitionPlugin.pluginID
+        transitionEditBasePreset = TransitionPluginEditor.normalizeBasePreset(rawBasePreset) ?? SmoothCameraZoomTransitionPlugin.pluginID
         transitionEditRespectsReduceMotion = plugin.respectsReduceMotionByFallingBackToCrossfade
     }
 

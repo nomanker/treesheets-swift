@@ -255,7 +255,7 @@ final class Wave62InAppPluginStudioAndHelpCLITests: XCTestCase {
         let forkedDisplayName = try XCTUnwrap(duplicated["displayName"] as? String)
         let shaderAssetPath = try XCTUnwrap(duplicated["assetPath"] as? String)
         XCTAssertTrue(forkedID.hasPrefix("radialIris-custom"))
-        XCTAssertEqual(dupState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(dupState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // 1B. Read `.metal` source via `readUserTransitionShaderSource`
         let readState = try session.command("readUserTransitionShaderSource", args: ["id": forkedID])
@@ -279,7 +279,7 @@ final class Wave62InAppPluginStudioAndHelpCLITests: XCTestCase {
             saveValidState["statusMessage"] as? String,
             "Saved and compiled shader for \(forkedDisplayName)."
         )
-        XCTAssertEqual(saveValidState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(saveValidState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // Verify `.metal` file updated atomically on disk
         let diskValid = try String(contentsOfFile: shaderAssetPath, encoding: .utf8)
@@ -403,7 +403,7 @@ final class Wave62InAppPluginStudioAndHelpCLITests: XCTestCase {
         XCTAssertEqual(twDialog["editMetalShaderLabel"] as? String, "編輯 Metal 著色器")
         XCTAssertEqual(twDialog["shaderOKBadge"] as? String, "著色器正常")
         XCTAssertEqual(twDialog["saveAndCompileLabel"] as? String, "儲存並編譯")
-        XCTAssertEqual(twPlugins["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(twPlugins["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         capturedStderr = session.stopAndReadStderr()
         XCTAssertFalse(

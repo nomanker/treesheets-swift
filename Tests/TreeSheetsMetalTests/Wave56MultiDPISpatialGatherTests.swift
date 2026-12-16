@@ -113,7 +113,7 @@ final class Wave56MultiDPISpatialGatherTests: XCTestCase {
         guard MTLCreateSystemDefaultDevice() != nil else {
             throw XCTSkip("No Metal GPU available on host")
         }
-        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         let renderer = try TreeSheetsMetalRenderer()
         let plugin = SpatialGatherTransitionPlugin()

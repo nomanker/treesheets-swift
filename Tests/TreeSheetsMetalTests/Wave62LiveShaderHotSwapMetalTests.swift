@@ -145,7 +145,7 @@ final class Wave62LiveShaderHotSwapMetalTests: XCTestCase {
         defer { try? fm.removeItem(at: tempRoot) }
 
         let registry = HierarchyTransitionRegistry()
-        XCTAssertEqual(registry.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(registry.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         // 1. Create temporary user `.metal` transition plugin (Tint A: vivid crimson red)
         let shaderA = makeSolidTintShader(rgb: "0.95, 0.10, 0.12")
@@ -212,7 +212,7 @@ final class Wave62LiveShaderHotSwapMetalTests: XCTestCase {
         let reportB = HierarchyTransitionPluginLoader.reload(from: pluginsDir, into: registry)
         XCTAssertEqual(reportB.loadedIDs, ["wave62HotSwap"])
         XCTAssertTrue(reportB.errors.isEmpty)
-        XCTAssertEqual(registry.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(registry.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         // Render t = 0.5 again with hot-swapped Shader B and assert measurably distinct GPU RGBA pixels
         let pluginB = registry.plugin(for: "wave62HotSwap")

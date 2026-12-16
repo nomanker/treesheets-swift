@@ -284,7 +284,7 @@ final class Wave43ThemePluginsAndStarterInstallerE2ETests: XCTestCase {
 
             let initial = try session1.command("inspect")
             // Fresh defaults MUST remain exact Classic C++ system.h defaults + spatialGather #1!
-            XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
+            XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
             XCTAssertEqual(initial["activeThemePluginID"] as? String, "classic")
             let initialColors = try XCTUnwrap(initial["viewColors"] as? [String: Int])
             XCTAssertEqual(initialColors["cursorColor"], Int(TreeSheetsConstants.defaultCursorColor))
@@ -392,7 +392,7 @@ final class Wave43ThemePluginsAndStarterInstallerE2ETests: XCTestCase {
         let installed = try session.command("INSTALLSTARTERPLUGINS")
         XCTAssertEqual(installed["statusMessage"] as? String, "Starter sample plugins installed.")
         XCTAssertEqual(installed["lastPluginLoadErrors"] as? [String], [], "Starter samples must load with 0 errors")
-        XCTAssertEqual(installed["hierarchyTransitionPluginID"] as? String, "spatialGather", "spatialGather must remain #1 default")
+        XCTAssertEqual(installed["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom", "spatialGather must remain #1 default")
 
         let created = try XCTUnwrap(installed["starterCreatedFiles"] as? [String])
         XCTAssertEqual(created.count, 5, "Should create 5 starter files across 3 bundles")
@@ -478,9 +478,9 @@ final class Wave43ThemePluginsAndStarterInstallerE2ETests: XCTestCase {
             let dlg = try XCTUnwrap(mgr["activeDialog"] as? [String: Any])
             XCTAssertEqual(try XCTUnwrap(dlg["hierarchyTransitionDurationScale"] as? Double), 1.45, accuracy: 0.0001)
             let trans = try XCTUnwrap(dlg["transitionPlugins"] as? [[String: Any]])
-            XCTAssertEqual(trans.first?["id"] as? String, "spatialGather")
-            XCTAssertEqual(trans.first?["durationMs"] as? Int, 400)
-            XCTAssertEqual(trans.first?["effectiveDurationMs"] as? Int, 580)
+            XCTAssertEqual(trans.first?["id"] as? String, "smoothCameraZoom")
+            XCTAssertEqual(trans.first?["durationMs"] as? Int, 280)
+            XCTAssertEqual(trans.first?["effectiveDurationMs"] as? Int, 406)
 
             // Verify clamping via numeric RPC (0.05 -> 0.4, 8.0 -> 2.5), then persist Fast (0.65)
             let clampedLow = try session1.command("setTransitionDurationScale", args: ["scale": 0.05])
@@ -537,7 +537,7 @@ final class Wave43ThemePluginsAndStarterInstallerE2ETests: XCTestCase {
             defer { session2.stop() }
             let state2 = try session2.command("inspect")
             XCTAssertEqual(try XCTUnwrap(state2["hierarchyTransitionDurationScale"] as? Double), 0.65, accuracy: 0.0001)
-            XCTAssertEqual(state2["hierarchyTransitionPluginID"] as? String, "spatialGather")
+            XCTAssertEqual(state2["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
         }
     }
 }

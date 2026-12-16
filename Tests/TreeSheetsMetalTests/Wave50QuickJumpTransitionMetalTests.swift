@@ -47,7 +47,7 @@ final class Wave50QuickJumpTransitionMetalTests: XCTestCase {
     @MainActor
     func testMetalGPUQuickJumpTransitionsZoomInLateralAndZoomOut() throws {
         // Confirm SpatialGatherTransitionPlugin stays #1 default transition plugin
-        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         // Build 3-level hierarchy:
         // L0 (2x1): [0] "Engineering" (blue tint), [1] "Overview Note" (yellow tint)

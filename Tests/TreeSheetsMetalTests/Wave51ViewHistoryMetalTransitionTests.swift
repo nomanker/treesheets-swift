@@ -85,7 +85,7 @@ final class Wave51ViewHistoryMetalTransitionTests: XCTestCase {
     @MainActor
     func testMetalGPUViewBackAndForwardTransitions() throws {
         // Confirm SpatialGatherTransitionPlugin stays #1 default transition plugin
-        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         let doc = SheetDocument(doc: try makeThreeLevelSheet())
 

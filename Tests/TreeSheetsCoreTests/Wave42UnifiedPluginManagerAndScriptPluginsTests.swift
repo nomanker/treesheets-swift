@@ -251,7 +251,7 @@ final class Wave42UnifiedPluginManagerAndScriptPluginsTests: XCTestCase {
 
         // 1. OPENPLUGINSFOLDER creates README.txt documenting BOTH "kind": "transition" and "kind": "script"
         let afterOpen = try session.command("OPENPLUGINSFOLDER")
-        XCTAssertEqual(afterOpen["hierarchyTransitionPluginID"] as? String, "spatialGather", "spatialGather must remain #1 default")
+        XCTAssertEqual(afterOpen["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom", "spatialGather must remain #1 default")
         let pluginsPath = try XCTUnwrap(afterOpen["pluginsDirectory"] as? String)
         let pluginsDir = URL(fileURLWithPath: pluginsPath, isDirectory: true)
         let readmeText = try String(contentsOf: pluginsDir.appendingPathComponent("README.txt"), encoding: .utf8)
@@ -362,7 +362,7 @@ final class Wave42UnifiedPluginManagerAndScriptPluginsTests: XCTestCase {
         // 3. Reload plugins and verify cross-kind isolation + security rejections + zero duplicate errors
         let afterReload = try session.command("RELOADPLUGINS")
         let transitionIDs = try XCTUnwrap(afterReload["transitionPluginIDs"] as? [String])
-        XCTAssertEqual(transitionIDs.first, "spatialGather", "spatialGather must stay #1 default")
+        XCTAssertEqual(transitionIDs.first, "smoothCameraZoom", "spatialGather must stay #1 default")
         let loadedUserTransitions = Set((afterReload["loadedUserTransitionPlugins"] as? [String]) ?? [])
         XCTAssertEqual(loadedUserTransitions, Set(["prismSlide", "legacyFade"]))
 
@@ -492,11 +492,11 @@ final class Wave42UnifiedPluginManagerAndScriptPluginsTests: XCTestCase {
             let dlg0 = try XCTUnwrap(mgrZero["activeDialog"] as? [String: Any])
             XCTAssertEqual(dlg0["kind"] as? String, "pluginManager")
             XCTAssertEqual(dlg0["title"] as? String, "Plugins")
-            XCTAssertEqual(dlg0["activeTransitionPluginID"] as? String, "spatialGather")
+            XCTAssertEqual(dlg0["activeTransitionPluginID"] as? String, "smoothCameraZoom")
             let transList = try XCTUnwrap(dlg0["transitionPlugins"] as? [[String: Any]])
-            XCTAssertEqual(transList.first?["id"] as? String, "spatialGather")
+            XCTAssertEqual(transList.first?["id"] as? String, "smoothCameraZoom")
             XCTAssertEqual(transList.first?["active"] as? Bool, true)
-            XCTAssertEqual(transList.first?["durationMs"] as? Int, 400)
+            XCTAssertEqual(transList.first?["durationMs"] as? Int, 280)
             let scriptList0 = try XCTUnwrap(dlg0["scriptPlugins"] as? [[String: Any]])
             XCTAssertEqual(scriptList0.count, 1)
             XCTAssertEqual(scriptList0.first?["id"] as? String, "stampCell")

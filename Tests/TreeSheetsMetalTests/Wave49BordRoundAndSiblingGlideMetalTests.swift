@@ -125,7 +125,7 @@ final class Wave49BordRoundAndSiblingGlideMetalTests: XCTestCase {
     @MainActor
     func testMetalGPUDirectionalLateralSlideMorphFromSiblingSubgridStepping() throws {
         // Confirm SpatialGatherTransitionPlugin stays #1 default transition plugin
-        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SpatialGatherTransitionPlugin.pluginID)
+        XCTAssertEqual(HierarchyTransitionRegistry.shared.allPlugins.first?.id, SmoothCameraZoomTransitionPlugin.pluginID)
 
         // 2x2 parent with 3 sibling subgrids at [0], [1], [3] (cell [2] is a leaf cell)
         var sheet = Sheet.makeEmpty(cols: 2, rows: 2)

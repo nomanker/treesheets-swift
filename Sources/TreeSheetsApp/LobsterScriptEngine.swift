@@ -3915,7 +3915,7 @@ final class AgentSocketServer {
             } else if args["basePreset"] != nil {
                 throw TreeSheetsError.invalidDimensions("Invalid 'basePreset' value.")
             } else {
-                basePreset = (currentPlugin as? CustomMetalTransitionPlugin)?.basePlugin.id ?? SpatialGatherTransitionPlugin.pluginID
+                basePreset = (currentPlugin as? CustomMetalTransitionPlugin)?.basePlugin.id ?? SmoothCameraZoomTransitionPlugin.pluginID
             }
 
             let respectsReduceMotion: Bool

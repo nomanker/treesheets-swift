@@ -340,8 +340,8 @@ final class Wave46PluginZipArchiveAndHUDToggleE2ETests: XCTestCase {
 
         // Verify Spatial Gather & Disperse remains the #1 default transition plugin!
         let initialState = try session.command("getState")
-        XCTAssertEqual(initialState["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((initialState["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(initialState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((initialState["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
 
         // A. Prepare & install 3 custom user plugins: `.metal` transition, `.lobster` script, `"kind": "theme"`
         let shaderMarker = "WAVE46_AURORA_SHADER_V1"
@@ -474,7 +474,7 @@ final class Wave46PluginZipArchiveAndHUDToggleE2ETests: XCTestCase {
         let reimportTrans = try session.command("installPlugin", args: ["path": transZipURL.path])
         XCTAssertEqual(reimportTrans["statusMessage"] as? String, "Plugin installed: Aurora Wave")
         XCTAssertEqual(reimportTrans["loadedUserTransitionPlugins"] as? [String], ["auroraWave"])
-        XCTAssertEqual((reimportTrans["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual((reimportTrans["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
         let reimportTransInfo = try XCTUnwrap(reimportTrans["installedPlugin"] as? [String: Any])
         let reinstalledShaderPath = URL(fileURLWithPath: try XCTUnwrap(reimportTransInfo["destinationDirectory"] as? String))
             .appendingPathComponent("aurora.metal")

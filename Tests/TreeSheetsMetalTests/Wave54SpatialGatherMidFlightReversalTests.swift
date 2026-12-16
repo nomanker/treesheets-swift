@@ -315,7 +315,7 @@ final class Wave54SpatialGatherMidFlightReversalTests: XCTestCase {
         XCTAssertEqual(tBack.direction, .zoomOut)
         XCTAssertEqual(tBack.fromView, [1, 0])
         XCTAssertEqual(tBack.toView, [1])
-        XCTAssertNotNil(canvas.controller.landingPulse, "Zoom-out VIEWBACK schedules landing pulse")
+        XCTAssertNil(canvas.controller.landingPulse, "Highlight 3 disables the blinking blue landingPulse overlay on Zoom Out")
 
         // Advance to t = 0.35 and verify GPU frame
         canvas.stepDisplayLink(at: tBack.startTime + tBack.duration * 0.35)

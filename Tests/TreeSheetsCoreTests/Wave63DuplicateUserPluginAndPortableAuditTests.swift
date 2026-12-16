@@ -283,9 +283,9 @@ final class Wave63DuplicateUserPluginAndPortableAuditTests: XCTestCase {
 
         // Verify spatialGather starts as #1 default
         let initialState = try session.command("inspect")
-        XCTAssertEqual(initialState["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(initialState["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
         let initialTransitionIDs = (initialState["transitionPluginIDs"] as? [String]) ?? []
-        XCTAssertEqual(initialTransitionIDs.first, "spatialGather")
+        XCTAssertEqual(initialTransitionIDs.first, "smoothCameraZoom")
 
         // 1a. Scaffold 1 User Transition, 1 User Script, and 1 User Theme
         let createdTransState = try session.command("createUserPlugin", args: [
@@ -560,8 +560,8 @@ final class Wave63DuplicateUserPluginAndPortableAuditTests: XCTestCase {
         XCTAssertEqual(zhTWDup["statusMessage"] as? String, "已將外掛複製為 Emerald Studio (Copy 4)。")
 
         // Verify spatialGather remained #1 default throughout all operations
-        XCTAssertEqual(zhTWDup["hierarchyTransitionPluginID"] as? String, "spatialGather")
-        XCTAssertEqual((zhTWDup["transitionPluginIDs"] as? [String])?.first, "spatialGather")
+        XCTAssertEqual(zhTWDup["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
+        XCTAssertEqual((zhTWDup["transitionPluginIDs"] as? [String])?.first, "smoothCameraZoom")
 
         let stderrText = session.stopAndReadStderr()
         didStop = true
@@ -728,7 +728,7 @@ final class Wave63DuplicateUserPluginAndPortableAuditTests: XCTestCase {
             loadedUserThemes2.contains("portable-dusk"),
             "User plugins in portable directory must reload cleanly across restart"
         )
-        XCTAssertEqual(state2["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(state2["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         let stderr2 = session2.stopAndReadStderr()
         stopped2 = true

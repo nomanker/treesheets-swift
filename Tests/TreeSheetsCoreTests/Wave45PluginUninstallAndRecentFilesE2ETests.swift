@@ -298,7 +298,7 @@ final class Wave45PluginUninstallAndRecentFilesE2ETests: XCTestCase {
 
         let afterUninstallTrans = try session.command("uninstallUserPlugin", args: ["kind": "transition", "id": "starterRipple"])
         XCTAssertEqual(afterUninstallTrans["removedContainingDirectory"] as? Bool, true)
-        XCTAssertEqual(afterUninstallTrans["hierarchyTransitionPluginID"] as? String, "spatialGather",
+        XCTAssertEqual(afterUninstallTrans["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom",
                        "Uninstalling active user transition plugin must fall back to default 'spatialGather'")
         XCTAssertEqual((afterUninstallTrans["loadedUserTransitionPlugins"] as? [String]) ?? ["x"], [])
         XCTAssertEqual(afterUninstallTrans["statusMessage"] as? String, "Plugin uninstalled: Starter Water Ripple")
@@ -310,7 +310,7 @@ final class Wave45PluginUninstallAndRecentFilesE2ETests: XCTestCase {
         let prefsURL = configDir.appendingPathComponent("preferences.json")
         let prefsData = try Data(contentsOf: prefsURL)
         let prefsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: prefsData) as? [String: Any])
-        XCTAssertEqual(prefsJSON["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(prefsJSON["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
 
         // 1g. Disable `starterWordCount` first, then uninstall -> must clean `disabledScriptPluginIDs` & remove from Script menu!
         let afterDisable = try session.command("toggleScriptPlugin", args: ["id": "starterWordCount"])

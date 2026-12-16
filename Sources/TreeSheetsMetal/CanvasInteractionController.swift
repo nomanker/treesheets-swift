@@ -790,7 +790,6 @@ public final class CanvasInteractionController {
 
         let sourceRect: CGRect
         let targetRect: CGRect
-        var landingPath: CellPath? = nil
 
         switch direction {
         case .zoomIn:
@@ -805,7 +804,6 @@ public final class CanvasInteractionController {
             sourceRect = visibleContentRectInViewport(for: outgoingScene)
             if let exitedBox = TreeSheetsLayout.box(for: fromView, in: incomingLayout) {
                 targetRect = targetCamera.documentToScreen(exitedBox.frame)
-                landingPath = fromView
             } else {
                 targetRect = visibleContentRectInViewport(for: incomingScenePreview)
             }
@@ -813,9 +811,6 @@ public final class CanvasInteractionController {
         case .lateral:
             sourceRect = visibleContentRectInViewport(for: outgoingScene)
             targetRect = visibleContentRectInViewport(for: incomingScenePreview)
-            if let onePath = document.onePath {
-                landingPath = onePath
-            }
         }
 
         let durationScale = HierarchyTransitionSpeedPreset.clampDurationScale(
@@ -823,13 +818,12 @@ public final class CanvasInteractionController {
         )
         let effectiveDuration = plugin.defaultDuration * durationScale
 
+        // User-confirmed Highlight 3: land directly onto the clean normal TreeSheets selection box
+        // with zero extra flashing blue overlay (`landingPulse` disabled).
+        landingPulse = nil
+
         guard effectiveDuration > 0.001 else {
             activeHierarchyTransition = nil
-            if let lp = landingPath {
-                landingPulse = LandingCellPulse(cellPath: lp, startTime: now, duration: 0.36, opacity: 1.0)
-            } else {
-                landingPulse = nil
-            }
             return
         }
 
@@ -856,16 +850,6 @@ public final class CanvasInteractionController {
             duration: effectiveDuration,
             currentFrame: initialFrame
         )
-        if let lp = landingPath {
-            landingPulse = LandingCellPulse(
-                cellPath: lp,
-                startTime: now + effectiveDuration * 0.72,
-                duration: 0.42,
-                opacity: 0.0
-            )
-        } else {
-            landingPulse = nil
-        }
     }
 
     /// Picks a representative hero cell rectangle strictly inside `contentRect` for non-destructive

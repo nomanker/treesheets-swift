@@ -116,6 +116,23 @@ public struct SpatialGatherParameters: Sendable, Equatable {
     }
 }
 
+/// GPU parameters for unified continuous physical camera zoom (`SmoothCameraZoomTransitionPlugin`, 方案 A).
+/// Clips the smaller child-level texture cleanly to its actual `childContentRect` during mid-flight so its
+/// white viewport margins never mask surrounding parent cells, while blending smoothly to `1.0` at endpoints
+/// for exact 1:1 pixel identity.
+public struct SmoothCameraZoomParameters: Sendable, Equatable {
+    /// Content bounding rectangle of the child subgrid inside the child-level viewport (viewport points).
+    public var childContentRect: CGRect
+    /// Blend (`0...1`) releasing the `childContentRect` clip right at endpoints (`t = 0` Zoom Out / `t = 1` Zoom In)
+    /// so boundary frames preserve 100% pixel-identical viewport identity.
+    public var unclippedChildMix: Float
+
+    public init(childContentRect: CGRect, unclippedChildMix: Float) {
+        self.childContentRect = childContentRect
+        self.unclippedChildMix = unclippedChildMix
+    }
+}
+
 /// GPU compositing parameters produced by a `HierarchyTransitionPlugin` for a single 120Hz frame.
 public struct HierarchyTransitionFrame: Sendable, Equatable {
     /// Progress in `[0, 1]` (linear wall-clock progress).
@@ -146,6 +163,8 @@ public struct HierarchyTransitionFrame: Sendable, Equatable {
 
     /// Optional split-surroundings parameters enabling true neighbor-cell dispersion/gathering on GPU.
     public var spatialGather: SpatialGatherParameters?
+    /// Optional unified physical camera-zoom parameters (`SmoothCameraZoomTransitionPlugin`).
+    public var smoothCameraZoom: SmoothCameraZoomParameters?
 
     public init(
         progress: Double,
@@ -161,7 +180,8 @@ public struct HierarchyTransitionFrame: Sendable, Equatable {
         focusRingOpacity: Float,
         focusRingCornerRadius: Float = 6.0,
         focusRingStrokeWidth: Float = 2.5,
-        spatialGather: SpatialGatherParameters? = nil
+        spatialGather: SpatialGatherParameters? = nil,
+        smoothCameraZoom: SmoothCameraZoomParameters? = nil
     ) {
         self.progress = progress
         self.easedProgress = easedProgress
@@ -177,6 +197,7 @@ public struct HierarchyTransitionFrame: Sendable, Equatable {
         self.focusRingCornerRadius = focusRingCornerRadius
         self.focusRingStrokeWidth = focusRingStrokeWidth
         self.spatialGather = spatialGather
+        self.smoothCameraZoom = smoothCameraZoom
     }
 
     public static func identity(viewportSize: CGSize) -> HierarchyTransitionFrame {
@@ -454,7 +475,176 @@ private enum TransitionMath {
 
 // MARK: - Built-in Hierarchy Transition Plugins
 
-/// 0. Default plugin: 120Hz Metal GPU Spatial Gather & Disperse.
+/// 0. Default plugin (User-Confirmed 方案 A): 120Hz Metal GPU Smooth Continuous Camera Zoom.
+/// - Moves the entire sheet like ONE cohesive physical paper surface using logarithmic camera zoom:
+///   outgoing and incoming layers stay locked 1:1 in both scale (`pow(ratio, e)`) and center pivot.
+/// - Zoom In: camera glides smoothly directly into the selected cell while surrounding cells naturally
+///   slide off all 4 viewport edges; crisp high-res child content dissolves cleanly inside the cell rect.
+/// - Zoom Out: camera glides smoothly back out while surrounding parent cells slide cleanly inward from
+///   all 4 edges and the exited subgrid dissolves seamlessly straight onto its normal selection frame.
+/// - Zero split-cutout seams, zero blur, zero gray dim wash, zero blue focus ring, zero landing pulse.
+public struct SmoothCameraZoomTransitionPlugin: HierarchyTransitionPlugin {
+    public static let pluginID = "smoothCameraZoom"
+    public let id = SmoothCameraZoomTransitionPlugin.pluginID
+    public let displayName = "Smooth Camera Zoom"
+    public let descriptionText = "Continuous physical camera zoom across the sheet with zero seams, blur, or extra overlay."
+    public let defaultDuration: TimeInterval = 0.28
+
+    public init() {}
+
+    private static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        let u = TransitionMath.clamp01((x - edge0) / max(1e-6, edge1 - edge0))
+        return u * u * (3.0 - 2.0 * u)
+    }
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect rawSource: CGRect,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize
+    ) -> HierarchyTransitionFrame {
+        let t = TransitionMath.clamp01(progress)
+        let e = TransitionMath.criticallyDampedSpring(t, omega: 7.4)
+        let src = TransitionMath.sanitizedRect(rawSource, viewportSize: viewportSize)
+        let dst = TransitionMath.sanitizedRect(rawTarget, viewportSize: viewportSize)
+
+        switch direction {
+        case .zoomIn:
+            let srcCenter = CGPoint(x: src.midX, y: src.midY)
+            let dstCenter = CGPoint(x: dst.midX, y: dst.midY)
+            let rawRatio = min(
+                Double(dst.width) / max(1.0, Double(src.width)),
+                Double(dst.height) / max(1.0, Double(src.height))
+            )
+            let ratio = min(6.0, max(1.18, rawRatio))
+
+            // Exact logarithmic camera scale locked 1:1 between outgoing parent & incoming child.
+            let outScale = pow(ratio, e)
+            let inScale = outScale / ratio
+            let pivot = CGPoint(
+                x: TransitionMath.lerp(Double(srcCenter.x), Double(dstCenter.x), e),
+                y: TransitionMath.lerp(Double(srcCenter.y), Double(dstCenter.y), e)
+            )
+            let outgoing = TransitionMath.pivotScaleTransform(scale: outScale, fromPivot: srcCenter, toPivot: pivot)
+            let incoming = TransitionMath.pivotScaleTransform(scale: inScale, fromPivot: dstCenter, toPivot: pivot)
+
+            // Crisp non-dipping cross-dissolve:
+            // - Parent stays 100% opaque underneath while zooming, then fades out cleanly as child completes.
+            // - Child fades cleanly in inside `dst` (clipped so its white margins never cover parent neighbors).
+            let outOpacity: Float = (t >= 1.0) ? 0.0 : Float(1.0 - Self.smoothstep(0.68, 1.0, e))
+            let inOpacity: Float = (t <= 0.0) ? 0.0 : (t >= 1.0 ? 1.0 : Float(Self.smoothstep(0.08, 0.72, e)))
+            let unclippedMix: Float = (t >= 1.0) ? 1.0 : Float(Self.smoothstep(0.90, 1.0, e))
+
+            return HierarchyTransitionFrame(
+                progress: t,
+                easedProgress: e,
+                outgoingScale: outgoing.scale,
+                outgoingOffset: outgoing.offset,
+                outgoingOpacity: outOpacity,
+                outgoingDim: 0.0,
+                incomingScale: incoming.scale,
+                incomingOffset: incoming.offset,
+                incomingOpacity: inOpacity,
+                focusRingRect: TransitionMath.lerpRect(src, dst, e),
+                focusRingOpacity: 0.0,
+                focusRingCornerRadius: 0.0,
+                focusRingStrokeWidth: 0.0,
+                spatialGather: nil,
+                smoothCameraZoom: SmoothCameraZoomParameters(
+                    childContentRect: dst,
+                    unclippedChildMix: unclippedMix
+                )
+            )
+
+        case .zoomOut:
+            let srcCenter = CGPoint(x: src.midX, y: src.midY)
+            let dstCenter = CGPoint(x: dst.midX, y: dst.midY)
+            let rawRatio = min(
+                Double(src.width) / max(1.0, Double(dst.width)),
+                Double(src.height) / max(1.0, Double(dst.height))
+            )
+            let ratio = min(6.0, max(1.18, rawRatio))
+
+            // Exact inverse logarithmic camera pull-back:
+            // - Parent (`incoming`) pulls smoothly from `ratio` -> `1.0`, gliding all surrounding cells in from 4 edges.
+            // - Exited child (`outgoing`) shrinks locked 1:1 from `1.0` -> `1/ratio` directly into its parent cell slot.
+            let inScale = pow(ratio, 1.0 - e)
+            let outScale = inScale / ratio
+            let pivot = CGPoint(
+                x: TransitionMath.lerp(Double(srcCenter.x), Double(dstCenter.x), e),
+                y: TransitionMath.lerp(Double(srcCenter.y), Double(dstCenter.y), e)
+            )
+            let outgoing = TransitionMath.pivotScaleTransform(scale: outScale, fromPivot: srcCenter, toPivot: pivot)
+            let incoming = TransitionMath.pivotScaleTransform(scale: inScale, fromPivot: dstCenter, toPivot: pivot)
+
+            let inOpacity: Float = (t <= 0.0) ? 0.0 : Float(Self.smoothstep(0.0, 0.24, e))
+            let outOpacity: Float = (t <= 0.0) ? 1.0 : (t >= 1.0 ? 0.0 : Float(1.0 - Self.smoothstep(0.18, 0.84, e)))
+            let unclippedMix: Float = (t <= 0.0) ? 1.0 : Float(1.0 - Self.smoothstep(0.0, 0.12, e))
+
+            return HierarchyTransitionFrame(
+                progress: t,
+                easedProgress: e,
+                outgoingScale: outgoing.scale,
+                outgoingOffset: outgoing.offset,
+                outgoingOpacity: outOpacity,
+                outgoingDim: 0.0,
+                incomingScale: incoming.scale,
+                incomingOffset: incoming.offset,
+                incomingOpacity: inOpacity,
+                focusRingRect: TransitionMath.lerpRect(src, dst, e),
+                focusRingOpacity: 0.0,
+                focusRingCornerRadius: 0.0,
+                focusRingStrokeWidth: 0.0,
+                spatialGather: nil,
+                smoothCameraZoom: SmoothCameraZoomParameters(
+                    childContentRect: src,
+                    unclippedChildMix: unclippedMix
+                )
+            )
+
+        case .lateral:
+            var frame = TransitionMath.evaluateCenteredLateralCrossfade(
+                progress: t,
+                targetRect: dst,
+                viewportSize: viewportSize
+            )
+            frame.outgoingDim = 0.0
+            frame.focusRingOpacity = 0.0
+            return frame
+        }
+    }
+
+    public func evaluate(
+        progress: Double,
+        direction: HierarchyTransitionDirection,
+        sourceRect rawSource: CGRect,
+        targetRect rawTarget: CGRect,
+        viewportSize: CGSize,
+        lateralDirection: SIMD2<Float>
+    ) -> HierarchyTransitionFrame {
+        if direction == .lateral && simd_length(lateralDirection) > 0.01 {
+            var frame = TransitionMath.evaluateDirectionalLateral(
+                progress: progress,
+                targetRect: rawTarget,
+                viewportSize: viewportSize,
+                lateralDirection: lateralDirection
+            )
+            frame.outgoingDim = 0.0
+            frame.focusRingOpacity = 0.0
+            return frame
+        }
+        return evaluate(
+            progress: progress,
+            direction: direction,
+            sourceRect: rawSource,
+            targetRect: rawTarget,
+            viewportSize: viewportSize
+        )
+    }
+}
+
+/// 1. 120Hz Metal GPU Spatial Gather & Disperse.
 /// - Zoom In: surrounding neighbor cells physically push outward in all directions, softly blur, and dissolve
 ///   while the focused cell lifts cleanly off the sheet and expands seamlessly into its sub-level.
 /// - Zoom Out: the sub-level shrinks cleanly back into its exact slot while all surrounding neighbor cells
@@ -1190,6 +1380,7 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
 
     /// Protected built-in transition plugin IDs that user manifests can never overwrite.
     public static let builtInPluginIDs: Set<String> = [
+        SmoothCameraZoomTransitionPlugin.pluginID,
         SpatialGatherTransitionPlugin.pluginID,
         HeroZoomMorphTransitionPlugin.pluginID,
         SpatialDepthTransitionPlugin.pluginID,
@@ -1197,6 +1388,9 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
         CrossfadeTransitionPlugin.pluginID,
         InstantTransitionPlugin.pluginID
     ]
+
+    /// Default #1 hierarchy transition plugin ID (`"smoothCameraZoom"` — 方案 A 镜头丝滑推拉).
+    public static let defaultPluginID: String = SmoothCameraZoomTransitionPlugin.pluginID
 
     /// Convenience alias for `builtInPluginIDs`.
     public static var builtInIDs: Set<String> {
@@ -1210,6 +1404,7 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
     private var userPluginManifestURLs: [String: URL] = [:]
 
     public init() {
+        register(SmoothCameraZoomTransitionPlugin())
         register(SpatialGatherTransitionPlugin())
         register(HeroZoomMorphTransitionPlugin())
         register(SpatialDepthTransitionPlugin())
@@ -1304,7 +1499,7 @@ public final class HierarchyTransitionRegistry: @unchecked Sendable {
     public func plugin(for id: String) -> any HierarchyTransitionPlugin {
         lock.lock()
         defer { lock.unlock() }
-        return pluginsByID[id] ?? SpatialGatherTransitionPlugin()
+        return pluginsByID[id] ?? SmoothCameraZoomTransitionPlugin()
     }
 
     /// Resolves the active plugin honoring macOS "Reduce Motion" accessibility preference when appropriate.
@@ -1808,6 +2003,10 @@ public enum HierarchyTransitionPluginLoader {
 
     private static func resolveBasePreset(_ presetID: String?) -> any HierarchyTransitionPlugin {
         switch presetID?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case SmoothCameraZoomTransitionPlugin.pluginID:
+            return SmoothCameraZoomTransitionPlugin()
+        case SpatialGatherTransitionPlugin.pluginID:
+            return SpatialGatherTransitionPlugin()
         case HeroZoomMorphTransitionPlugin.pluginID:
             return HeroZoomMorphTransitionPlugin()
         case SpatialDepthTransitionPlugin.pluginID:
@@ -1819,7 +2018,7 @@ public enum HierarchyTransitionPluginLoader {
         case InstantTransitionPlugin.pluginID:
             return InstantTransitionPlugin()
         default:
-            return SpatialGatherTransitionPlugin()
+            return SmoothCameraZoomTransitionPlugin()
         }
     }
 
@@ -1936,6 +2135,7 @@ public enum TransitionPluginEditor {
     public static let maxShaderFileBytes: Int = 256 * 1024
 
     public static let basePresetOptions: [(id: String, titleKey: String)] = [
+        (SmoothCameraZoomTransitionPlugin.pluginID, "Smooth Camera Zoom"),
         (SpatialGatherTransitionPlugin.pluginID, "Spatial Gather & Disperse"),
         (HeroZoomMorphTransitionPlugin.pluginID, "Hero Zoom Morph"),
         (SpatialDepthTransitionPlugin.pluginID, "Spatial Depth"),
@@ -1946,6 +2146,8 @@ public enum TransitionPluginEditor {
     public static func normalizeBasePreset(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed {
+        case SmoothCameraZoomTransitionPlugin.pluginID:
+            return SmoothCameraZoomTransitionPlugin.pluginID
         case SpatialGatherTransitionPlugin.pluginID:
             return SpatialGatherTransitionPlugin.pluginID
         case HeroZoomMorphTransitionPlugin.pluginID:

@@ -52,9 +52,11 @@ final class Wave38HierarchyTransitionPluginTests: XCTestCase {
     func testPluginRegistryCustomRegistrationAndReduceMotionFallback() {
         let registry = HierarchyTransitionRegistry()
         let ids = registry.allPlugins.map(\.id)
-        XCTAssertEqual(ids, ["spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"])
+        XCTAssertEqual(ids, ["smoothCameraZoom", "spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"])
 
-        // Reduce motion maps animated gather/hero/spatial/iris plugins to gentle crossfade, while keeping `none` instant.
+        // Reduce motion maps animated camera/gather/hero/spatial/iris plugins to gentle crossfade, while keeping `none` instant.
+        XCTAssertEqual(registry.resolvedPlugin(for: "smoothCameraZoom", reduceMotion: false).id, "smoothCameraZoom")
+        XCTAssertEqual(registry.resolvedPlugin(for: "smoothCameraZoom", reduceMotion: true).id, "crossfade")
         XCTAssertEqual(registry.resolvedPlugin(for: "spatialGather", reduceMotion: false).id, "spatialGather")
         XCTAssertEqual(registry.resolvedPlugin(for: "spatialGather", reduceMotion: true).id, "crossfade")
         XCTAssertEqual(registry.resolvedPlugin(for: "heroZoom", reduceMotion: false).id, "heroZoom")
@@ -153,25 +155,19 @@ final class Wave38HierarchyTransitionPluginTests: XCTestCase {
         controller.syncDocumentAndConfiguration(document: doc, configuration: config)
         XCTAssertTrue(controller.isAnimatingHierarchyTransition)
         XCTAssertEqual(controller.activeHierarchyTransition?.direction, .zoomOut)
-        XCTAssertTrue(controller.isAnimatingLandingPulse)
-        XCTAssertEqual(controller.landingPulse?.cellPath, [1])
+        // Highlight 3 (user-confirmed): no flashing blue landingPulse overlay; lands straight on normal selection.
+        XCTAssertFalse(controller.isAnimatingLandingPulse)
+        XCTAssertNil(controller.landingPulse)
 
-        // Tick through both transition and post-landing highlight pulse until 0% idle!
+        // Tick through transition until 0% idle!
         let tOut = controller.activeHierarchyTransition!.startTime
         XCTAssertTrue(controller.tickAnimation(at: tOut + dur * 0.5))
         XCTAssertTrue(controller.tickAnimation(at: tOut + dur + 0.05))
         XCTAssertFalse(controller.isAnimatingHierarchyTransition)
-        // Landing pulse active right after zoom-out settles
-        XCTAssertTrue(controller.isAnimatingLandingPulse)
-        XCTAssertTrue(controller.tickAnimation(at: tOut + dur + 0.10))
-        let midPulseScene = controller.buildRenderScene(caretVisible: true)
-        XCTAssertNotNil(midPulseScene.landingPulseRect)
-        XCTAssertGreaterThan(midPulseScene.landingPulseOpacity, 0.01)
-
-        // After landing pulse finishes -> 0% idle!
-        XCTAssertTrue(controller.tickAnimation(at: tOut + dur + 1.0))
         XCTAssertFalse(controller.isAnimatingLandingPulse)
-        XCTAssertFalse(controller.isAnimatingHierarchyTransition)
+        let landedScene = controller.buildRenderScene(caretVisible: true)
+        XCTAssertNil(landedScene.landingPulseRect)
+        XCTAssertEqual(landedScene.landingPulseOpacity, 0.0)
         XCTAssertFalse(controller.isAnimatingCamera)
 
         // 3. Instant ("none") plugin triggers zero transition animation

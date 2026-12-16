@@ -217,8 +217,8 @@ final class Wave48PluginSearchShortcutsAndFormulaUndoTests: XCTestCase {
         let initialState = try session.command("getState")
         XCTAssertEqual(
             initialState["hierarchyTransitionPluginID"] as? String,
-            "spatialGather",
-            "SpatialGatherTransitionPlugin must remain the #1 default transition plugin"
+            "smoothCameraZoom",
+            "SmoothCameraZoomTransitionPlugin must remain the #1 default transition plugin"
         )
 
         // 1. Verify `CUSTKEY` dynamically exposes `transition:<id>` and `theme:<id>` across `en`, `zh_CN`, `zh_TW`

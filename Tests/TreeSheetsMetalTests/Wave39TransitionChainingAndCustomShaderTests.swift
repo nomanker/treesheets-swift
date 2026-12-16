@@ -190,7 +190,7 @@ final class Wave39TransitionChainingAndCustomShaderTests: XCTestCase {
         XCTAssertEqual(t6.toView, [])
         XCTAssertEqual(t6.direction, .zoomOut)
         XCTAssertTrue(seenTokens.insert(t6.token).inserted)
-        XCTAssertEqual(canvas.controller.landingPulse?.cellPath, [1])
+        XCTAssertNil(canvas.controller.landingPulse, "Highlight 3 disables the blinking blue landingPulse overlay on Zoom Out")
         XCTAssertEqual(seenTokens.count, 6, "All 6 rapid chained transitions must have unique UUID tokens")
 
         // Tick past transition + landing pulse completion and verify zero double-trigger & 0% idle!
@@ -257,7 +257,7 @@ final class Wave39TransitionChainingAndCustomShaderTests: XCTestCase {
         // Settle cleanly to 0% idle
         XCTAssertTrue(controller.tickAnimation(at: z3.startTime + z3.duration + 0.05))
         XCTAssertFalse(controller.isAnimatingHierarchyTransition)
-        XCTAssertTrue(controller.tickAnimation(at: z3.startTime + z3.duration + 1.0))
+        XCTAssertFalse(controller.tickAnimation(at: z3.startTime + z3.duration + 1.0))
         XCTAssertFalse(controller.isAnimatingLandingPulse)
         XCTAssertFalse(controller.isAnimatingCamera)
     }

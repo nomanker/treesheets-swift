@@ -387,10 +387,10 @@ final class Wave41FswatchConflictAndPluginsE2ETests: XCTestCase {
 
         // Verify default #1 plugin is spatialGather and all 6 built-ins are present
         let initial = try session.command("inspect")
-        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "spatialGather")
+        XCTAssertEqual(initial["hierarchyTransitionPluginID"] as? String, "smoothCameraZoom")
         XCTAssertEqual(
             initial["transitionPluginIDs"] as? [String],
-            ["spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"]
+            ["smoothCameraZoom", "spatialGather", "heroZoom", "spatialDepth", "radialIris", "crossfade", "none"]
         )
 
         // Close the default tab to verify 0-open-document enablement for `RELOADPLUGINS` & `OPENPLUGINSFOLDER`!
@@ -491,6 +491,6 @@ final class Wave41FswatchConflictAndPluginsE2ETests: XCTestCase {
         XCTAssertEqual(afterUnload["loadedUserTransitionPlugins"] as? [String], [])
         let idsAfterUnload = (afterUnload["transitionPluginIDs"] as? [String]) ?? []
         XCTAssertFalse(idsAfterUnload.contains("auroraWipe"))
-        XCTAssertEqual(idsAfterUnload.first, "spatialGather")
+        XCTAssertEqual(idsAfterUnload.first, "smoothCameraZoom")
     }
 }
