@@ -327,6 +327,15 @@ final class Wave64MacBookKeymapPresetAndTutorialTests: XCTestCase {
             let custDialog = try XCTUnwrap((try session.inspect())["activeDialog"] as? [String: Any])
             XCTAssertEqual(custDialog["keymapPreset"] as? String, "macbookModern")
             _ = try session.command("dismissDialog")
+
+            // 8B. Verify Herdr-style zero-bridge `CHECKUPDATES` dialog payload (`nomanker/treesheets-swift`)
+            _ = try session.command("runCommand", args: ["id": "CHECKUPDATES"])
+            let updateDialog = try XCTUnwrap((try session.inspect())["activeDialog"] as? [String: Any])
+            XCTAssertEqual(updateDialog["kind"] as? String, "checkUpdates")
+            XCTAssertEqual(updateDialog["repo"] as? String, "nomanker/treesheets-swift")
+            XCTAssertEqual(updateDialog["currentVersion"] as? String, "0.1.0")
+            XCTAssertTrue(((updateDialog["expectedAsset"] as? String) ?? "").hasPrefix("TreeSheets-macos-"))
+            _ = try session.command("dismissDialog")
         }
         XCTAssertFalse(capturedStderr.contains("AttributeGraph"), "Unexpected AttributeGraph warning:\n\(capturedStderr)")
 

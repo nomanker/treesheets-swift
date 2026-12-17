@@ -5234,6 +5234,11 @@ final class AgentSocketServer {
                 info["libraries"] = about.libraries
                 info["iconsAttribution"] = about.iconsAttribution
                 info["description"] = about.description
+            case .checkUpdates:
+                info["currentVersion"] = AppUpdater.currentVersion
+                info["arch"] = AppUpdater.currentArch
+                info["repo"] = "\(AppUpdater.repoOwner)/\(AppUpdater.repoName)"
+                info["expectedAsset"] = AppUpdater.expectedAssetName
             default:
                 break
             }

@@ -1,0 +1,2331 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the PACKAGE package.
+# VenusGirl <venusgirl@outlook.com>, 2025.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: TreeSheets\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-03 15:43+0200\n"
+"PO-Revision-Date: 2026-09-28 03:57+0900\n"
+"Last-Translator: VenusGirl <venusgirl@outlook.com>\n"
+"Language-Team: VenusGirl <https://venusgirls.tistory.com/>\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: Poedit 3.9\n"
+
+#, c-format
+msgid "%d cell(s)"
+msgstr "%d셀"
+
+#, c-format
+msgid "%d character(s)"
+msgstr "%d자"
+
+#, c-format
+msgid ""
+"%s\n"
+"has been modified on disk by another program / computer:\n"
+"Would you like to discard your changes and re-load from disk?"
+msgstr ""
+"%s\n"
+"디스크에서 다른 프로그램/컴퓨터에 의해 수정되었습니다:\n"
+"변경 사항을 버리고 디스크에서 다시 로드하시겠습니까?"
+
+#, c-format
+msgid "%s shows TreeSheets or minimizes it, wherever the focus is"
+msgstr "%s 키로 포커스 위치와 관계없이 TreeSheets를 표시하거나 최소화"
+
+msgid "&About..."
+msgstr "정보(&A)..."
+
+msgid "&Add Cell Text as Tag"
+msgstr "셀 텍스트를 태그로 추가(&A)"
+
+msgid "&Add Files as Templates..."
+msgstr "파일을 템플릿으로 추가(&A)..."
+
+msgid "&Add to Menu..."
+msgstr "메뉴에 추가(&A)..."
+
+msgid "&Add..."
+msgstr "추가(&A)..."
+
+msgid "&Browsing"
+msgstr "찾아보기(&B)"
+
+msgid "&Clear Views"
+msgstr "지우기(&C)"
+
+msgid "&Close"
+msgstr "닫기(&C)"
+
+msgid "&Colors..."
+msgstr "색상(&C)..."
+
+msgid "&Comma delimited text (CSV, flat)..."
+msgstr "쉼표로 구분된 텍스트 (CSV, 평면)(&C)..."
+
+msgid "&Copy"
+msgstr "복사(&C)"
+
+msgid "&Copy as Bitmap"
+msgstr "비트맵으로 복사(&C)"
+
+msgid "&Copy to clipboard"
+msgstr "클립보드에 복사(&C)"
+
+msgid "&Data"
+msgstr "데이터(&D)"
+
+msgid "&Decrease font size (CTRL+ALT+SHIFT+mousewheel)"
+msgstr "글꼴 크기 줄이기 (Ctrl+ALT+SHIFT+마우스 휠)(&D)"
+
+msgid "&Decrease text size (SHIFT+mousewheel)"
+msgstr "텍스트 크기 줄이기 (Shift+마우스 휠)(&D)"
+
+msgid "&Defaults"
+msgstr "기본값(&D)"
+
+msgid "&Delete After"
+msgstr "이후 삭제(&D)"
+
+msgid "&Edit"
+msgstr "편집(&E)"
+
+msgid "&Exit"
+msgstr "종료(&E)"
+
+msgid "&File"
+msgstr "파일(&F)"
+
+msgid "&Flatten"
+msgstr "평탄화(&F)"
+
+msgid "&Formula"
+msgstr "수식(&F)"
+
+msgid "&Grid Reorganization"
+msgstr "격자 재구성(&G)"
+
+msgid "&HTML (Tables+Styling)..."
+msgstr "HTML (표+스타일링)(&H)..."
+
+msgid "&HTML (Tables+Styling+Images)..."
+msgstr "HTML (표+스타일링+이미지)..."
+
+msgid "&Help"
+msgstr "도움말(&H)"
+
+msgid "&Hierarchify"
+msgstr "계층화(&H)"
+
+msgid "&Horizontal View"
+msgstr "가로 보기(&H)"
+
+msgid "&Image..."
+msgstr "이미지(&I)..."
+
+msgid "&Images"
+msgstr "이미지(&I)"
+
+msgid "&Increase font size (CTRL+ALT+SHIFT+mousewheel)"
+msgstr "글꼴 크기 키우기 (Ctrl+ALT+SHIFT+마우스 휠)(&R)"
+
+msgid "&Increase text size (SHIFT+mousewheel)"
+msgstr "텍스트 크기 늘이기 (SHIFT+마우스 휠)(&I)"
+
+msgid "&Insert New Grid"
+msgstr "새 격자 삽입(&I)"
+
+msgid "&Layout && Render Style"
+msgstr "레이아웃 및 렌더링 스타일(&L)"
+
+msgid "&Link..."
+msgstr "링크(&L)..."
+
+msgid "&Mark as"
+msgstr "다음과 같이 표시(&M)"
+
+msgid "&New"
+msgstr "새로 만들기(&N)"
+
+msgid "&Next Match"
+msgstr "다음 일치(&N)"
+
+msgid "&Next tab"
+msgstr "다음 탭(&N)"
+
+msgid "&Open File as Template..."
+msgstr "파일을 템플릿으로 열기(&O)..."
+
+msgid "&Open..."
+msgstr "열기(&O)..."
+
+msgid "&Operation"
+msgstr "작동(&O)"
+
+msgid "&Options"
+msgstr "옵션(&O)"
+
+msgid "&PDF..."
+msgstr "PDF(&P)..."
+
+msgid "&Paste"
+msgstr "붙여넣기(&P)"
+
+msgid "&Previous Match"
+msgstr "이전 일치(&P)"
+
+msgid "&Print..."
+msgstr "인쇄(&P)..."
+
+msgid "&Program"
+msgstr "프로그램(&P)"
+
+msgid "&Recent files"
+msgstr "최근 파일(&R)"
+
+msgid "&Redo"
+msgstr "다시 실행(&R)"
+
+msgid "&Remove Cell Text from Tags"
+msgstr "태그에서 셀 텍스트 제거(&R)"
+
+msgid "&Remove Template..."
+msgstr "템플릿 제거(&R)..."
+
+msgid "&Replace"
+msgstr "바꾸기(&R)"
+
+msgid "&Reset Scale (display only)"
+msgstr "비율 재설정 (표시 전용)(&R)"
+
+msgid "&Reset font size"
+msgstr "글꼴 크기 재설정(&R)"
+
+msgid "&Reset text sizes"
+msgstr "텍스트 크기 재설정(&R)"
+
+msgid "&Reset text styles"
+msgstr "텍스트 스타일 재설정(&R)"
+
+msgid "&Roundness of grid borders"
+msgstr "격자 테두리의 둥글기(&R)"
+
+msgid "&Run"
+msgstr "실행(&R)"
+
+msgid "&Run File..."
+msgstr "파일 실행(&R)..."
+
+msgid "&Save"
+msgstr "저장(&S)"
+
+msgid "&Save as..."
+msgstr "다른 이름으로 저장(&S)..."
+
+msgid "&Script reference"
+msgstr "스크립트 참조(&S)"
+
+msgid "&Search"
+msgstr "검색(&S)"
+
+msgid "&Selection"
+msgstr "선택(&S)"
+
+msgid "&Set Cell Text to tag (use CTRL+RMB)"
+msgstr "셀 텍스트를 태그로 설정 (Ctrl+RMB 사용)(&S)"
+
+msgid "&Set custom color from cell background"
+msgstr "셀 배경에서 사용자 지정 색상 설정(&S)"
+
+msgid "&Shrink text of all sub-grids"
+msgstr "모든 하위 격자의 텍스트 축소(&S)"
+
+msgid "&Transpose"
+msgstr "순서 바꾸기(&T)"
+
+msgid "&Undo"
+msgstr "실행 취소(&U)"
+
+msgid "&Vector graphics..."
+msgstr "벡터 그래픽(&V)..."
+
+msgid "&Vertical View"
+msgstr "세로 보기(&V)"
+
+msgid "&View"
+msgstr "보기(&V)"
+
+msgid "&Wrap in new parent"
+msgstr "새 부모로 감싸기(&W)"
+
+msgid "&XML..."
+msgstr "XML(&X)..."
+
+msgid "*.*"
+msgstr "*.*"
+
+msgid "...and jump to the end of the text"
+msgstr "...그리고 텍스트의 끝으로 이동"
+
+msgid "...and progress to the first cell in the new row"
+msgstr "...그리고 새 행의 첫 번째 셀로 진행"
+
+msgid "...and progress to the next cell on the right"
+msgstr "...그리고 오른쪽의 다음 셀로 진행"
+
+msgid "1:1 scale restored."
+msgstr "1:1 비율로 복원합니다."
+
+msgid "<unnamed>"
+msgstr "<이름 없음>"
+
+msgid "A temporary autosave file exists, would you like to load it instead?"
+msgstr "임시 자동 저장 파일이 있는데 대신 로드하시겠습니까?"
+
+msgid "A&gent Socket"
+msgstr "에이전트 소켓(&G)"
+
+msgid "Add &Current Document as Template"
+msgstr "현재 문서를 템플릿으로 추가(&C)"
+
+msgid "Add Image"
+msgstr "이미지 추가"
+
+msgid "Add Lobster scripts to the menu"
+msgstr "메뉴에 Lobster 스크립트 추가"
+
+msgid "Add TreeSheets files to this menu as templates"
+msgstr "TreeSheets 파일을 템플릿으로 이 메뉴에 추가"
+
+msgid "Add an image to the selected cell"
+msgstr "선택한 셀에 이미지 추가"
+
+msgid "Add the file of the current document to this menu as a template"
+msgstr "현재 문서의 파일을 템플릿으로 이 메뉴에 추가"
+
+msgid "Adds a NxN grid to the selected cell"
+msgstr "선택한 셀에 NxN 격자 추가"
+
+msgid "Adds a grid to the selected cell"
+msgstr "선택한 셀에 격자 추가"
+
+msgid "Agent socket closed"
+msgstr "에이전트 소켓이 닫혔습니다"
+
+#, c-format
+msgid "Agent socket: %s"
+msgstr "에이전트 소켓: %s"
+
+msgid "Align &automatically"
+msgstr "자동으로 정렬(&A)"
+
+msgid "Align &bottom"
+msgstr "아래 정렬(&B)"
+
+msgid "Align &center"
+msgstr "가운데 정렬(&C)"
+
+msgid "Align &left"
+msgstr "왼쪽 정렬(&L)"
+
+msgid "Align &middle"
+msgstr "중앙 정렬(&M)"
+
+msgid "Align &right"
+msgstr "오른쪽 정렬(&R)"
+
+msgid "Align &top"
+msgstr "위 정렬(&T)"
+
+msgid "Align automatically (CTRL+SHIFT+d)"
+msgstr "자동으로 정렬 (CTRL+SHIFT+D)"
+
+msgid "Align bottom (CTRL+SHIFT+n)"
+msgstr "아래 정렬 (CTRL+SHIFT+N)"
+
+msgid "Align left (CTRL+SHIFT+l)"
+msgstr "왼쪽 정렬 (CTRL+SHIFT+L)"
+
+msgid "Align middle (CTRL+SHIFT+h)"
+msgstr "중앙 정렬 (CTRL+SHIFT+H)"
+
+msgid "Align right (CTRL+SHIFT+r)"
+msgstr "오른쪽 정렬 (CTRL+SHIFT+R)"
+
+msgid ""
+"Align right-to-left text (such as Arabic or Hebrew) right, and all other "
+"text left"
+msgstr ""
+"오른쪽에서 왼쪽으로 정렬되는 텍스트 (예: 아랍어 또는 히브리어)는 오른쪽으로, "
+"그 외 모든 텍스트는 왼쪽으로 정렬합니다"
+
+msgid "Align the content of the cell at the bottom"
+msgstr "셀의 내용을 아래쪽에 맞추기"
+
+msgid "Align the content of the cell at the top"
+msgstr "셀의 내용을 위쪽에 맞추기"
+
+msgid ""
+"Align the content of the cell at the top, or in the middle in line style if "
+"it has no grid"
+msgstr ""
+"셀의 내용을 상단에 정렬하거나, 격자가 없을 경우 줄 스타일에서 가운데 정렬합니"
+"다"
+
+msgid "Align the content of the cell in the middle"
+msgstr "셀의 내용을 가운데 정렬"
+
+msgid "Align the text of the cell left"
+msgstr "셀 텍스트를 왼쪽으로 정렬"
+
+msgid "Align the text of the cell right"
+msgstr "셀 텍스트를 오른쪽으로 정렬"
+
+msgid "Align top (CTRL+SHIFT+y)"
+msgstr "위 정렬 (CTRL+SHIFT+Y)"
+
+msgid "Align vertically aut&omatically"
+msgstr "수직으로 자동 정렬(&O)"
+
+msgid "Align vertically automatically"
+msgstr "수직으로 자동 정렬"
+
+msgid "Also colorize the inner grid border"
+msgstr "내부 그리드도 테두리 색칠"
+
+msgid "Apply last border color"
+msgstr "마지막 테두리 색상 적용"
+
+msgid "Apply last cell color"
+msgstr "마지막 셀 색상 적용"
+
+msgid "Apply last text color"
+msgstr "마지막 텍스트 색상 적용"
+
+msgid "At least one file could not be opened."
+msgstr "파일을 하나 이상 열 수 없습니다."
+
+msgid "Autoexport to HTML"
+msgstr "HTML로 자동 내보내기"
+
+msgid "Autoexport to PDF"
+msgstr "PDF로 자동 내보내기"
+
+msgid "Autoreload documents"
+msgstr "문서 자동 다시 로드"
+
+msgid "Autosave"
+msgstr "자동 저장"
+
+msgid "Autosave load"
+msgstr "자동 저장 로드"
+
+msgid "Available languages"
+msgstr "사용 가능한 언어"
+
+msgid "Background color..."
+msgstr "배경 색상..."
+
+msgid "Backup files"
+msgstr "파일 백업"
+
+msgid "Bitmap copied to clipboard"
+msgstr "클립보드에 복사된 비트맵"
+
+msgid "Bold (CTRL+b)"
+msgstr "굵게 (CTRL+B)"
+
+msgid "Border "
+msgstr "테두리 "
+
+msgid "Border &0"
+msgstr "테두리 &0"
+
+msgid "Border &1"
+msgstr "테두리 &1"
+
+msgid "Border &2"
+msgstr "테두리 &2"
+
+msgid "Border &3"
+msgstr "테두리 &3"
+
+msgid "Border &4"
+msgstr "테두리 &4"
+
+msgid "Border &5"
+msgstr "테두리 &5"
+
+msgid "Border color operations"
+msgstr "테두리 색상 작업"
+
+msgid "Bubble Style Rendering"
+msgstr "버블 스타일 렌더링"
+
+msgid "Can only move this cell from a Nx1 or 1xN grid."
+msgstr "이 셀은 Nx1 또는 1xN 격자에서만 이동할 수 있습니다."
+
+msgid "Can only move this cell into a Nx1 or 1xN grid."
+msgstr "이 셀은 Nx1 또는 1xN 격자로만 이동할 수 있습니다."
+
+msgid "Can paste or drop only exactly one file."
+msgstr "파일을 정확히 하나만 붙여넣거나 삭제할 수 있습니다."
+
+msgid ""
+"Can't sort: make a 1xN selection to indicate what column to sort on, and "
+"what rows to affect"
+msgstr ""
+"정렬할 수 없음: 정렬할 열과 영향을 미칠 행을 나타내기 위해 1xN을 선택합니다"
+
+msgid "Cancel"
+msgstr "취소"
+
+msgid "Cancel text edits"
+msgstr "텍스트 편집 취소"
+
+msgid "Cannot decompress file."
+msgstr "파일 압축을 해제할 수 없습니다."
+
+msgid "Cannot move this cell up in the hierarchy."
+msgstr "이 셀을 계층에서 위로 이동할 수 없습니다."
+
+msgid "Cannot open file."
+msgstr "파일을 열 수 없습니다."
+
+msgid "Case-sensitive search"
+msgstr "대소문자 구분 검색"
+
+msgid "Cell "
+msgstr "셀 "
+
+msgid "Cell color operations"
+msgstr "셀 색상 작업"
+
+msgid "Cell operations"
+msgstr "셀 작업"
+
+msgid "Center (CTRL+SHIFT+e)"
+msgstr "가운데 (CTRL+SHIFT+E)"
+
+msgid "Center the text of the cell"
+msgstr "셀 텍스트 가운데 정렬"
+
+msgid "Change interface language"
+msgstr "인터페이스 언어 변경"
+
+msgid "Change language..."
+msgstr "언어 변경..."
+
+msgid ""
+"Change the image(s) scale to match DPI of the current display. Applies to "
+"all uses of this image."
+msgstr ""
+"현재 디스플레이의 DPI에 맞게 이미지 비율을 변경합니다. 이 이미지의 모든 용도"
+"에 적용됩니다."
+
+msgid ""
+"Change the image(s) size if it is too big or too small, by changing the size "
+"shown on screen. Applies to all uses of this image."
+msgstr ""
+"이미지가 너무 크거나 작은 경우 화면에 표시되는 크기를 변경하여 이미지 크기를 "
+"변경합니다. 이 이미지의 모든 용도에 적용됩니다."
+
+msgid ""
+"Change the image(s) size if it is too big, by reducing the amount of pixels"
+msgstr "이미지가 너무 크면 픽셀 수를 줄여 크기를 변경합니다"
+
+msgid "Change the key binding of a menu item"
+msgstr "메뉴 항목의 키 바인딩 변경"
+
+msgid "Changes have been made, are you sure you wish to continue?"
+msgstr "변경 사항이 적용되었습니다. 계속하시겠습니까?"
+
+msgid "Check for &Updates..."
+msgstr "업데이트 확인(&U)..."
+
+msgid "Check for Updates"
+msgstr "업데이트 확인"
+
+msgid "Check whether there is a newer release of TreeSheets"
+msgstr "TreeSheets의 새 릴리스가 있는지 확인"
+
+msgid "Checking for updates..."
+msgstr "업데이트 확인 중..."
+
+msgid "Choose CSV file to write"
+msgstr "작성할 CSV 파일 선택"
+
+msgid "Choose HTML file to write"
+msgstr "작성할 HTML 파일 선택"
+
+msgid "Choose Lobster file to write"
+msgstr "작성할 Lobster 파일 선택"
+
+msgid "Choose PDF file to write"
+msgstr "작성할 PDF 파일 선택"
+
+msgid "Choose PNG file to write"
+msgstr "작성할 PNG 파일 선택"
+
+msgid "Choose SVG file to write"
+msgstr "작성할 SVG 파일 선택"
+
+msgid "Choose TSV file to write"
+msgstr "작성할 TSV 파일 선택"
+
+msgid "Choose Text file to write"
+msgstr "작성할 텍스트 파일 선택"
+
+msgid "Choose TreeSheets file to save:"
+msgstr "저장할 TreeSheets 파일 선택:"
+
+msgid "Choose XML file to write"
+msgstr "작성할 XML 파일 선택"
+
+msgid "Choose file:"
+msgstr "파일 선택:"
+
+msgid "Choose image file to save:"
+msgstr "저장할 이미지 파일 선택:"
+
+msgid "Choose one of the example documents that come with TreeSheets to open"
+msgstr "TreeSheets에 포함된 예시 문서 중 하나를 선택하여 엽니다"
+
+msgid "Clear replace"
+msgstr "바꾸기 지우기"
+
+msgid "Clear search"
+msgstr "검색 지우기"
+
+msgid "Close current document"
+msgstr "현재 문서 닫기"
+
+msgid "Collapse Ce&lls"
+msgstr "셀 축소"
+
+msgid "Colorize inner grid border"
+msgstr "내부 격자 테두리 색칠"
+
+msgid "Colors"
+msgstr "색상"
+
+msgid "Column width decreased."
+msgstr "열 너비가 감소했습니다."
+
+msgid "Column width increased."
+msgstr "열 너비가 증가했습니다."
+
+msgid "Columns:"
+msgstr "열:"
+
+msgid "Comma delimited text (CSV)..."
+msgstr "쉼표로 구분된 텍스트 (CSV)..."
+
+msgid ""
+"Convert an NxN grid with repeating elements per column into an 1xN grid with "
+"hierarchy, useful to convert data from spreadsheets"
+msgstr ""
+"열당 반복 요소가 있는 NxN 격자를 계층 구조를 가진 1xN 격자로 변환하여 스프레"
+"드시트에서 데이터를 변환하는 데 유용합니다"
+
+msgid "Cop&y Special"
+msgstr "특수 복사(&Y)"
+
+msgid "Copy (CTRL+c)"
+msgstr "복사 (Ctrl+C)"
+
+msgid "Copy As Continuous Text"
+msgstr "연속 텍스트로 복사"
+
+msgid "Copy as &SVG"
+msgstr "SVG로 복사(&S)"
+
+msgid "Copy selection"
+msgstr "복사 선택"
+
+msgid ""
+"Copy the image of the selected cell to the clipboard, at its original size"
+msgstr "선택한 셀의 이미지를 원래 크기로 클립보드에 복사합니다"
+
+msgid "Copy the selection as SVG vector graphics"
+msgstr "선택 영역을 SVG 벡터 그래픽으로 복사"
+
+msgid "Copy with &Images"
+msgstr "이미지와 함께 복사(&I)"
+
+msgid "Copy without tiny cells and sub-grids"
+msgstr "작은 셀 및 하위 격자 없이 복사"
+
+msgid "Corrupt PNG header."
+msgstr "손상된 PNG 헤더입니다."
+
+msgid "Corrupt block header."
+msgstr "손상된 블록 헤더입니다."
+
+#, c-format
+msgid "Could not check for updates: %s"
+msgstr "업데이트를 확인할 수 없습니다: %s"
+
+msgid "Could not check for updates: no release found."
+msgstr "업데이트를 확인할 수 없습니다: 릴리스를 찾을 수 없습니다."
+
+#, c-format
+msgid "Could not register the shortcut %s."
+msgstr "단축키 %s을(를) 등록할 수 없습니다."
+
+msgid "Create a new document"
+msgstr "새 문서 만들기"
+
+msgid "Create a new document from a copy of a TreeSheets file"
+msgstr "TreeSheets 파일의 사본으로 새 문서 만들기"
+
+msgid "Create backup file before document is saved to file"
+msgstr "문서가 파일에 저장되기 전에 백업 파일 만들기"
+
+msgid "Creates a new level of hierarchy around the current selection"
+msgstr "현재 선택 항목을 중심으로 새로운 계층 구조를 만듭니다"
+
+msgid "Cu&t"
+msgstr "잘라내기(&T)"
+
+msgid "Cursor"
+msgstr "커서"
+
+msgid "Cursor Left"
+msgstr "커서 왼쪽"
+
+msgid "Cursor Right"
+msgstr "커서 오른쪽"
+
+msgid "Custom"
+msgstr "사용자 지정"
+
+msgid "Custom dropdown color"
+msgstr "드롭다운 사용자 지정 색상"
+
+msgid "Cut selection"
+msgstr "잘라내기 선택"
+
+msgid "Date and time range"
+msgstr "날짜 및 시간 범위"
+
+msgid "Decrease column width (ALT+mousewheel)"
+msgstr "열 너비 줄이기 (ALT+마우스 휠)"
+
+msgid "Decrease column width (no sub grids, CTRL+ALT+mousewheel)"
+msgstr "열 너비 줄이기 (하위 격자 없음, Ctrl+ALT+마우스 휠)"
+
+msgid "Decrease text size (no sub grids, CTRL+SHIFT+mousewheel)"
+msgstr "텍스트 크기 줄이기 (하위 격자 없음, Ctrl+SHIFT+마우스 휠)"
+
+msgid "Default column width"
+msgstr "기본 열 너비"
+
+msgid "Default column width..."
+msgstr "기본 열 너비..."
+
+msgid "Default format when image is pasted from clipboard or dropped"
+msgstr "클립보드에서 붙여넣거나 놓은 이미지의 기본 형식"
+
+msgid "Default image format"
+msgstr "기본 이미지 형식"
+
+msgid "Delete Before"
+msgstr "이전 삭제"
+
+msgid "Delete Word After"
+msgstr "이후 단어 삭제"
+
+msgid "Delete Word Before"
+msgstr "이전 단어 삭제"
+
+msgid ""
+"Deletes the column of cells after the selected grid line, or the row below"
+msgstr "선택한 격자 줄 또는 아래 행 뒤에 있는 셀 열을 삭제합니다"
+
+msgid ""
+"Deletes the column of cells before the selected grid line, or the row above"
+msgstr "선택한 격자 줄 또는 위의 행 앞에 있는 셀 열을 삭제합니다"
+
+msgid "Deletes the entire word after the cursor"
+msgstr "커서 뒤에 있는 전체 단어를 삭제합니다"
+
+msgid "Deletes the entire word before the cursor"
+msgstr "커서 앞에 있는 전체 단어를 삭제합니다"
+
+msgid "Discard Changes"
+msgstr "변경 사항 버리기"
+
+msgid "Edit &Note"
+msgstr "노트 편집(&N)"
+
+msgid "Edit Note (CTRL+e)"
+msgstr "노트 편집 (CTRL+E)"
+
+msgid "Edit operations"
+msgstr "편집 작업"
+
+msgid "Edit the note of the selected cell"
+msgstr "선택한 셀의 노트 편집"
+
+#, c-format
+msgid "Edited %s %s"
+msgstr "%s %s 편집됨"
+
+msgid "Embed as &JPEG"
+msgstr "JPEG로 삽입(&J)"
+
+msgid "Embed as &PNG"
+msgstr "PNG로 삽입(&P)"
+
+msgid ""
+"Embed the image(s) in the selected cells in JPEG format (reduces data size)"
+msgstr "선택한 셀에 JPEG 형식으로 이미지 삽입 (데이터 크기 감소)"
+
+msgid "Embed the image(s) in the selected cells in PNG format (default)"
+msgstr "선택한 셀에 PNG 형식으로 이미지 삽입 (기본값)"
+
+msgid "Empty to remove the link"
+msgstr "비워 두면 링크가 제거됩니다"
+
+msgid "Encrypt the current document with a password when saving it"
+msgstr "문서를 저장할 때 현재 문서를 비밀번호로 암호화"
+
+msgid "Encrypted document"
+msgstr "암호화된 문서"
+
+msgid "End date and time"
+msgstr "종료 날짜 및 시간"
+
+msgid "End of line of text"
+msgstr "텍스트의 줄의 끝"
+
+msgid "End of text"
+msgstr "텍스트의 끝"
+
+msgid "English"
+msgstr "영어"
+
+msgid "Enter/exit text edit mode"
+msgstr "텍스트 편집 모드 진입/종료"
+
+msgid "Error encrypting file."
+msgstr "파일 암호화 오류가 발생했습니다."
+
+msgid "Error exporting file!"
+msgstr "파일을 내보내는 중 오류가 발생했습니다!"
+
+msgid "Error exporting to PDF file!"
+msgstr "PDF 파일로 내보내는 중 오류가 발생했습니다!"
+
+msgid "Error exporting to SVG file!"
+msgstr "SVG 파일로 내보내는 중 오류가 발생했습니다!"
+
+msgid "Error renaming temporary file."
+msgstr "임시 파일 이름을 변경하는 중 오류가 발생했습니다."
+
+msgid ""
+"Error writing TreeSheets file! Would you like to save at a different "
+"location?"
+msgstr ""
+"TreeSheets 파일을 쓰는 중 오류가 발생했습니다! 다른 위치에 저장하시겠습니까?"
+
+msgid "Error writing image file!"
+msgstr "이미지 파일 쓰기 오류!"
+
+msgid "Error writing image file! (try saving under new filename)."
+msgstr ""
+"이미지 파일을 쓰는 중 오류가 발생했습니다! (새 파일 이름으로 저장 시도)."
+
+msgid "Error writing to file!"
+msgstr "파일 작성 중 오류가 발생했습니다!"
+
+msgid "Error writing to file."
+msgstr "파일에 쓰는 중 오류가 발생했습니다."
+
+#, c-format
+msgid "Evaluation error: \"%s\" is missing an argument"
+msgstr "평가 오류: \"%s\"에 인수가 없습니다"
+
+#, c-format
+msgid "Evaluation error: nothing for \"%s\" to work on"
+msgstr "평가 오류: \"%s\"을(를) 적용할 값이 없습니다"
+
+#, c-format
+msgid "Evaluation error: the variable \"%s\" has no value"
+msgstr "평가 오류: 변수 \"%s\"에 값이 없습니다"
+
+#, c-format
+msgid "Evaluation error: unknown operation \"%s\""
+msgstr "평가 오류: 알 수 없는 작동 \"%s\""
+
+msgid "Evaluation finished."
+msgstr "평가가 완료되었습니다."
+
+msgid "Export &view as"
+msgstr "내보내기(&V)"
+
+msgid "Export cancelled."
+msgstr "내보내기가 취소되었습니다."
+
+msgid "Export the curent view as HTML using nested tables and exported images"
+msgstr "중첩된 테이블과 내보낸 이미지를 사용하여 현재 보기를 HTML로 내보내기"
+
+msgid "Export the current view as HTML as nested bullet points."
+msgstr "현재 보기를 HTML로 중첩된 글머리 기호로 내보냅니다."
+
+msgid ""
+"Export the current view as HTML as nested headers, suitable for importing "
+"into Word's outline mode"
+msgstr ""
+"현재 보기를 HTML로 중첩 헤더로 내보내어 Word의 개요 모드로 가져오기에 적합합"
+"니다"
+
+msgid ""
+"Export the current view as HTML using nested tables, that will look somewhat "
+"like the TreeSheet"
+msgstr ""
+"중첩된 표를 사용하여 현재 보기를 HTML로 내보냅니다. 이 표는 TreeSheet처럼 보"
+"일 것입니다"
+
+msgid ""
+"Export the current view as XML (which can also be reimported without losing "
+"structure)"
+msgstr "현재 보기를 XML로 내보내기 (구조 손실 없이 다시 가져올 수도 있음)"
+
+msgid ""
+"Export the current view as an image. Useful for faithful renderings of the "
+"TreeSheet, and programs that don't accept any of the above options"
+msgstr ""
+"현재 보기를 이미지로 내보냅니다. TreeSheet의 충실한 렌더링과 위의 옵션을 허용"
+"하지 않는 프로그램에 유용합니다"
+
+msgid ""
+"Export the current view as tree structured text, using spaces for each "
+"indentation level. Suitable for importing into mindmanagers and general text "
+"programs"
+msgstr ""
+"현재 보기를 각 들여쓰기 수준에 맞는 공백을 사용하여 트리 구조 텍스트로 내보냅"
+"니다. 마인드 매니저 및 일반 텍스트 프로그램으로 가져오기에 적합합니다"
+
+msgid "Export the current view to a PDF file."
+msgstr "현재 보기를 PDF 파일로 내보내세요."
+
+msgid "Export the current view to a SVG vector file."
+msgstr "현재 보기를 SVG 벡터 파일로 내보냅니다."
+
+msgid ""
+"Export the grid of the current view as CSV, skipping sub-grids. Good for "
+"spreadsheets and databases (use the Flatten operation first to include sub-"
+"grids)"
+msgstr ""
+"현재 보기의 격자를 CSV로 내보내며 하위 격자는 건너뜁니다. 스프레드시트와 데이"
+"터베이스에 적합합니다 (하위 격자를 포함하려면 먼저 평탄화 작업 사용)"
+
+msgid ""
+"Export the grid of the current view as tab separated text, skipping sub-"
+"grids. Good for spreadsheets (use the Flatten operation first to include sub-"
+"grids)"
+msgstr "현재 보기의 격자를 탭으로 구분된 텍스트로 내보내며 하위 격자는 건너뜁니다. 스프레드시트에 적합합니다 (하위 격자를 포함하려면 먼저 평탄화 작업 사용)"
+
+msgid ""
+"Export to a HTML file alongside the original TreeSheets file when document "
+"is saved"
+msgstr "문서가 저장될 때 원본 TreeSheets 파일과 함께 HTML 파일로 내보내기"
+
+msgid ""
+"Export to a HTML file with exported images alongside the original TreeSheets "
+"file when document is saved"
+msgstr ""
+"문서가 저장될 때 원본 TreeSheets 파일과 함께 내보낸 이미지가 포함된 HTML 파일"
+"로 내보내기"
+
+msgid "Export with images"
+msgstr "이미지 포함 내보내기"
+
+msgid "Export without images"
+msgstr "이미지 없이 내보내기"
+
+msgid "Extend Selection Columns Down"
+msgstr "선택 열 아래로 확장"
+
+msgid "Extend Selection Columns Up"
+msgstr "선택 열 위로 확장"
+
+msgid "Extend Selection Down"
+msgstr "선택 아래로 확장"
+
+msgid "Extend Selection Full Columns"
+msgstr "선택 전체 열 확장"
+
+msgid "Extend Selection Full Rows"
+msgstr "선택 전체 행 확장"
+
+msgid "Extend Selection Left"
+msgstr "선택 왼쪽 확장"
+
+msgid "Extend Selection Right"
+msgstr "선택 오른쪽 확장"
+
+msgid "Extend Selection Rows Left"
+msgstr "선택 행 왼쪽으로 확장"
+
+msgid "Extend Selection Rows Right"
+msgstr "선택 행 오른쪽으로 확장"
+
+msgid "Extend Selection Up"
+msgstr "선택 위로 확장"
+
+msgid "Extend Selection Word Left"
+msgstr "선택 단어 왼쪽 확장"
+
+msgid "Extend Selection Word Right"
+msgstr "선택 단어 오른쪽 확장"
+
+msgid "Extend Selection to End"
+msgstr "선택을 끝까지 확장"
+
+msgid "Extend Selection to Start"
+msgstr "선택을 시작으로 확장"
+
+msgid "Failed to get translation."
+msgstr "번역을 가져오는 데 실패했습니다."
+
+msgid "Faster line rendering"
+msgstr "더 빠른 선 렌더링"
+
+msgid "File Tabs on the bottom"
+msgstr "하단의 파일 탭"
+
+msgid "File corrupted!"
+msgstr "파일이 손상되었습니다!"
+
+msgid "File exported successfully."
+msgstr "파일을 성공적으로 내보냈습니다."
+
+msgid ""
+"File has been re-loaded because of modifications of another program / "
+"computer"
+msgstr "다른 프로그램/컴퓨터의 수정으로 인해 파일이 다시 로드되었습니다"
+
+msgid "File load error."
+msgstr "파일 로드 오류입니다."
+
+msgid "File modification conflict!"
+msgstr "파일 수정이 충돌합니다!"
+
+msgid "File of newer version."
+msgstr "최신 버전의 파일입니다."
+
+msgid "File operations"
+msgstr "파일 작업"
+
+msgid "Filter"
+msgstr "필터"
+
+msgid "Filter by tags"
+msgstr "태그로 필터"
+
+msgid "Find and replace in document"
+msgstr "문서에서 찾기 및 바꾸기"
+
+msgid "Find in document"
+msgstr "문서에서 찾기"
+
+msgid "Find operations"
+msgstr "검색 작업"
+
+msgid "Fold All (CTRL+SHIFT+double-click)"
+msgstr "모두 접기 (Ctrl+SHIFT+더블 클릭)"
+
+msgid "Folds the grid of the selected cell(s) recursively"
+msgstr "선택한 셀의 격자를 재귀적으로 접습니다"
+
+msgid ""
+"Follows the link at the cursor or in the selected cell, or else opens its "
+"text in the browser"
+msgstr "커서 위치나 선택한 셀의 링크를 따라가고, 링크가 없으면 셀의 텍스트를 브라우저에서 엽니다"
+
+msgid "Font..."
+msgstr "글꼴..."
+
+msgid "Formula "
+msgstr "수식 "
+
+msgid "Formula bar"
+msgstr "수식 입력줄"
+
+msgid "Found an image type that is not defined in this program."
+msgstr "이 프로그램에서 정의되지 않은 이미지 유형을 찾았습니다."
+
+msgid "Go To &Matching Cell (Text)"
+msgstr "일치 셀로 가기 (텍스트)(&M)"
+
+msgid "Go To Matching Cell (Image)"
+msgstr "일치 셀로 가기 (이미지)"
+
+msgid "Go To Matching Cell (Image, Reverse)"
+msgstr "일치 셀로 가기 (이미지, 반전)"
+
+msgid "Go To Matching Cell (Text, Reverse)"
+msgstr "일치 셀로 가기 (텍스트, 반전)"
+
+msgid "Go to Next Search Result"
+msgstr "다음 검색 결과로 가기"
+
+msgid "Go to next filter match"
+msgstr "다음 필터 일치로 가기"
+
+msgid "Go to next search match"
+msgstr "다음 검색 일치로 가기"
+
+msgid "Go to previous search match"
+msgstr "이전 검색 일치로 가기"
+
+msgid "Go to the document in the next tab"
+msgstr "다음 탭의 문서로 가기"
+
+msgid "Go to the document in the previous tab"
+msgstr "이전 탭의 문서로 가기"
+
+msgid "Grid Style Rendering"
+msgstr "격자 스타일 렌더링"
+
+msgid "HTML (&Bullet points)..."
+msgstr "HTML (글머리 기호)(&B)..."
+
+msgid "HTML (&Outline)..."
+msgstr "HTML (개요)(&O)..."
+
+msgid "Hierarchy &Swap"
+msgstr "계층 교체(&S)"
+
+msgid ""
+"Hold CTRL while pressing right mouse button to quickly set a tag for the "
+"current cell using a popup menu"
+msgstr ""
+"오른쪽 마우스 버튼을 누른 상태에서 Ctrl을 눌러 팝업 메뉴를 사용하여 현재 셀"
+"의 태그를 빠르게 설정합니다"
+
+msgid ""
+"Hold Shift when choosing it to change the selected cells, not the ones inside"
+msgstr "Shift 키를 누른 채 선택하면 선택한 셀만 변경하고 그 안의 셀은 변경하지 않습니다"
+
+msgid "Horizontal Layout with Bubble Style Rendering"
+msgstr "버블 스타일 렌더링을 사용한 가로 레이아웃"
+
+msgid "Horizontal Layout with Grid Style Rendering"
+msgstr "격자 스타일 렌더링을 사용한 가로 레이아웃"
+
+msgid "Horizontal Layout with Line Style Rendering"
+msgstr "선 스타일 렌더링을 사용한 가로 레이아웃"
+
+msgid "Hover shadow"
+msgstr "호버 그림자"
+
+msgid "Hover zoom"
+msgstr "호버 확대/축소"
+
+msgid "How many pixels wide should a page be? (0 for auto fit)"
+msgstr "페이지 너비는 몇 픽셀이어야 하나요? (자동 맞춤의 경우 0)"
+
+msgid "Image "
+msgstr "이미지 "
+
+msgid "Image Resize"
+msgstr "이미지 크기"
+
+msgid "Image operations"
+msgstr "이미지 작업"
+
+msgid "Image(s) have been saved to disk."
+msgstr "이미지가 디스크에 저장되었습니다."
+
+msgid "Images in selected cells have been converted to JPEG format."
+msgstr "선택된 셀의 이미지가 JPEG 형식으로 변환되었습니다."
+
+msgid "Images in selected cells have been converted to PNG format."
+msgstr "선택한 셀의 이미지가 PNG 형식으로 변환되었습니다."
+
+msgid "Import from"
+msgstr "가져오기"
+
+msgid "Increase column width (ALT+mousewheel)"
+msgstr "열 너비 늘이기 (ALT+마우스 휠)"
+
+msgid "Increase column width (no sub grids, CTRL+ALT+mousewheel)"
+msgstr "열 너비 늘이기 (하위 격자 없음, Ctrl+ALT+마우스 휠)"
+
+msgid "Increase text size (no sub grids, CTRL+SHIFT+mousewheel)"
+msgstr "텍스트 크기 늘이기 (하위 격자 없음, Ctrl+SHIFT+마우스 휠)"
+
+msgid "Indented &Text..."
+msgstr "텍스트 들여쓰기(&T)..."
+
+msgid "Indented text..."
+msgstr "텍스트 들여쓰기..."
+
+msgid "Insert New &NxN Grid"
+msgstr "새 NxN 격자 삽입(&N)"
+
+msgid "Insert last image"
+msgstr "최근 이미지 삽입"
+
+msgid "Insert the last image that has been inserted before in TreeSheets."
+msgstr "이전에 삽입된 마지막 이미지를 TreeSheets에 삽입합니다."
+
+msgid "Interactive &tutorial"
+msgstr "대화형 자습서(&T)"
+
+msgid "Internal error: unimplemented operation!"
+msgstr "내부 오류: 구현되지 않은 동작!"
+
+msgid "Invert in dark mode"
+msgstr "어두운 모드로 반전"
+
+msgid "Invert the document in dark mode"
+msgstr "문서를 어두운 모드로 반전"
+
+msgid ""
+"It seems that you are about to paste or drop a TreeSheets file. What would "
+"you like to do?"
+msgstr ""
+"TreeSheets 파일을 붙여넣거나 삭제하려고 하는 것 같습니다. 어떻게 하시겠습니"
+"까?"
+
+msgid "Italic (CTRL+i)"
+msgstr "기울임꼴 (CTRL+i)"
+
+msgid "JPEG"
+msgstr "JPEG"
+
+msgid "JPEG file is corrupted!"
+msgstr "JPEG 파일이 손상되었습니다!"
+
+msgid "Keep previous filter matches"
+msgstr "이전 필터 일치 유지"
+
+msgid "Key binding"
+msgstr "키 바인딩"
+
+msgid "Key bindings..."
+msgstr "키 바인딩..."
+
+msgid "Keybinding cancelled."
+msgstr "키 바인딩이 취소되었습니다."
+
+msgid ""
+"Leave out tiny and filtered cells and all sub-grids when copying cells as "
+"text or HTML"
+msgstr ""
+"셀을 텍스트 또는 HTML로 복사할 때 작은 셀, 필터링된 셀 및 모든 하위 격자를 제"
+"외합니다"
+
+msgid ""
+"Let AI agents run Lobster scripts on the open document through a local socket"
+msgstr "AI 에이전트가 로컬 소켓을 통해 열린 문서에서 Lobster 스크립트를 실행할 수 있게 합니다"
+
+msgid "Line Style Rendering"
+msgstr "선 스타일 렌더링"
+
+msgid "Link"
+msgstr "링크"
+
+msgid "Link (CTRL+K)"
+msgstr "링크 (CTRL+K)"
+
+msgid "Link to"
+msgstr "링크 대상"
+
+msgid "Links"
+msgstr "링크"
+
+msgid ""
+"Links the selected text to a web page, a file or the nearest cell with that "
+"text (CTRL+click follows it)"
+msgstr "선택한 텍스트를 웹 페이지, 파일 또는 그 텍스트가 있는 가장 가까운 셀에 연결합니다 (CTRL+클릭으로 따라감)"
+
+msgid "Load an interactive program operation reference in TreeSheets"
+msgstr "TreeSheets에서 대화형 프로그램 작업 참조 불러오기"
+
+msgid "Load an interactive tutorial in TreeSheets"
+msgstr "TreeSheets에서 대화형 자습서 불러오기"
+
+#, c-format
+msgid "Loaded %s (%d cells, %d characters) in %lld milliseconds."
+msgstr "%s (%d셀, %d문자)를 %lld 밀리초 단위로 로드했습니다."
+
+msgid "Lobster Files (*.lobster)|*.lobster|All Files (*.*)|*.*"
+msgstr "Lobster 파일 (*.lobster)|*.lobster|모든 파일 (*.*)|*.*"
+
+msgid ""
+"Make a 1xN selection to indicate which column to sort on, and which rows to "
+"affect"
+msgstr "정렬할 열과 영향을 미칠 행을 나타내기 위해 1xN을 선택합니다"
+
+msgid "Make a hierarchy layout more vertical (default) or more horizontal"
+msgstr "계층 구조 레이아웃을 더 세로 (기본값) 또는 더 가로로 만들기"
+
+msgid "Maximum number of launches reached."
+msgstr "최대 실행 횟수에 도달했습니다."
+
+msgid "Minimize on close"
+msgstr "닫기 시 최소화"
+
+msgid "Minimize to tray"
+msgstr "트레이에 최소화"
+
+msgid "More than one cell must be selected."
+msgstr "하나 이상의 셀을 선택해야 합니다."
+
+msgid "Move Cells Down"
+msgstr "셀 아래로 이동"
+
+msgid "Move Cells Left"
+msgstr "셀 왼쪽으로 이동"
+
+msgid "Move Cells Right"
+msgstr "셀 오른쪽으로 이동"
+
+msgid "Move Cells Up"
+msgstr "셀 위로 이동"
+
+msgid "Move Selection Down"
+msgstr "선택 아래로 이동"
+
+msgid "Move Selection Down (DOWN)"
+msgstr "선택을 아래로 이동 (DOWN)"
+
+msgid "Move Selection Left"
+msgstr "선택 왼쪽으로 이동"
+
+msgid "Move Selection Left (LEFT)"
+msgstr "선택 왼쪽으로 이동 (LEFT)"
+
+msgid "Move Selection Right"
+msgstr "선택 오른쪽으로 이동"
+
+msgid "Move Selection Right (RIGHT)"
+msgstr "선택 오른쪽으로 이동 (RIGHT)"
+
+msgid "Move Selection Up"
+msgstr "선택 위로 이동"
+
+msgid "Move Selection Up (UP)"
+msgstr "선택 위로 이동 (UP)"
+
+msgid "Move to next cell"
+msgstr "다음 셀로 이동"
+
+msgid "Move to next cell (TAB)"
+msgstr "다음 셀로 이동 (TAB)"
+
+msgid "Move to previous cell"
+msgstr "이전 셀로 이동"
+
+msgid "Move to previous cell (SHIFT+TAB)"
+msgstr "이전 셀로 이동이전 셀로 이동"
+
+msgid "NOTE: key binding will take effect next run of TreeSheets."
+msgstr "참고: 키 바인딩은 다음 TreeSheets 실행 시 적용됩니다."
+
+msgid "Navigate in between cells with cursor keys"
+msgstr "커서 키로 셀 사이 탐색"
+
+msgid "Nearest cell with this text"
+msgstr "이 텍스트가 있는 가장 가까운 셀"
+
+msgid "New (CTRL+n)"
+msgstr "새로 만들기 (Ctrl+N)"
+
+msgid "New Grid (INS)"
+msgstr "새 격자 (INS)"
+
+msgid "New Sheet"
+msgstr "새 시트"
+
+msgid "New file cancelled."
+msgstr "새 파일이 취소되었습니다."
+
+msgid "New from &Template"
+msgstr "템플릿으로 새로 만들기(&T)"
+
+msgid "New subgrid"
+msgstr "새 하위 격자"
+
+msgid "No autoexport"
+msgstr "자동 내보내기 안 함"
+
+msgid "No image found to convert"
+msgstr "변환할 이미지를 찾을 수 없습니다"
+
+msgid "No image in this cell."
+msgstr "이 셀에는 이미지가 없습니다."
+
+msgid "No matches for filter."
+msgstr "필터에 일치하는 항목이 없습니다."
+
+msgid "No matches for search."
+msgstr "검색에 일치하는 항목이 없습니다."
+
+msgid "No matching cell found!"
+msgstr "일치하는 셀을 찾을 수 없습니다!"
+
+msgid "No search string."
+msgstr "검색 문자열이 없습니다."
+
+msgid "No search."
+msgstr "검색이 없습니다."
+
+msgid "No style to paste."
+msgstr "붙여넣을 스타일이 없습니다."
+
+msgid "No subgrid created."
+msgstr "하위 격자가 생성되지 않았습니다."
+
+msgid "No text in this cell."
+msgstr "이 셀에는 텍스트가 없습니다."
+
+msgid "No text selected."
+msgstr "텍스트가 선택되지 않았습니다."
+
+msgid "No text to search for."
+msgstr "검색할 텍스트가 없습니다."
+
+msgid "Not a TreeSheets file."
+msgstr "TreeSheets 파일이 아닙니다."
+
+msgid "Note"
+msgstr "노트"
+
+msgid "Note operations"
+msgstr "노트 작업"
+
+msgid "Nothing more to redo."
+msgstr "더 이상 다시 실행이 없습니다."
+
+msgid "Nothing more to undo."
+msgstr "더 이상 실행 취소가 없습니다."
+
+msgid ""
+"Now viewing TreeSheet to fit to the screen exactly, press F12 to return to "
+"normal."
+msgstr ""
+"이제 TreeSheet를 화면에 정확히 맞추려면 F12 키를 눌러 정상으로 돌아갑니다."
+
+msgid "Open &file"
+msgstr "파일 열기(&F)"
+
+msgid "Open (CTRL+o)"
+msgstr "열기 (Ctrl+O)"
+
+msgid "Open TreeSheets file"
+msgstr "TreeSheets 파일 열기"
+
+msgid "Open an existing document"
+msgstr "기존 문서 열기"
+
+msgid "Open border colors"
+msgstr "테두리 색상 열기"
+
+msgid "Open cell colors"
+msgstr "셀 색상 열기"
+
+msgid "Open e&xample..."
+msgstr "예시 열기(&X)..."
+
+msgid "Open file cancelled."
+msgstr "파일 열기가 취소되었습니다."
+
+msgid "Open from &Menu..."
+msgstr "메뉴에서 열기(&M)..."
+
+msgid "Open from Menu"
+msgstr "메뉴에서 열기"
+
+msgid "Open image dropdown"
+msgstr "이미지 드롭다운 열기"
+
+msgid "Open link in &browser"
+msgstr "브라우저에서 링크 열기(&B)"
+
+msgid "Open text colors"
+msgstr "텍스트 색상 열기"
+
+msgid "Open the Lobster script reference in browser"
+msgstr "브라우저에서 Lobster 스크립트 참조 열기"
+
+msgid "Open the tutorial web page in browser"
+msgstr "브라우저에서 자습서 웹 페이지 열기"
+
+msgid ""
+"Opens up the text from the selected cell in default application for the file "
+"type"
+msgstr "파일 형식에 대한 기본 응용 프로그램에서 선택한 셀의 텍스트를 엽니다"
+
+msgid "Operation reference"
+msgstr "작동 참조"
+
+msgid "Operations"
+msgstr "작동"
+
+msgid "PNG"
+msgstr "PNG"
+
+msgid ""
+"PNG decode failed on some images in this document\n"
+"They have been replaced by red squares."
+msgstr ""
+"이 문서의 일부 이미지에서 PNG 디코딩에 실패했습니다\n"
+"빨간색 사각형으로 대체되었습니다."
+
+msgid "PNG decoder failure"
+msgstr "PNG 디코더 고장"
+
+msgid "PNG file (*.png)|*.png|JPEG file (*.jpg)|*.jpg|All Files (*.*)|*.*"
+msgstr "PNG 파일 (*.png)|*.png|JPEG 파일 (*.jpg)|*.jpg|모든 파일 (*.*)|*.*"
+
+msgid "Page Setup..."
+msgstr "페이지 설정..."
+
+#, c-format
+msgid "Password for %s:"
+msgstr "%s의 비밀번호:"
+
+msgid ""
+"Password to encrypt this document with when saving (leave empty to save it "
+"unencrypted):"
+msgstr ""
+"저장 시 이 문서를 암호화할 비밀번호 (암호화되지 않은 상태로 저장하려면 비워 "
+"두세요):"
+
+msgid "Password unchanged."
+msgstr "비밀번호가 변경되지 않았습니다."
+
+msgid "Paste (CTRL+v)"
+msgstr "붙여넣기 (Ctrl+V)"
+
+msgid "Paste Speci&al"
+msgstr "선택하여 붙여넣기(&A)"
+
+msgid "Paste Style Only"
+msgstr "스타일만 붙여넣기"
+
+msgid "Paste Style Only (CTRL+SHIFT+v)"
+msgstr "스타일만 붙여넣기 (CTRL+SHIFT+V)"
+
+msgid "Paste as &Text"
+msgstr "텍스트로 붙여넣기(&T)"
+
+msgid "Paste as Tab-Separated &Grid"
+msgstr "탭으로 구분된 격자로 붙여넣기(&G)"
+
+msgid "Paste clipboard contents"
+msgstr "클립보드 내용 붙여넣기"
+
+msgid "Paste file path"
+msgstr "파일 경로 붙여넣기"
+
+msgid "Paste or type Lobster code and run it"
+msgstr "Lobster 코드를 붙여넣거나 입력하여 실행"
+
+msgid ""
+"Paste the text of the clipboard as a grid, with tabs separating the columns "
+"and lines separating the rows"
+msgstr ""
+"클립보드의 텍스트를 탭으로 열을, 줄 바꿈으로 행을 구분한 격자로 붙여넣기"
+
+msgid "Paste the text of the clipboard without the styles of the copied cells"
+msgstr "복사한 셀의 스타일 없이 클립보드의 텍스트 붙여넣기"
+
+msgid "Please enable (Options -> Show Toolbar) to use replace."
+msgstr "바꾸기를 사용하려면 (옵션 -> 도구 모음 표시)을 활성화하세요."
+
+msgid "Please enable (Options -> Show Toolbar) to use search."
+msgstr "검색을 사용하려면 (옵션 -> 도구 모음 표시)을 활성화하세요."
+
+msgid "Please enter the default column width:"
+msgstr "기본 열 너비를 입력하세요:"
+
+msgid "Please enter the new image width:"
+msgstr "새 이미지 너비를 입력하세요:"
+
+msgid "Please enter the new key binding string"
+msgstr "새 키 바인딩 문자열을 입력하세요"
+
+msgid "Please enter the percentage you want the image scaled by:"
+msgstr "이미지 크기를 조정하려는 비율을 입력하세요:"
+
+msgid "Please pick a menu item to change the key binding for"
+msgstr "키 바인딩을 변경할 메뉴 항목을 선택하세요"
+
+msgid "Please save the document first."
+msgstr "먼저 문서를 저장하세요."
+
+msgid "Please select Lobster script file(s):"
+msgstr "Lobster 스크립트 파일을 선택하세요:"
+
+msgid "Please select TreeSheets file(s) to load:"
+msgstr "로드할 TreeSheets 파일을 선택하세요:"
+
+msgid "Please select an image file:"
+msgstr "이미지 파일을 선택하세요:"
+
+msgid "Please select example file(s) to load:"
+msgstr "로드할 예시 파일을 선택해 주세요:"
+
+msgid "Please select file(s) to import:"
+msgstr "가져올 파일을 선택하세요:"
+
+msgid "Please select the Lobster script to open:"
+msgstr "열 Lobster 스크립트 파일을 선택하세요:"
+
+msgid "Please select the Lobster script to run:"
+msgstr "실행할 Lobster 스크립트 파일을 선택하세요:"
+
+msgid "Please select the TreeSheets file(s) to add as templates:"
+msgstr "템플릿으로 추가할 TreeSheets 파일을 선택하세요:"
+
+msgid "Please select the TreeSheets file(s) to create documents from:"
+msgstr "문서를 만들 TreeSheets 파일을 선택하세요:"
+
+msgid "Please select the datetime range."
+msgstr "날짜 범위를 선택해 주세요."
+
+msgid "Please select the language for the interface (requires restart)."
+msgstr "인터페이스 언어를 선택해 주세요 (재시작 필요)."
+
+msgid "Please select the script to open:"
+msgstr "열 스크립트를 선택하세요:"
+
+msgid "Please select the script you want to remove from the list:"
+msgstr "목록에서 제거하려는 스크립트를 선택하세요:"
+
+msgid "Please select the template you want to remove from the list:"
+msgstr "목록에서 제거하려는 템플릿을 선택하세요:"
+
+msgid "Press F11 to exit fullscreen mode."
+msgstr "F11 키를 눌러 전체 화면 모드를 종료합니다."
+
+msgid "Previous tab"
+msgstr "이전 탭"
+
+msgid "Print Preview"
+msgstr "인쇄 미리보기"
+
+msgid "Print preview..."
+msgstr "인쇄 미리보기..."
+
+msgid "Quit this program"
+msgstr "이 프로그램 종료"
+
+msgid "Radius &0"
+msgstr "반지름 &0"
+
+msgid "Radius &1"
+msgstr "반지름 &1"
+
+msgid "Radius &2"
+msgstr "반지름 &2"
+
+msgid "Radius &3"
+msgstr "반지름 &3"
+
+msgid "Radius &4"
+msgstr "반지름 &4"
+
+msgid "Radius &5"
+msgstr "반지름 &5"
+
+msgid "Radius &6"
+msgstr "반지름 &6"
+
+msgid "Re&move from Menu..."
+msgstr "메뉴에서 제거(&M)..."
+
+msgid ""
+"Reload when another computer has changed a file (if you have made changes, "
+"asks)"
+msgstr "다른 컴퓨터가 파일을 변경한 경우 다시 로드합니다 (변경한 경우 질문)"
+
+msgid "Remo&ve"
+msgstr "제거(&V)"
+
+msgid "Remove a template from this menu"
+msgstr "이 메뉴에서 템플릿 제거"
+
+msgid "Remove image(s) from the selected cells"
+msgstr "선택한 셀에서 이미지 제거"
+
+msgid "Remove script from list in the menu"
+msgstr "메뉴 목록에서 스크립트 제거"
+
+msgid "Remove script from list..."
+msgstr "목록에서 스크립트 제거..."
+
+msgid "Remove template from list..."
+msgstr "목록에서 템플릿 제거..."
+
+msgid "Render document centered"
+msgstr "문서 가운데로 렌더링"
+
+msgid "Repeat the password:"
+msgstr "비밀번호를 다시 입력하세요:"
+
+msgid "Replace "
+msgstr "바꾸기 "
+
+msgid "Replace &All"
+msgstr "모두 바꾸기(&A)"
+
+msgid "Replace All"
+msgstr "모두 바꾸기"
+
+msgid "Replace in Current &Selection"
+msgstr "현재 선택에서 바꾸기(&S)"
+
+msgid "Replace in Current Selection && &Jump Next"
+msgstr "현재 선택에서 바꾸고 다음으로 이동(&J)"
+
+msgid "Replace in selection"
+msgstr "선택에서 바꾸기"
+
+msgid "Replace operations"
+msgstr "바꾸기 작업"
+
+msgid "Reset &colors"
+msgstr "색상 재설정(&C)"
+
+msgid "Reset column widths"
+msgstr "열 너비 재설정"
+
+msgid "Reset the column widths in the selection to the default column width"
+msgstr "선택 항목의 열 너비를 기본 열 너비로 재설정"
+
+msgid "Reset the toolbar appearance"
+msgstr "도구 모음 모양 재설정"
+
+msgid "Reset toolbar"
+msgstr "도구 모음 재설정"
+
+msgid "Restrict search and replace to view"
+msgstr "보기로 검색 및 바꾸기를 제한"
+
+msgid "Rows:"
+msgstr "행:"
+
+msgid "Run"
+msgstr "실행"
+
+msgid "Run &Code..."
+msgstr "코드 실행(&C)..."
+
+msgid "Run Lobster code"
+msgstr "Lobster 코드 실행"
+
+msgid "Run a Lobster script without adding it to the menu"
+msgstr "메뉴에 추가하지 않고 Lobster 스크립트 실행"
+
+msgid "S&cript"
+msgstr "스크립트(&C)"
+
+msgid "SVG copied to clipboard"
+msgstr "SVG를 클립보드에 복사했습니다"
+
+msgid "Save &As..."
+msgstr "다른 이름으로 저장(&A)..."
+
+msgid "Save (CTRL+s)"
+msgstr "저장 (Ctrl+S)"
+
+msgid "Save All"
+msgstr "모두 저장"
+
+msgid "Save and &Add to Menu"
+msgstr "저장 후 메뉴에 추가(&A)"
+
+msgid "Save and Close"
+msgstr "저장하고 닫기"
+
+msgid "Save as..."
+msgstr "다른 이름으로 저장..."
+
+msgid "Save cancelled."
+msgstr "저장이 취소되었습니다."
+
+msgid ""
+"Save changed documents when the window is minimized or TreeSheets is closed"
+msgstr "창을 최소화하거나 TreeSheets를 닫을 때 변경된 문서를 저장"
+
+msgid "Save current document"
+msgstr "현재 문서 저장"
+
+msgid "Save current document with a different filename"
+msgstr "현재 문서를 다른 파일 이름으로 저장"
+
+msgid ""
+"Save image(s) from selected cell(s) to disk. Multiple images will be saved "
+"with a counter appended to each file name."
+msgstr ""
+"선택한 셀에서 디스크로 이미지를 저장합니다. 각 파일 이름에 카운터가 추가되어 "
+"여러 이미지가 저장됩니다."
+
+msgid "Save on minimize and exit"
+msgstr "최소화 및 종료 시 저장"
+
+msgid "Save open documents periodically to temporary files"
+msgstr "열린 문서를 임시 파일에 주기적으로 저장"
+
+#, c-format
+msgid "Saved %s successfully (in %lld milliseconds)."
+msgstr "%s을(를) 성공적으로 저장했습니다 (%lld 밀리초 단위)."
+
+msgid "Scale (&display only)"
+msgstr "비율 (표시 전용)(&D)"
+
+msgid "Scale (re-sa&mple pixels, by %)"
+msgstr "비율 (픽셀 재샘플링, %)(&M)"
+
+msgid "Scale (re-sample pixels, by &width)"
+msgstr "비율 (픽셀 재샘플링, 너비 기준)(&W)"
+
+msgid "Scroll Down (mousewheel)"
+msgstr "아래로 스크롤 (마우스 휠)"
+
+msgid "Scroll Left"
+msgstr "왼쪽 스크롤"
+
+msgid "Scroll Right"
+msgstr "오른쪽 스크롤"
+
+msgid "Scroll Sheet"
+msgstr "시트 스크롤"
+
+msgid "Scroll Up (mousewheel)"
+msgstr "위로 스크롤 (마우스 휠)"
+
+msgid "Search "
+msgstr "검색 "
+
+msgid ""
+"Search and replace in the visible content of the current view (no folded "
+"grids, no tiny cells)"
+msgstr ""
+"현재 보기의 표시 가능한 내용에서 검색 및 바꾸기 (접힌 격자 및 작은 셀 없음)"
+
+msgid "Search results"
+msgstr "검색 결과"
+
+msgid "Select &Parent"
+msgstr "부모 선택(&P)"
+
+msgid "Select &all in current grid/cell"
+msgstr "현재 격자/셀에서 모두 선택(&A)"
+
+msgid "Select First &Child"
+msgstr "첫 번째 자식 선택(&C)"
+
+msgid "Selected grid is not a table: cells must not already have sub-grids."
+msgstr "선택한 격자는 표가 아닙니다: 셀에 하위 격자가 있어서는 안됩니다."
+
+msgid "Semi-Colon delimited text (CSV)..."
+msgstr "세미콜론으로 구분된 텍스트 (CSV)..."
+
+msgid "Set Grid Border Width"
+msgstr "격자 테두리 너비 설정..."
+
+msgid "Set Pass&word..."
+msgstr "비밀번호 설정(&W)..."
+
+msgid "Set Password"
+msgstr "비밀번호 설정"
+
+msgid "Set Print Scale"
+msgstr "인쇄 비율 설정"
+
+msgid "Set Print Scale..."
+msgstr "인쇄 비율 설정..."
+
+msgid ""
+"Set a custom color for the color dropdowns from the selected cell background"
+msgstr "선택한 셀 배경에서 색상 드롭다운에 대한 사용자 지정 색상 설정"
+
+msgid "Set the color for the document background"
+msgstr "문서 배경의 색상 설정"
+
+msgid ""
+"Set the colors of the cursor, hover shadow, search results, operations and "
+"the custom color of the color dropdowns"
+msgstr "커서, 호버 그림자, 검색 결과, 작동의 색상과 색상 드롭다운의 사용자 지정 색상 설정"
+
+msgid "Set the default column width for a new grid"
+msgstr "새 격자의 기본 열 너비 설정"
+
+msgid "Set the font the document text is displayed with"
+msgstr "문서 텍스트가 표시되는 글꼴 설정"
+
+msgid "Set the font the typewriter text is displayed with."
+msgstr "타자기 텍스트가 표시되는 글꼴을 설정합니다."
+
+msgid "Shade the cell the mouse pointer hovers over"
+msgstr "마우스 포인터가 올려진 셀 음영 처리"
+
+#, no-c-format
+msgid "Show 1% less than the last filter"
+msgstr "마지막 필터보다 1% 더 적게 표시"
+
+#, no-c-format
+msgid "Show 1% more than the last filter"
+msgstr "마지막 필터보다 1% 더 많이 표시"
+
+#, no-c-format
+msgid "Show 10% of last edits"
+msgstr "마지막 편집의 10% 표시"
+
+#, no-c-format
+msgid "Show 20% of last edits"
+msgstr "마지막 편집의 20% 표시"
+
+#, no-c-format
+msgid "Show 5% of last edits"
+msgstr "마지막 편집의 5% 표시"
+
+#, no-c-format
+msgid "Show 50% of last edits"
+msgstr "마지막 편집의 50% 표시"
+
+msgid "Show About dialog"
+msgstr "정보 대화상자 표시"
+
+msgid "Show and hide from any application"
+msgstr "모든 응용 프로그램에서 표시 및 숨기기"
+
+msgid "Show cells with any of these tags:"
+msgstr "다음 태그 중 하나가 있는 셀 표시:"
+
+msgid "Show cells with notes"
+msgstr "노트가 있는 셀 표시"
+
+msgid "Show cells with tags..."
+msgstr "태그가 있는 셀 표시..."
+
+msgid "Show cells with the same cell color"
+msgstr "동일한 셀 색상의 셀 표시"
+
+msgid "Show cells with the same style"
+msgstr "동일한 스타일의 셀 표시"
+
+msgid "Show cells with the same text"
+msgstr "같은 텍스트를 가진 셀 표시"
+
+msgid "Show entire row on match"
+msgstr "일치 시 행 전체 표시"
+
+msgid "Show last edits in specific date range"
+msgstr "특정 날짜 범위에서 마지막 편집 표시"
+
+msgid "Show only cells in current search"
+msgstr "현재 검색에서 셀만 표시"
+
+msgid "Show sub-grids on match"
+msgstr "일치하는 하위 격자 표시"
+
+msgid "Show the cells whose text is one of the checked tags"
+msgstr "텍스트가 선택한 태그 중 하나인 셀을 표시합니다"
+
+msgid ""
+"Show the matches of a new filter in addition to those of the active filter"
+msgstr "새 필터의 일치 항목을 활성 필터의 일치 항목에 추가하여 표시합니다"
+
+msgid "Shrink text in nested grids"
+msgstr "중첩 격자에서 텍스트 축소"
+
+msgid "Single click maximize from tray"
+msgstr "트레이에서 한 번 클릭으로 최대화"
+
+#, c-format
+msgid "Size %s"
+msgstr "크기 %s"
+
+msgid "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):"
+msgstr "일부 아이콘은 Microsoft의 vscode-icons(CC BY 4.0)를 기반으로 합니다:"
+
+msgid "Sort &Ascending"
+msgstr "오름차순 정렬(&A)"
+
+msgid "Sort &Descending"
+msgstr "내림차순 정렬(&D)"
+
+msgid "Start date and time"
+msgstr "시작 날짜 및 시간"
+
+msgid "Start minimized"
+msgstr "최소화로 시작"
+
+msgid "Start of line of text"
+msgstr "텍스트의 줄의 시작"
+
+msgid "Start of text"
+msgstr "텍스트의 시작"
+
+msgid "Start the application minimized"
+msgstr "응용 프로그램 최소화 시작"
+
+msgid ""
+"Starts the cell text with a checkbox, ticks it, or removes it (a click on it "
+"ticks or unticks it)"
+msgstr "셀 텍스트 앞에 체크박스를 추가하거나, 체크하거나, 제거합니다(체크박스를 클릭하면 체크하거나 해제합니다)"
+
+msgid "Statusbar"
+msgstr "상태 표시줄"
+
+msgid "Strikethrough (CTRL+t)"
+msgstr "취소선 (CTRL+t)"
+
+msgid "Swap all cells with this text at this level (or above) with the parent"
+msgstr ""
+"이 수준 (또는 그 이상)에서 이 텍스트를 가진 모든 셀을 부모와 교체합니다"
+
+msgid "Swap mousewheel scrolling and zooming"
+msgstr "마우스 휠 스크롤 및 확대/축소 전환"
+
+msgid "System Default"
+msgstr "시스템 기본값"
+
+msgid "Tab &delimited text (TSV, flat)..."
+msgstr "탭으로 구분된 텍스트 (TSV, 평면)(&D)..."
+
+msgid "Tab delimited text..."
+msgstr "탭으로 구분된 텍스트..."
+
+msgid "Tag"
+msgstr "태그"
+
+msgid ""
+"Takes a hierarchy (nested 1xN or Nx1 grids) and converts it into a flat NxN "
+"grid, useful for export to spreadsheets"
+msgstr ""
+"계층 구조 (중첩된 1xN 또는 Nx1 격자)를 가져와 평평한 NxN 격자로 변환하여 스프"
+"레드시트로 내보내기에 유용합니다"
+
+msgid "Text "
+msgstr "텍스트 "
+
+msgid "Text &Editing"
+msgstr "텍스트 편집(&E)"
+
+msgid "Text &alignment"
+msgstr "텍스트 정렬 (&A)"
+
+msgid "Text Sizing"
+msgstr "텍스트 크기"
+
+msgid "Text Style"
+msgstr "텍스트 스타일"
+
+msgid "Text alignment operations"
+msgstr "텍스트 정렬 작업"
+
+msgid "Text color operations"
+msgstr "텍스트 색상 작업"
+
+msgid "Text has been replaced."
+msgstr "텍스트가 교체되었습니다."
+
+msgid "Text size decreased."
+msgstr "텍스트 크기가 감소했습니다."
+
+msgid "Text size increased."
+msgstr "텍스트 크기가 증가했습니다."
+
+msgid "Text style operations"
+msgstr "텍스트 스타일 작업"
+
+msgid "The Free Form Hierarchical Information Organizer"
+msgstr ""
+"무료 양식 계층적 정보 구성 도구 \n"
+"\n"
+"한국어 번역: 비너스걸"
+
+msgid "The browser could not open at least one link."
+msgstr "브라우저에서 최소한 하나의 링크를 열 수 없습니다."
+
+msgid "The document will be encrypted when saved."
+msgstr "문서는 저장될 때 암호화됩니다."
+
+msgid "The document will be saved unencrypted."
+msgstr "문서는 암호화되지 않은 상태로 저장됩니다."
+
+msgid "The link could not be opened."
+msgstr "링크를 열 수 없습니다."
+
+msgid "The passwords differ."
+msgstr "비밀번호가 다릅니다."
+
+msgid "There are no images in the selection."
+msgstr "선택 항목에 이미지가 없습니다."
+
+msgid "There are no tags in this document."
+msgstr "이 문서에는 태그가 없습니다."
+
+msgid "There is no content to collapse."
+msgstr "축소할 내용이 없습니다."
+
+msgid "This operation doesn't work on thin selections."
+msgstr "이 작업은 얇은 선택에서는 작동하지 않습니다."
+
+msgid "This operation requires a cell that contains a grid."
+msgstr "이 작업에는 격자가 포함된 셀이 필요합니다."
+
+msgid "This operation requires a selection."
+msgstr "이 작업은 선택이 필요합니다."
+
+msgid "This operation works on a single selected cell only."
+msgstr "이 작업은 선택한 단일 셀에서만 작동합니다."
+
+msgid "Toggle &Fullscreen View"
+msgstr "전체 화면 보기 전환(&F)"
+
+msgid "&Scaled Presentation View"
+msgstr "크기 조정된 프레젠테이션 보기(&S)"
+
+msgid "Toggle Fold (CTRL+double-click)"
+msgstr "접기 전환 (Ctrl+더블 클릭)"
+
+msgid "Toggle Vertical Layout"
+msgstr "세로 레이아웃 전환"
+
+msgid "Toggle cell &BOLD"
+msgstr "셀 굵게 전환(&B)"
+
+msgid "Toggle cell &ITALIC"
+msgstr "셀 기울임꼴 전환(&I)"
+
+msgid "Toggle cell &strikethrough"
+msgstr "셀 취소선 전환(&S)"
+
+msgid "Toggle cell &typewriter"
+msgstr "셀 타자기체 전환(&T)"
+
+msgid "Toggle cell &underlined"
+msgstr "셀 밑줄 전환(&U)"
+
+msgid "Toggle todo chec&kbox"
+msgstr "할 일 체크박스 전환(&K)"
+
+msgid "Toggle whether documents are rendered centered or left aligned"
+msgstr "문서를 중앙에 렌더링할지 왼쪽 정렬할지 전환"
+
+msgid "Toggle whether file tabs are shown on top or on bottom of the documents"
+msgstr "파일 탭을 문서의 위쪽 또는 아래쪽에 표시할지 전환"
+
+msgid "Toggle whether lines are drawn solid (faster rendering) or dashed"
+msgstr "선을 실선으로 그릴지 (더 빠른 렌더링) 또는 점선으로 그릴지 전환"
+
+msgid "Toggle whether only one click is required to maximize from system tray"
+msgstr "시스템 트레이에서 최대화를 위해 한 번의 클릭만 필요한지 전환"
+
+msgid "Toggle whether statusbar is shown below the documents"
+msgstr "상태 표시줄이 문서 아래에 표시될지 전환"
+
+msgid "Toggle whether text gets smaller the deeper a grid is nested"
+msgstr "격자가 더 깊게 중첩될수록 텍스트 크기가 작아지는지 여부 전환"
+
+msgid ""
+"Toggle whether the cursor keys are used for navigation in addition to text "
+"editing"
+msgstr "커서 키가 텍스트 편집 외에도 탐색에 사용되는지 여부 전환"
+
+msgid "Toggle whether the window is minimized instead of closed"
+msgstr "창이 닫히지 않고 최소화되는지 여부를 전환"
+
+msgid "Toggle whether toolbar is shown between menu bar and documents"
+msgstr "메뉴 표시줄과 문서 사이에 도구 모음 표시 여부를 전환"
+
+msgid "Toggles showing the grid of the selected cell(s)"
+msgstr "선택한 셀의 격자 표시 전환"
+
+msgid "Toogle whether window is minimized to system tray"
+msgstr "창이 시스템 트레이에 최소화되었는지 여부를 전환"
+
+msgid "Toolbar"
+msgstr "도구 모음"
+
+#, c-format
+msgid ""
+"TreeSheets %s is available, you have %s.\n"
+"Do you want to open its download page?"
+msgstr ""
+"TreeSheets %s을(를) 사용할 수 있습니다. 현재 버전은 %s입니다.\n"
+"다운로드 페이지를 여시겠습니까?"
+
+#, c-format
+msgid "TreeSheets %s is the latest version."
+msgstr "TreeSheets %s이(가) 최신 버전입니다."
+
+msgid "TreeSheets Files (*.cts)|*.cts|All Files (*.*)|*.*"
+msgstr "TreeSheets 파일 (*.cts)|*.cts|모든 파일 (*.*)|*.*"
+
+msgid "Turn filter &off"
+msgstr "필터 끄기(&O)"
+
+msgid "Tutorial &web page"
+msgstr "자습서 웹 페이지(&W)"
+
+msgid "Tutorial web page could not be found."
+msgstr "자습서 웹 페이지를 찾을 수 없습니다."
+
+msgid "Typewriter (CTRL+ALT+t)"
+msgstr "타자기체 (CTRL+ALT+T)"
+
+msgid "Typewriter font..."
+msgstr "타자기 글꼴..."
+
+msgid "Underline (CTRL+u)"
+msgstr "밑줄 (CTRL+u)"
+
+msgid "Undo (CTRL+z)"
+msgstr "실행 취소 (Ctrl+Z)"
+
+msgid "Unfold All (CTRL+SHIFT+double-click)"
+msgstr "모두 펴기 (Ctrl+SHIFT+더블 클릭)"
+
+msgid "Unfolds the grid of the selected cell(s) recursively"
+msgstr "선택한 셀의 격자를 재귀적으로 펼칩니다"
+
+msgid "Uses"
+msgstr "사용"
+
+msgid "Variable &Assign"
+msgstr "변수 할당(&A)"
+
+msgid "Variable &Read"
+msgstr "변수 읽기(&R)"
+
+msgid "Variable assignments"
+msgstr "변수 할당"
+
+msgid "Variable reads"
+msgstr "변수 읽기"
+
+msgid "Vertical Layout with Bubble Style Rendering"
+msgstr "버블 스타일 렌더링을 사용한 세로 레이아웃"
+
+msgid "Vertical Layout with Grid Style Rendering"
+msgstr "격자 스타일 렌더링을 사용한 세로 레이아웃"
+
+msgid "Vertical Layout with Line Style Rendering"
+msgstr "선 스타일 렌더링을 사용한 세로 레이아웃"
+
+msgid "Views"
+msgstr "보기"
+
+msgid "Web page or file"
+msgstr "웹 페이지 또는 파일"
+
+msgid "What size grid would you like to start with?"
+msgstr "어떤 크기의 격자로 시작하시겠습니까?"
+
+msgid "What subgrid size would you like to start with?"
+msgstr "어떤 하위 격자 크기로 시작하시겠습니까?"
+
+msgid ""
+"When a cell in a row matches the current filter, show the whole row normally "
+"instead of only the matching cell"
+msgstr ""
+"행의 셀이 현재 필터와 일치하면, 일치하는 셀만이 아니라 해당 행 전체를 일반적"
+"으로 표시합니다"
+
+msgid ""
+"When a cell matches the current filter, show everything in the grid inside "
+"it normally instead of filtering it too"
+msgstr ""
+"셀이 현재 필터와 일치하면, 그 안의 격자에 있는 모든 항목을 일반적으로 표시하"
+"고 필터링은 적용하지 않습니다"
+
+msgid "Width"
+msgstr "너비"
+
+#, c-format
+msgid "Width %s"
+msgstr "너비 %s"
+
+msgid "Word Left"
+msgstr "단어 왼쪽"
+
+msgid "Word Right"
+msgstr "단어 오른쪽"
+
+msgid "Wrong password (or the file is corrupted)."
+msgstr "비밀번호가 올바르지 않거나 (또는 파일이 손상되었습니다)."
+
+#, c-format
+msgid "Wrong password (or the file is corrupted). Password for %s:"
+msgstr ""
+"비밀번호가 올바르지 않거나 (또는 파일이 손상되었습니다). %s의 비밀번호:"
+
+msgid "XML (attributes too, for OPML etc)..."
+msgstr "XML (OMPL 등의 속성도 포함)..."
+
+msgid "XML..."
+msgstr "XML..."
+
+msgid "You need to select one cell if you want to search for its text."
+msgstr "텍스트를 검색하려면 하나의 셀을 선택해야 합니다."
+
+msgid "Zlib error while writing file."
+msgstr "파일을 작성하는 동안 Zlib 오류가 발생했습니다."
+
+msgid "Zoom &In (CTRL+mousewheel)"
+msgstr "확대 (Ctrl+마우스 휠)(&I)"
+
+msgid "Zoom &Out (CTRL+mousewheel)"
+msgstr "축소 (Ctrl+마우스 휠)(&O)"
+
+msgid "Zoom In (CTRL+mousewheel)"
+msgstr "확대 (Ctrl+마우스 휠)"
+
+msgid "Zoom Out (CTRL+mousewheel)"
+msgstr "축소 (Ctrl+마우스 휠)"
+
+msgid "Zoom on cells cursor hovers on"
+msgstr "커서가 있는 셀을 확대/축소"
+
+msgid "Zoom operations"
+msgstr "확대/축소 작업"
+
+msgid "Zoomed in."
+msgstr "확대합니다."
+
+msgid "Zoomed out."
+msgstr "축소합니다."
+
+msgid "changes the orientation of a grid"
+msgstr "격자의 방향을 변경합니다"
+
+msgid "couldn't import file!"
+msgstr "파일을 가져올 수 없습니다!"
+
+msgid "nothing to resize"
+msgstr "크기 조정할 항목 없음"
+
+msgid "only sets the colors and style of the copied cell, and keeps the text"
+msgstr "복사된 셀의 색상과 스타일만 설정하고 텍스트를 보관합니다"
+
+msgid "only works in cell text mode"
+msgstr "셀 텍스트 모드에서만 작동합니다"
+
+msgid "redo any undo steps, if you haven't made changes since"
+msgstr "이후 변경한 적이 없는 경우 실행 취소 단계를 다시 실행합니다"
+
+msgid "revert the changes, one step at a time"
+msgstr "변경 사항을 한 번에 한 단계씩 되돌리기"
+
+msgid "scale:"
+msgstr "비율:"

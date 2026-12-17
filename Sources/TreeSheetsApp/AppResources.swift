@@ -34,6 +34,7 @@ enum AppResources {
             .resolvingSymlinksInPath()
         var ancestor = execURL.deletingLastPathComponent()
         for _ in 0..<8 {
+            appendIfDirectory(ancestor.appendingPathComponent("Assets"))
             appendIfDirectory(ancestor.appendingPathComponent("treesheet/upstream/TS"))
             appendIfDirectory(ancestor.appendingPathComponent("upstream/TS"))
             let parent = ancestor.deletingLastPathComponent()
@@ -43,6 +44,7 @@ enum AppResources {
 
         // 3. Relative to current working directory
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+        appendIfDirectory(cwd.appendingPathComponent("Assets"))
         appendIfDirectory(cwd.appendingPathComponent("treesheet/upstream/TS"))
         appendIfDirectory(cwd.appendingPathComponent("../treesheet/upstream/TS"))
         appendIfDirectory(cwd.appendingPathComponent("../../treesheet/upstream/TS"))

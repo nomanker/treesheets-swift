@@ -617,6 +617,7 @@ enum WorkbenchDialog: Identifiable {
     case pluginManager
     case quickJump(initialQuery: String = "")
     case about
+    case checkUpdates
 
     var id: String {
         switch self {
@@ -651,6 +652,7 @@ enum WorkbenchDialog: Identifiable {
         case .quickJump(let initialQuery):
             return initialQuery.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") ? "commandPalette" : "quickJump"
         case .about: return "about"
+        case .checkUpdates: return "checkUpdates"
         }
     }
 
@@ -683,6 +685,7 @@ enum WorkbenchDialog: Identifiable {
         case .quickJump(let initialQuery):
             return initialQuery.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") ? "commandPalette" : "quickJump"
         case .about: return "about"
+        case .checkUpdates: return "checkUpdates"
         }
     }
 
@@ -723,6 +726,7 @@ enum WorkbenchDialog: Identifiable {
                 ? localization.tr("Command Palette…")
                 : localization.tr("Quick Jump to Subgrid…")
         case .about: return localization.tr("About TreeSheets")
+        case .checkUpdates: return localization.tr("Check for Updates…")
         }
     }
 }
@@ -1178,6 +1182,9 @@ final class WorkbenchState: ObservableObject {
     @Published var showPrintPreview: Bool = false
     @Published var statusMessage: String = ""
     @Published var activeDialog: WorkbenchDialog? = nil
+    @Published var updateState: UpdateCheckState = .idle
+    @Published var dismissedUpdateVersion: String? = nil
+    private var updateTask: Task<Void, Never>? = nil
     @Published var encryptedDialogErrorMessage: String = ""
     /// Live editable draft for the `HYPERLINK` dialog (`upstream/src/document.h:3897-3908`).
     /// Auto-switches `internalLink = false` whenever a pasted/typed value satisfies `Text::IsURL`.
@@ -4072,6 +4079,7 @@ final class WorkbenchState: ObservableObject {
         isReady = true
         if !launchConfig.headless {
             startPluginDirectoryWatcher()
+            scheduleSilentStartupUpdateCheck()
         }
         startPeriodicTimer()
         saveSession()
@@ -8154,9 +8162,11 @@ final class WorkbenchState: ObservableObject {
             }
             return
         case "CHECKUPDATES":
-            if !launchConfig.headless, let url = URL(string: "https://github.com/aardappel/treesheets/releases") {
-                NSWorkspace.shared.open(url)
+            activeDialog = .checkUpdates
+            if !launchConfig.headless {
+                checkForUpdates(silent: false)
             }
+            bumpRevision()
             return
         case "ABOUT":
             // `upstream/src/document.h:2619-2642`: present localized About dialog cleanly in both GUI and headless inspection.
@@ -9452,6 +9462,80 @@ final class WorkbenchState: ObservableObject {
         } catch {
             try? fm.removeItem(at: tempURL)
             throw error
+        }
+    }
+
+    // MARK: - Zero-Bridge GitHub Releases Self-Updater (`AppUpdater.swift`)
+
+    private func scheduleSilentStartupUpdateCheck() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, !self.launchConfig.headless else { return }
+            self.checkForUpdates(silent: true)
+        }
+    }
+
+    func checkForUpdates(silent: Bool = false) {
+        if case .downloading = updateState { return }
+        updateTask?.cancel()
+        if !silent {
+            updateState = .checking
+            bumpRevision()
+        }
+        updateTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                if let info = try await AppUpdater.checkForUpdates() {
+                    if !silent {
+                        self.dismissedUpdateVersion = nil
+                    }
+                    self.updateState = .available(info)
+                    self.statusMessage = self.localization.tr("Update available: v%s")
+                        .replacingOccurrences(of: "%s", with: info.version)
+                } else if !silent {
+                    self.updateState = .upToDate
+                    self.statusMessage = self.localization.tr("You're up to date (v%s).")
+                        .replacingOccurrences(of: "%s", with: AppUpdater.currentVersion)
+                }
+            } catch {
+                if !silent {
+                    self.updateState = .failed(error.localizedDescription)
+                    self.statusMessage = self.localization.tr("Update check failed: %s")
+                        .replacingOccurrences(of: "%s", with: error.localizedDescription)
+                }
+            }
+            self.bumpRevision()
+        }
+    }
+
+    func dismissUpdateBanner() {
+        if case .available(let info) = updateState {
+            dismissedUpdateVersion = info.version
+            bumpRevision()
+        }
+    }
+
+    func installAvailableUpdate() {
+        guard case .available(let info) = updateState else { return }
+        updateTask?.cancel()
+        updateState = .downloading(
+            localization.tr("Downloading v%s…").replacingOccurrences(of: "%s", with: info.version)
+        )
+        bumpRevision()
+        updateTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                self.saveSession()
+                try await AppUpdater.downloadAndInstall(info)
+                self.updateState = .downloading(self.localization.tr("Installing and restarting…"))
+                self.bumpRevision()
+                NSApp.terminate(nil)
+            } catch {
+                self.updateState = .failed(error.localizedDescription)
+                self.statusMessage = self.localization.tr("Update failed: %s")
+                    .replacingOccurrences(of: "%s", with: error.localizedDescription)
+                self.bumpRevision()
+            }
         }
     }
 

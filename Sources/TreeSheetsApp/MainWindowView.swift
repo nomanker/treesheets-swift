@@ -30,6 +30,11 @@ struct MainWindowView: View {
                         )
                     }
 
+                    UpdateNotificationBannerView(
+                        workbench: workbench,
+                        localization: localization
+                    )
+
                     if workbench.findMode != nil {
                         FindBarView(
                             workbench: workbench,
@@ -103,6 +108,81 @@ struct MainWindowView: View {
                 localization: localization,
                 dialog: dialog
             )
+        }
+    }
+}
+
+// MARK: - Herdr-Style Zero-Bridge Update Notification Banner
+
+private struct UpdateNotificationBannerView: View {
+    @ObservedObject var workbench: WorkbenchState
+    @ObservedObject var localization: AppLocalization
+
+    var body: some View {
+        switch workbench.updateState {
+        case .available(let info) where workbench.dismissedUpdateVersion != info.version:
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(Color.accentColor)
+                Text(
+                    localization.tr("New version v%s is available!")
+                        .replacingOccurrences(of: "%s", with: info.version)
+                )
+                .font(.system(size: 12, weight: .semibold))
+                Text(
+                    localization.tr("Current version: v%s (%a)")
+                        .replacingOccurrences(of: "%s", with: AppUpdater.currentVersion)
+                        .replacingOccurrences(of: "%a", with: AppUpdater.currentArch)
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                Spacer()
+                if let notesURL = info.releaseNotesURL {
+                    Button(localization.tr("Release Notes")) {
+                        NSWorkspace.shared.open(notesURL)
+                    }
+                    .buttonStyle(.link)
+                    .controlSize(.small)
+                }
+                Button(localization.tr("One-Click Update")) {
+                    workbench.installAvailableUpdate()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button {
+                    workbench.dismissUpdateBanner()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help(localization.tr("Later"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.accentColor.opacity(0.10))
+            .overlay(alignment: .bottom) {
+                Divider()
+            }
+
+        case .downloading(let message):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(message)
+                    .font(.system(size: 12, weight: .medium))
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.accentColor.opacity(0.08))
+            .overlay(alignment: .bottom) {
+                Divider()
+            }
+
+        default:
+            EmptyView()
         }
     }
 }

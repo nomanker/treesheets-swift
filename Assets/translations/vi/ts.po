@@ -1,0 +1,2352 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: \n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-03 15:43+0200\n"
+"PO-Revision-Date: 2026-09-17 12:38+0700\n"
+"Last-Translator: Vũ Anh Vũ\n"
+"Language-Team: Vietnamese\n"
+"Language: vi_VN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: Poedit 3.9\n"
+
+#, c-format
+msgid "%d cell(s)"
+msgstr "%d ô"
+
+#, c-format
+msgid "%d character(s)"
+msgstr "%d ký tự"
+
+#, c-format
+msgid ""
+"%s\n"
+"has been modified on disk by another program / computer:\n"
+"Would you like to discard your changes and re-load from disk?"
+msgstr ""
+"%s\n"
+"đã bị thay đổi trên đĩa bởi một chương trình / máy tính khác:\n"
+"Bạn có muốn hủy bỏ các thay đổi và tải lại từ đĩa không?"
+
+#, c-format
+msgid "%s shows TreeSheets or minimizes it, wherever the focus is"
+msgstr "%s hiện TreeSheets hoặc thu nhỏ nó, bất kể tiêu điểm đang ở đâu"
+
+msgid "&About..."
+msgstr "&Thông tin..."
+
+msgid "&Add Cell Text as Tag"
+msgstr "&Thêm văn bản ô thành thẻ"
+
+msgid "&Add Files as Templates..."
+msgstr "Thêm tệp làm mẫu (&A)..."
+
+msgid "&Add to Menu..."
+msgstr "Thêm vào menu (&A)..."
+
+msgid "&Add..."
+msgstr "&Thêm..."
+
+msgid "&Browsing"
+msgstr "&Duyệt"
+
+msgid "&Clear Views"
+msgstr "&Xóa các chế độ xem"
+
+msgid "&Close"
+msgstr "Đóng (&C)"
+
+msgid "&Colors..."
+msgstr "Màu &sắc..."
+
+msgid "&Comma delimited text (CSV, flat)..."
+msgstr "Văn bản phân tách bằng dấu phẩy (&CSV, phẳng)..."
+
+msgid "&Copy"
+msgstr "Sao chép (&C)"
+
+msgid "&Copy as Bitmap"
+msgstr "Sao chép dưới dạng &Bitmap"
+
+msgid "&Copy to clipboard"
+msgstr "Sao chép vào khay nhớ tạm (&C)"
+
+msgid "&Data"
+msgstr "&Dữ liệu"
+
+msgid "&Decrease font size (CTRL+ALT+SHIFT+mousewheel)"
+msgstr "Giảm kích thước phông chữ (&D) (CTRL+ALT+SHIFT+lăn chuột)"
+
+msgid "&Decrease text size (SHIFT+mousewheel)"
+msgstr "&Giảm kích thước chữ (SHIFT+lăn chuột)"
+
+msgid "&Defaults"
+msgstr "Mặc &định"
+
+msgid "&Delete After"
+msgstr "&Xóa phần sau"
+
+msgid "&Edit"
+msgstr "Chỉnh &sửa"
+
+msgid "&Exit"
+msgstr "Thoát (&X)"
+
+msgid "&File"
+msgstr "Tệp (&F)"
+
+msgid "&Flatten"
+msgstr "Làm &phẳng"
+
+msgid "&Formula"
+msgstr "Công thức (&F)"
+
+msgid "&Grid Reorganization"
+msgstr "Tổ chức lại &lưới"
+
+msgid "&HTML (Tables+Styling)..."
+msgstr "&HTML (Bảng+Định dạng)..."
+
+msgid "&HTML (Tables+Styling+Images)..."
+msgstr "&HTML (Bảng+Định dạng+Hình ảnh)..."
+
+msgid "&Help"
+msgstr "Trợ giúp (&H)"
+
+msgid "&Hierarchify"
+msgstr "Phân cấp &hóa"
+
+msgid "&Horizontal View"
+msgstr "Chế độ xem ngang (&H)"
+
+msgid "&Image..."
+msgstr "Hình ảnh (&I)..."
+
+msgid "&Images"
+msgstr "Hình ảnh (&I)"
+
+msgid "&Increase font size (CTRL+ALT+SHIFT+mousewheel)"
+msgstr "Tăng kích thước phông chữ (&I) (CTRL+ALT+SHIFT+lăn chuột)"
+
+msgid "&Increase text size (SHIFT+mousewheel)"
+msgstr "Tăng kích thước chữ (&I) (SHIFT+lăn chuột)"
+
+msgid "&Insert New Grid"
+msgstr "Chèn lướ&i mới"
+
+msgid "&Layout && Render Style"
+msgstr "Bố cục && Phong cách hiển thị (&L)"
+
+msgid "&Link..."
+msgstr "&Liên kết..."
+
+msgid "&Mark as"
+msgstr "Đánh dấu là (&M)"
+
+msgid "&New"
+msgstr "Mới (&N)"
+
+msgid "&Next Match"
+msgstr "Kết quả tiếp theo (&N)"
+
+msgid "&Next tab"
+msgstr "Tab tiếp theo (&N)"
+
+msgid "&Open File as Template..."
+msgstr "Mở tệp làm mẫu (&O)..."
+
+msgid "&Open..."
+msgstr "Mở (&O)..."
+
+msgid "&Operation"
+msgstr "Thao tác (&O)"
+
+msgid "&Options"
+msgstr "Tùy chọn (&O)"
+
+msgid "&PDF..."
+msgstr "PDF... (&P)"
+
+msgid "&Paste"
+msgstr "Dán (&P)"
+
+msgid "&Previous Match"
+msgstr "Kết quả trước (&P)"
+
+msgid "&Print..."
+msgstr "In (&P)..."
+
+msgid "&Program"
+msgstr "Chương trình (&P)"
+
+msgid "&Recent files"
+msgstr "Các tệp gần đây (&R)"
+
+msgid "&Redo"
+msgstr "Làm lại (&R)"
+
+msgid "&Remove Cell Text from Tags"
+msgstr "Xóa văn bản ô khỏi các thẻ (&R)"
+
+msgid "&Remove Template..."
+msgstr "Xóa mẫu (&R)..."
+
+msgid "&Replace"
+msgstr "Thay thế (&R)"
+
+msgid "&Reset Scale (display only)"
+msgstr "Đặt lại tỷ lệ (&R) (chỉ hiển thị)"
+
+msgid "&Reset font size"
+msgstr "Đặt lại kích thước phông chữ (&R)"
+
+msgid "&Reset text sizes"
+msgstr "Đặt lại kích thước chữ (&R)"
+
+msgid "&Reset text styles"
+msgstr "Đặt lại định dạng chữ (&R)"
+
+msgid "&Roundness of grid borders"
+msgstr "Độ bo góc của viền lưới (&R)"
+
+msgid "&Run"
+msgstr "Chạy (&R)"
+
+msgid "&Run File..."
+msgstr "Chạy tệp (&R)..."
+
+msgid "&Save"
+msgstr "Lưu (&S)"
+
+msgid "&Save as..."
+msgstr "Lưu dưới dạng (&S)..."
+
+msgid "&Script reference"
+msgstr "Tham chiếu kịch bản (&S)"
+
+msgid "&Search"
+msgstr "Tìm kiếm (&S)"
+
+msgid "&Selection"
+msgstr "Vùng chọn (&S)"
+
+msgid "&Set Cell Text to tag (use CTRL+RMB)"
+msgstr "Đặt văn bản ô thành thẻ (&S) (dùng CTRL+Chuột phải)"
+
+msgid "&Set custom color from cell background"
+msgstr "Đặt màu tùy chỉnh từ nền ô (&S)"
+
+msgid "&Shrink text of all sub-grids"
+msgstr "Thu nhỏ văn bản của tất cả lưới con (&S)"
+
+msgid "&Transpose"
+msgstr "Chuyển vị (&T)"
+
+msgid "&Undo"
+msgstr "Hoàn tác (&U)"
+
+msgid "&Vector graphics..."
+msgstr "Đồ họa &vector..."
+
+msgid "&Vertical View"
+msgstr "Chế độ xem dọc (&V)"
+
+msgid "&View"
+msgstr "Hiển thị (&V)"
+
+msgid "&Wrap in new parent"
+msgstr "Bao quanh trong mục cha mới (&W)"
+
+msgid "&XML..."
+msgstr "&XML..."
+
+msgid "*.*"
+msgstr "*.*"
+
+msgid "...and jump to the end of the text"
+msgstr "...và nhảy đến cuối văn bản"
+
+msgid "...and progress to the first cell in the new row"
+msgstr "...và chuyển đến ô đầu tiên trong hàng mới"
+
+msgid "...and progress to the next cell on the right"
+msgstr "...và chuyển đến ô tiếp theo bên phải"
+
+msgid "1:1 scale restored."
+msgstr "Đã khôi phục tỷ lệ 1:1."
+
+msgid "<unnamed>"
+msgstr "<chưa đặt tên>"
+
+msgid "A temporary autosave file exists, would you like to load it instead?"
+msgstr "Có tệp tự động lưu tạm thời, bạn có muốn tải tệp đó không?"
+
+msgid "A&gent Socket"
+msgstr "Socket tác tử (&G)"
+
+msgid "Add &Current Document as Template"
+msgstr "Thêm tài liệu hiện tại làm mẫu (&C)"
+
+msgid "Add Image"
+msgstr "Thêm hình ảnh"
+
+msgid "Add Lobster scripts to the menu"
+msgstr "Thêm kịch bản Lobster vào menu"
+
+msgid "Add TreeSheets files to this menu as templates"
+msgstr "Thêm các tệp TreeSheets vào menu này làm mẫu"
+
+msgid "Add an image to the selected cell"
+msgstr "Thêm hình ảnh vào ô được chọn"
+
+msgid "Add the file of the current document to this menu as a template"
+msgstr "Thêm tệp của tài liệu hiện tại vào menu này làm mẫu"
+
+msgid "Adds a NxN grid to the selected cell"
+msgstr "Thêm một lưới NxN vào ô được chọn"
+
+msgid "Adds a grid to the selected cell"
+msgstr "Thêm lưới vào ô được chọn"
+
+msgid "Agent socket closed"
+msgstr "Đã đóng socket tác tử"
+
+#, c-format
+msgid "Agent socket: %s"
+msgstr "Socket tác tử: %s"
+
+msgid "Align &automatically"
+msgstr "Căn lề tự động (&A)"
+
+msgid "Align &bottom"
+msgstr "Căn dưới (&B)"
+
+msgid "Align &center"
+msgstr "Căn giữa (&C)"
+
+msgid "Align &left"
+msgstr "Căn trái (&L)"
+
+msgid "Align &middle"
+msgstr "Căn giữa theo chiều dọc (&M)"
+
+msgid "Align &right"
+msgstr "Căn phải (&R)"
+
+msgid "Align &top"
+msgstr "Căn trên (&T)"
+
+msgid "Align automatically (CTRL+SHIFT+d)"
+msgstr "Căn lề tự động (CTRL+SHIFT+d)"
+
+msgid "Align bottom (CTRL+SHIFT+n)"
+msgstr "Căn dưới (CTRL+SHIFT+n)"
+
+msgid "Align left (CTRL+SHIFT+l)"
+msgstr "Căn trái (CTRL+SHIFT+l)"
+
+msgid "Align middle (CTRL+SHIFT+h)"
+msgstr "Căn giữa theo chiều dọc (CTRL+SHIFT+h)"
+
+msgid "Align right (CTRL+SHIFT+r)"
+msgstr "Căn phải (CTRL+SHIFT+r)"
+
+msgid ""
+"Align right-to-left text (such as Arabic or Hebrew) right, and all other "
+"text left"
+msgstr ""
+"Căn phải văn bản viết từ phải sang trái (như tiếng Ả Rập hoặc tiếng Do "
+"Thái), và căn trái mọi văn bản khác"
+
+msgid "Align the content of the cell at the bottom"
+msgstr "Căn nội dung của ô xuống dưới"
+
+msgid "Align the content of the cell at the top"
+msgstr "Căn nội dung của ô lên trên"
+
+msgid ""
+"Align the content of the cell at the top, or in the middle in line style if "
+"it has no grid"
+msgstr ""
+"Căn nội dung của ô lên trên, hoặc vào giữa theo kiểu đường kẻ nếu ô không có "
+"lưới"
+
+msgid "Align the content of the cell in the middle"
+msgstr "Căn nội dung của ô vào giữa theo chiều dọc"
+
+msgid "Align the text of the cell left"
+msgstr "Căn trái văn bản của ô"
+
+msgid "Align the text of the cell right"
+msgstr "Căn phải văn bản của ô"
+
+msgid "Align top (CTRL+SHIFT+y)"
+msgstr "Căn trên (CTRL+SHIFT+y)"
+
+msgid "Align vertically aut&omatically"
+msgstr "Căn dọc tự động (&O)"
+
+msgid "Align vertically automatically"
+msgstr "Căn dọc tự động"
+
+msgid "Also colorize the inner grid border"
+msgstr "Đồng thời tô màu đường viền lưới bên trong"
+
+msgid "Apply last border color"
+msgstr "Áp dụng màu viền gần nhất"
+
+msgid "Apply last cell color"
+msgstr "Áp dụng màu ô gần nhất"
+
+msgid "Apply last text color"
+msgstr "Áp dụng màu chữ gần nhất"
+
+msgid "At least one file could not be opened."
+msgstr "Ít nhất một tệp không thể mở được."
+
+msgid "Autoexport to HTML"
+msgstr "Tự động xuất sang HTML"
+
+msgid "Autoexport to PDF"
+msgstr "Tự động xuất sang PDF"
+
+msgid "Autoreload documents"
+msgstr "Tự động tải lại tài liệu"
+
+msgid "Autosave"
+msgstr "Tự động lưu"
+
+msgid "Autosave load"
+msgstr "Tải bản tự động lưu"
+
+msgid "Available languages"
+msgstr "Ngôn ngữ hiện có"
+
+msgid "Background color..."
+msgstr "Màu nền..."
+
+msgid "Backup files"
+msgstr "Sao lưu tệp"
+
+msgid "Bitmap copied to clipboard"
+msgstr "Đã sao chép ảnh bitmap vào khay nhớ tạm"
+
+msgid "Bold (CTRL+b)"
+msgstr "In đậm (CTRL+b)"
+
+msgid "Border "
+msgstr "Viền "
+
+msgid "Border &0"
+msgstr "Viền &0"
+
+msgid "Border &1"
+msgstr "Viền &1"
+
+msgid "Border &2"
+msgstr "Viền &2"
+
+msgid "Border &3"
+msgstr "Viền &3"
+
+msgid "Border &4"
+msgstr "Viền &4"
+
+msgid "Border &5"
+msgstr "Viền &5"
+
+msgid "Border color operations"
+msgstr "Thao tác màu viền"
+
+msgid "Bubble Style Rendering"
+msgstr "Hiển thị theo kiểu bong bóng"
+
+msgid "Can only move this cell from a Nx1 or 1xN grid."
+msgstr "Chỉ có thể di chuyển ô này từ lưới Nx1 hoặc 1xN."
+
+msgid "Can only move this cell into a Nx1 or 1xN grid."
+msgstr "Chỉ có thể di chuyển ô này vào lưới Nx1 hoặc 1xN."
+
+msgid "Can paste or drop only exactly one file."
+msgstr "Chỉ có thể dán hoặc thả chính xác một tệp."
+
+msgid ""
+"Can't sort: make a 1xN selection to indicate what column to sort on, and "
+"what rows to affect"
+msgstr ""
+"Không thể sắp xếp: hãy chọn vùng 1xN để chỉ định cột cần sắp xếp và các hàng "
+"bị ảnh hưởng"
+
+msgid "Cancel"
+msgstr "Hủy"
+
+msgid "Cancel text edits"
+msgstr "Hủy chỉnh sửa văn bản"
+
+msgid "Cannot decompress file."
+msgstr "Không thể giải nén tệp."
+
+msgid "Cannot move this cell up in the hierarchy."
+msgstr "Không thể di chuyển ô này lên cấp cao hơn."
+
+msgid "Cannot open file."
+msgstr "Không thể mở tệp."
+
+msgid "Case-sensitive search"
+msgstr "Tìm kiếm phân biệt hoa thường"
+
+msgid "Cell "
+msgstr "Ô "
+
+msgid "Cell color operations"
+msgstr "Thao tác màu ô"
+
+msgid "Cell operations"
+msgstr "Thao tác ô"
+
+msgid "Center (CTRL+SHIFT+e)"
+msgstr "Căn giữa (CTRL+SHIFT+e)"
+
+msgid "Center the text of the cell"
+msgstr "Căn giữa văn bản của ô"
+
+msgid "Change interface language"
+msgstr "Thay đổi ngôn ngữ giao diện"
+
+msgid "Change language..."
+msgstr "Thay đổi ngôn ngữ..."
+
+msgid ""
+"Change the image(s) scale to match DPI of the current display. Applies to "
+"all uses of this image."
+msgstr ""
+"Thay đổi tỷ lệ hình ảnh để khớp với DPI của màn hình hiện tại. Áp dụng cho "
+"tất cả vị trí sử dụng ảnh này."
+
+msgid ""
+"Change the image(s) size if it is too big or too small, by changing the size "
+"shown on screen. Applies to all uses of this image."
+msgstr ""
+"Thay đổi kích thước hình ảnh nếu quá lớn hoặc quá nhỏ bằng cách đổi kích cỡ "
+"hiển thị. Áp dụng cho tất cả vị trí sử dụng ảnh này."
+
+msgid ""
+"Change the image(s) size if it is too big, by reducing the amount of pixels"
+msgstr ""
+"Thay đổi kích thước hình ảnh nếu quá lớn bằng cách giảm số lượng điểm ảnh"
+
+msgid "Change the key binding of a menu item"
+msgstr "Thay đổi phím tắt của một mục menu"
+
+msgid "Changes have been made, are you sure you wish to continue?"
+msgstr "Các thay đổi đã được thực hiện, bạn có chắc chắn muốn tiếp tục không?"
+
+msgid "Check for &Updates..."
+msgstr "Kiểm tra cập nhật (&U)..."
+
+msgid "Check for Updates"
+msgstr "Kiểm tra cập nhật"
+
+msgid "Check whether there is a newer release of TreeSheets"
+msgstr "Kiểm tra xem có bản phát hành mới hơn của TreeSheets không"
+
+msgid "Checking for updates..."
+msgstr "Đang kiểm tra cập nhật..."
+
+msgid "Choose CSV file to write"
+msgstr "Chọn tệp CSV để ghi"
+
+msgid "Choose HTML file to write"
+msgstr "Chọn tệp HTML để ghi"
+
+msgid "Choose Lobster file to write"
+msgstr "Chọn tệp Lobster để ghi"
+
+msgid "Choose PDF file to write"
+msgstr "Chọn tệp PDF để ghi"
+
+msgid "Choose PNG file to write"
+msgstr "Chọn tệp PNG để ghi"
+
+msgid "Choose SVG file to write"
+msgstr "Chọn tệp SVG để ghi"
+
+msgid "Choose TSV file to write"
+msgstr "Chọn tệp TSV để ghi"
+
+msgid "Choose Text file to write"
+msgstr "Chọn tệp văn bản để ghi"
+
+msgid "Choose TreeSheets file to save:"
+msgstr "Chọn tệp TreeSheets để lưu:"
+
+msgid "Choose XML file to write"
+msgstr "Chọn tệp XML để ghi"
+
+msgid "Choose file:"
+msgstr "Chọn tệp:"
+
+msgid "Choose image file to save:"
+msgstr "Chọn tệp hình ảnh để lưu:"
+
+msgid "Choose one of the example documents that come with TreeSheets to open"
+msgstr "Chọn một trong các tài liệu ví dụ đi kèm TreeSheets để mở"
+
+msgid "Clear replace"
+msgstr "Xóa thay thế"
+
+msgid "Clear search"
+msgstr "Xóa tìm kiếm"
+
+msgid "Close current document"
+msgstr "Đóng tài liệu hiện tại"
+
+msgid "Collapse Ce&lls"
+msgstr "Thu gọn các ô (&L)"
+
+msgid "Colorize inner grid border"
+msgstr "Tô màu đường viền lưới bên trong (&R)"
+
+msgid "Colors"
+msgstr "Màu sắc"
+
+msgid "Column width decreased."
+msgstr "Đã giảm chiều rộng cột."
+
+msgid "Column width increased."
+msgstr "Đã tăng chiều rộng cột."
+
+msgid "Columns:"
+msgstr "Số cột:"
+
+msgid "Comma delimited text (CSV)..."
+msgstr "Văn bản phân tách bằng dấu phẩy (CSV)..."
+
+msgid ""
+"Convert an NxN grid with repeating elements per column into an 1xN grid with "
+"hierarchy, useful to convert data from spreadsheets"
+msgstr ""
+"Chuyển đổi lưới NxN với các thành phần lặp lại theo cột thành lưới 1xN có "
+"phân cấp, hữu ích khi chuyển đổi dữ liệu từ bảng tính"
+
+msgid "Cop&y Special"
+msgstr "Sao chép đặc biệt (&Y)"
+
+msgid "Copy (CTRL+c)"
+msgstr "Sao chép (CTRL+c)"
+
+msgid "Copy As Continuous Text"
+msgstr "Sao chép dưới dạng văn bản liên tục"
+
+msgid "Copy as &SVG"
+msgstr "Sao chép dưới dạng SVG (&S)"
+
+msgid "Copy selection"
+msgstr "Sao chép vùng chọn"
+
+msgid ""
+"Copy the image of the selected cell to the clipboard, at its original size"
+msgstr "Sao chép hình ảnh của ô đã chọn vào khay nhớ tạm, với kích thước gốc"
+
+msgid "Copy the selection as SVG vector graphics"
+msgstr "Sao chép vùng chọn dưới dạng đồ họa vector SVG"
+
+msgid "Copy with &Images"
+msgstr "Sao chép kèm theo hình &ảnh"
+
+msgid "Copy without tiny cells and sub-grids"
+msgstr "Sao chép không kèm ô nhỏ và lưới con"
+
+msgid "Corrupt PNG header."
+msgstr "Tiêu đề PNG bị hỏng."
+
+msgid "Corrupt block header."
+msgstr "Tiêu đề khối bị hỏng."
+
+#, c-format
+msgid "Could not check for updates: %s"
+msgstr "Không thể kiểm tra cập nhật: %s"
+
+msgid "Could not check for updates: no release found."
+msgstr "Không thể kiểm tra cập nhật: không tìm thấy bản phát hành."
+
+#, c-format
+msgid "Could not register the shortcut %s."
+msgstr "Không thể đăng ký phím tắt %s."
+
+msgid "Create a new document"
+msgstr "Tạo tài liệu mới"
+
+msgid "Create a new document from a copy of a TreeSheets file"
+msgstr "Tạo tài liệu mới từ bản sao của một tệp TreeSheets"
+
+msgid "Create backup file before document is saved to file"
+msgstr "Tạo tệp sao lưu trước khi lưu tài liệu vào tệp"
+
+msgid "Creates a new level of hierarchy around the current selection"
+msgstr "Tạo một cấp phân cấp mới bao quanh vùng chọn hiện tại"
+
+msgid "Cu&t"
+msgstr "Cắ&t"
+
+msgid "Cursor"
+msgstr "Con trỏ"
+
+msgid "Cursor Left"
+msgstr "Con trỏ sang trái"
+
+msgid "Cursor Right"
+msgstr "Con trỏ sang phải"
+
+msgid "Custom"
+msgstr "Tùy chỉnh"
+
+msgid "Custom dropdown color"
+msgstr "Màu tùy chỉnh của danh sách thả xuống"
+
+msgid "Cut selection"
+msgstr "Cắt vùng chọn"
+
+msgid "Date and time range"
+msgstr "Khoảng ngày và giờ"
+
+msgid "Decrease column width (ALT+mousewheel)"
+msgstr "Giảm chiều rộng cột (ALT+lăn chuột)"
+
+msgid "Decrease column width (no sub grids, CTRL+ALT+mousewheel)"
+msgstr "Giảm chiều rộng cột (không có lưới con, CTRL+ALT+lăn chuột)"
+
+msgid "Decrease text size (no sub grids, CTRL+SHIFT+mousewheel)"
+msgstr "Giảm kích thước chữ (không có lưới con, CTRL+SHIFT+lăn chuột)"
+
+msgid "Default column width"
+msgstr "Chiều rộng cột mặc định"
+
+msgid "Default column width..."
+msgstr "Chiều rộng cột mặc định..."
+
+msgid "Default format when image is pasted from clipboard or dropped"
+msgstr "Định dạng mặc định khi hình ảnh được dán từ clipboard hoặc thả vào"
+
+msgid "Default image format"
+msgstr "Định dạng hình ảnh mặc định"
+
+msgid "Delete Before"
+msgstr "Xóa phần trước"
+
+msgid "Delete Word After"
+msgstr "Xóa từ phía sau"
+
+msgid "Delete Word Before"
+msgstr "Xóa từ phía trước"
+
+msgid ""
+"Deletes the column of cells after the selected grid line, or the row below"
+msgstr "Xóa cột các ô sau đường lưới được chọn, hoặc hàng bên dưới"
+
+msgid ""
+"Deletes the column of cells before the selected grid line, or the row above"
+msgstr "Xóa cột các ô trước đường lưới được chọn, hoặc hàng bên trên"
+
+msgid "Deletes the entire word after the cursor"
+msgstr "Xóa toàn bộ từ sau con trỏ"
+
+msgid "Deletes the entire word before the cursor"
+msgstr "Xóa toàn bộ từ trước con trỏ"
+
+msgid "Discard Changes"
+msgstr "Hủy bỏ thay đổi"
+
+msgid "Edit &Note"
+msgstr "Chỉnh sửa ghi &chú"
+
+msgid "Edit Note (CTRL+e)"
+msgstr "Chỉnh sửa ghi chú (CTRL+e)"
+
+msgid "Edit operations"
+msgstr "Thao tác chỉnh sửa"
+
+msgid "Edit the note of the selected cell"
+msgstr "Chỉnh sửa ghi chú của ô được chọn"
+
+#, c-format
+msgid "Edited %s %s"
+msgstr "Đã chỉnh sửa %s %s"
+
+msgid "Embed as &JPEG"
+msgstr "Nhúng dưới dạng &JPEG"
+
+msgid "Embed as &PNG"
+msgstr "Nhúng dưới dạng &PNG"
+
+msgid ""
+"Embed the image(s) in the selected cells in JPEG format (reduces data size)"
+msgstr ""
+"Nhúng (các) hình ảnh trong các ô được chọn dưới định dạng JPEG (giảm kích "
+"thước dữ liệu)"
+
+msgid "Embed the image(s) in the selected cells in PNG format (default)"
+msgstr ""
+"Nhúng (các) hình ảnh trong các ô được chọn dưới định dạng PNG (mặc định)"
+
+msgid "Empty to remove the link"
+msgstr "Để trống để xóa liên kết"
+
+msgid "Encrypt the current document with a password when saving it"
+msgstr "Mã hóa tài liệu hiện tại bằng mật khẩu khi lưu"
+
+msgid "Encrypted document"
+msgstr "Tài liệu đã mã hóa"
+
+msgid "End date and time"
+msgstr "Ngày và giờ kết thúc"
+
+msgid "End of line of text"
+msgstr "Cuối dòng văn bản"
+
+msgid "End of text"
+msgstr "Cuối văn bản"
+
+msgid "English"
+msgstr "Tiếng Anh"
+
+msgid "Enter/exit text edit mode"
+msgstr "Vào/thoát chế độ chỉnh sửa văn bản"
+
+msgid "Error encrypting file."
+msgstr "Lỗi khi mã hóa tệp."
+
+msgid "Error exporting file!"
+msgstr "Lỗi khi xuất tệp!"
+
+msgid "Error exporting to PDF file!"
+msgstr "Lỗi khi xuất sang tệp PDF!"
+
+msgid "Error exporting to SVG file!"
+msgstr "Lỗi khi xuất sang tệp SVG!"
+
+msgid "Error renaming temporary file."
+msgstr "Lỗi khi đổi tên tệp tạm thời."
+
+msgid ""
+"Error writing TreeSheets file! Would you like to save at a different "
+"location?"
+msgstr "Lỗi khi ghi tệp TreeSheets! Bạn có muốn lưu ở một vị trí khác không?"
+
+msgid "Error writing image file!"
+msgstr "Lỗi khi ghi tệp hình ảnh!"
+
+msgid "Error writing image file! (try saving under new filename)."
+msgstr "Lỗi khi ghi tệp hình ảnh! (hãy thử lưu với tên tệp mới)."
+
+msgid "Error writing to file!"
+msgstr "Lỗi khi ghi vào tệp!"
+
+msgid "Error writing to file."
+msgstr "Lỗi khi ghi vào tệp."
+
+#, c-format
+msgid "Evaluation error: \"%s\" is missing an argument"
+msgstr "Lỗi đánh giá: \"%s\" thiếu một đối số"
+
+#, c-format
+msgid "Evaluation error: nothing for \"%s\" to work on"
+msgstr "Lỗi đánh giá: không có giá trị nào để \"%s\" xử lý"
+
+#, c-format
+msgid "Evaluation error: the variable \"%s\" has no value"
+msgstr "Lỗi đánh giá: biến \"%s\" không có giá trị"
+
+#, c-format
+msgid "Evaluation error: unknown operation \"%s\""
+msgstr "Lỗi đánh giá: thao tác \"%s\" không xác định"
+
+msgid "Evaluation finished."
+msgstr "Quá trình đánh giá đã hoàn tất."
+
+msgid "Export &view as"
+msgstr "Xuất chế độ &xem dưới dạng"
+
+msgid "Export cancelled."
+msgstr "Đã hủy xuất."
+
+msgid "Export the curent view as HTML using nested tables and exported images"
+msgstr ""
+"Xuất chế độ xem hiện tại dưới dạng HTML sử dụng các bảng lồng nhau và hình "
+"ảnh đã xuất"
+
+msgid "Export the current view as HTML as nested bullet points."
+msgstr ""
+"Xuất chế độ xem hiện tại dưới dạng HTML dưới dạng các dấu đầu dòng lồng nhau."
+
+msgid ""
+"Export the current view as HTML as nested headers, suitable for importing "
+"into Word's outline mode"
+msgstr ""
+"Xuất chế độ xem hiện tại dưới dạng HTML dưới dạng các tiêu đề lồng nhau, "
+"thích hợp để nhập vào chế độ Outline của Word"
+
+msgid ""
+"Export the current view as HTML using nested tables, that will look somewhat "
+"like the TreeSheet"
+msgstr ""
+"Xuất chế độ xem hiện tại dưới dạng HTML sử dụng các bảng lồng nhau, trông sẽ "
+"gần giống như TreeSheet"
+
+msgid ""
+"Export the current view as XML (which can also be reimported without losing "
+"structure)"
+msgstr ""
+"Xuất chế độ xem hiện tại dưới dạng XML (cũng có thể được nhập lại mà không "
+"làm mất cấu trúc)"
+
+msgid ""
+"Export the current view as an image. Useful for faithful renderings of the "
+"TreeSheet, and programs that don't accept any of the above options"
+msgstr ""
+"Xuất chế độ xem hiện tại dưới dạng hình ảnh. Hữu ích để hiển thị trung thực "
+"TreeSheet và cho các chương trình không chấp nhận bất kỳ tùy chọn nào ở trên"
+
+msgid ""
+"Export the current view as tree structured text, using spaces for each "
+"indentation level. Suitable for importing into mindmanagers and general text "
+"programs"
+msgstr ""
+"Xuất chế độ xem hiện tại dưới dạng văn bản cấu trúc cây, sử dụng khoảng "
+"trắng cho mỗi cấp độ thụt đầu dòng. Thích hợp để nhập vào các trình quản lý "
+"sơ đồ tư duy và các chương trình văn bản thông thường"
+
+msgid "Export the current view to a PDF file."
+msgstr "Xuất chế độ xem hiện tại ra tệp PDF."
+
+msgid "Export the current view to a SVG vector file."
+msgstr "Xuất chế độ xem hiện tại sang tệp vector SVG."
+
+msgid ""
+"Export the grid of the current view as CSV, skipping sub-grids. Good for "
+"spreadsheets and databases (use the Flatten operation first to include sub-"
+"grids)"
+msgstr ""
+"Xuất lưới của chế độ xem hiện tại dưới dạng CSV, bỏ qua các lưới con. Phù "
+"hợp cho bảng tính và cơ sở dữ liệu (sử dụng thao tác Làm phẳng trước để bao "
+"gồm các lưới con)"
+
+msgid ""
+"Export the grid of the current view as tab separated text, skipping sub-"
+"grids. Good for spreadsheets (use the Flatten operation first to include sub-"
+"grids)"
+msgstr "Xuất lưới của chế độ xem hiện tại dưới dạng văn bản phân tách bằng tab, bỏ qua các lưới con. Phù hợp cho bảng tính (sử dụng thao tác Làm phẳng trước để bao gồm các lưới con)"
+
+msgid ""
+"Export to a HTML file alongside the original TreeSheets file when document "
+"is saved"
+msgstr "Xuất sang tệp HTML cùng với tệp TreeSheets gốc khi tài liệu được lưu"
+
+msgid ""
+"Export to a HTML file with exported images alongside the original TreeSheets "
+"file when document is saved"
+msgstr ""
+"Xuất sang tệp HTML kèm theo các hình ảnh đã xuất cùng với tệp TreeSheets gốc "
+"khi tài liệu được lưu"
+
+msgid "Export with images"
+msgstr "Xuất kèm hình ảnh"
+
+msgid "Export without images"
+msgstr "Xuất không kèm hình ảnh"
+
+msgid "Extend Selection Columns Down"
+msgstr "Mở rộng vùng chọn cột xuống dưới"
+
+msgid "Extend Selection Columns Up"
+msgstr "Mở rộng vùng chọn cột lên trên"
+
+msgid "Extend Selection Down"
+msgstr "Mở rộng vùng chọn xuống dưới"
+
+msgid "Extend Selection Full Columns"
+msgstr "Mở rộng vùng chọn toàn bộ cột"
+
+msgid "Extend Selection Full Rows"
+msgstr "Mở rộng vùng chọn toàn bộ hàng"
+
+msgid "Extend Selection Left"
+msgstr "Mở rộng vùng chọn sang trái"
+
+msgid "Extend Selection Right"
+msgstr "Mở rộng vùng chọn sang phải"
+
+msgid "Extend Selection Rows Left"
+msgstr "Mở rộng vùng chọn hàng sang trái"
+
+msgid "Extend Selection Rows Right"
+msgstr "Mở rộng vùng chọn hàng sang phải"
+
+msgid "Extend Selection Up"
+msgstr "Mở rộng vùng chọn lên trên"
+
+msgid "Extend Selection Word Left"
+msgstr "Mở rộng vùng chọn từ sang trái"
+
+msgid "Extend Selection Word Right"
+msgstr "Mở rộng vùng chọn từ sang phải"
+
+msgid "Extend Selection to End"
+msgstr "Mở rộng vùng chọn đến cuối"
+
+msgid "Extend Selection to Start"
+msgstr "Mở rộng vùng chọn đến đầu"
+
+msgid "Failed to get translation."
+msgstr "Không thể lấy bản dịch."
+
+msgid "Faster line rendering"
+msgstr "Hiển thị đường kẻ nhanh hơn"
+
+msgid "File Tabs on the bottom"
+msgstr "Các tab tệp ở phía dưới"
+
+msgid "File corrupted!"
+msgstr "Tệp bị hỏng!"
+
+msgid "File exported successfully."
+msgstr "Tệp đã được xuất thành công."
+
+msgid ""
+"File has been re-loaded because of modifications of another program / "
+"computer"
+msgstr ""
+"Tệp đã được tải lại vì có sự thay đổi từ một chương trình / máy tính khác"
+
+msgid "File load error."
+msgstr "Lỗi tải tệp."
+
+msgid "File modification conflict!"
+msgstr "Xung đột thay đổi tệp!"
+
+msgid "File of newer version."
+msgstr "Tệp thuộc phiên bản mới hơn."
+
+msgid "File operations"
+msgstr "Thao tác tệp"
+
+msgid "Filter"
+msgstr "Bộ lọc"
+
+msgid "Filter by tags"
+msgstr "Lọc theo thẻ"
+
+msgid "Find and replace in document"
+msgstr "Tìm kiếm và thay thế trong tài liệu"
+
+msgid "Find in document"
+msgstr "Tìm trong tài liệu"
+
+msgid "Find operations"
+msgstr "Thao tác tìm kiếm"
+
+msgid "Fold All (CTRL+SHIFT+double-click)"
+msgstr "Gập tất cả (CTRL+SHIFT+nhấp đúp)"
+
+msgid "Folds the grid of the selected cell(s) recursively"
+msgstr "Gập lưới của (các) ô được chọn một cách đệ quy"
+
+msgid ""
+"Follows the link at the cursor or in the selected cell, or else opens its "
+"text in the browser"
+msgstr ""
+"Đi theo liên kết tại con trỏ hoặc trong ô được chọn, nếu không thì mở văn "
+"bản của ô trong trình duyệt"
+
+msgid "Font..."
+msgstr "Phông chữ..."
+
+msgid "Formula "
+msgstr "Công thức "
+
+msgid "Formula bar"
+msgstr "Thanh công thức"
+
+msgid "Found an image type that is not defined in this program."
+msgstr "Tìm thấy loại hình ảnh không được định nghĩa trong chương trình này."
+
+msgid "Go To &Matching Cell (Text)"
+msgstr "Đi đến ô khớp tương ứng (&Văn bản)"
+
+msgid "Go To Matching Cell (Image)"
+msgstr "Đi đến ô khớp tương ứng (Hình ảnh)"
+
+msgid "Go To Matching Cell (Image, Reverse)"
+msgstr "Đi đến ô khớp tương ứng (Hình ảnh, Ngược lại)"
+
+msgid "Go To Matching Cell (Text, Reverse)"
+msgstr "Đi đến ô khớp tương ứng (Văn bản, Ngược lại)"
+
+msgid "Go to Next Search Result"
+msgstr "Đi đến kết quả tìm kiếm tiếp theo"
+
+msgid "Go to next filter match"
+msgstr "Đi đến kết quả lọc tiếp theo"
+
+msgid "Go to next search match"
+msgstr "Đi đến kết quả tìm kiếm tiếp theo"
+
+msgid "Go to previous search match"
+msgstr "Đi đến kết quả tìm kiếm trước đó"
+
+msgid "Go to the document in the next tab"
+msgstr "Đi đến tài liệu ở tab tiếp theo"
+
+msgid "Go to the document in the previous tab"
+msgstr "Đi đến tài liệu ở tab trước đó"
+
+msgid "Grid Style Rendering"
+msgstr "Hiển thị kiểu lưới"
+
+msgid "HTML (&Bullet points)..."
+msgstr "HTML (Dấu đầu dòng)... (&B)"
+
+msgid "HTML (&Outline)..."
+msgstr "HTML (Dàn bài)... (&O)"
+
+msgid "Hierarchy &Swap"
+msgstr "Hoán đổi phân cấp (&S)"
+
+msgid ""
+"Hold CTRL while pressing right mouse button to quickly set a tag for the "
+"current cell using a popup menu"
+msgstr ""
+"Nhấn giữ CTRL trong khi bấm chuột phải để đặt nhanh thẻ cho ô hiện tại bằng "
+"menu bật lên"
+
+msgid ""
+"Hold Shift when choosing it to change the selected cells, not the ones inside"
+msgstr "Giữ Shift khi chọn để chỉ thay đổi các ô đã chọn, không thay đổi các ô bên trong"
+
+msgid "Horizontal Layout with Bubble Style Rendering"
+msgstr "Bố cục ngang với hiển thị kiểu bong bóng"
+
+msgid "Horizontal Layout with Grid Style Rendering"
+msgstr "Bố cục ngang với hiển thị kiểu lưới"
+
+msgid "Horizontal Layout with Line Style Rendering"
+msgstr "Bố cục ngang với hiển thị kiểu đường kẻ"
+
+msgid "Hover shadow"
+msgstr "Tô bóng khi di chuột"
+
+msgid "Hover zoom"
+msgstr "Thu phóng khi di chuột"
+
+msgid "How many pixels wide should a page be? (0 for auto fit)"
+msgstr "Trang nên rộng bao nhiêu pixel? (0 để tự động khớp)"
+
+msgid "Image "
+msgstr "Hình ảnh "
+
+msgid "Image Resize"
+msgstr "Thay đổi kích thước hình ảnh"
+
+msgid "Image operations"
+msgstr "Thao tác hình ảnh"
+
+msgid "Image(s) have been saved to disk."
+msgstr "(Các) hình ảnh đã được lưu vào đĩa."
+
+msgid "Images in selected cells have been converted to JPEG format."
+msgstr "Hình ảnh trong các ô được chọn đã được chuyển sang định dạng JPEG."
+
+msgid "Images in selected cells have been converted to PNG format."
+msgstr "Hình ảnh trong các ô được chọn đã được chuyển sang định dạng PNG."
+
+msgid "Import from"
+msgstr "Nhập từ"
+
+msgid "Increase column width (ALT+mousewheel)"
+msgstr "Tăng chiều rộng cột (ALT+lăn chuột)"
+
+msgid "Increase column width (no sub grids, CTRL+ALT+mousewheel)"
+msgstr "Tăng chiều rộng cột (không có lưới con, CTRL+ALT+lăn chuột)"
+
+msgid "Increase text size (no sub grids, CTRL+SHIFT+mousewheel)"
+msgstr "Tăng kích thước chữ (không có lưới con, CTRL+SHIFT+lăn chuột)"
+
+msgid "Indented &Text..."
+msgstr "Văn bản thụt đầu dòng... (&T)"
+
+msgid "Indented text..."
+msgstr "Văn bản thụt đầu dòng..."
+
+msgid "Insert New &NxN Grid"
+msgstr "Chèn lưới &NxN mới"
+
+msgid "Insert last image"
+msgstr "Chèn hình ảnh cuối cùng"
+
+msgid "Insert the last image that has been inserted before in TreeSheets."
+msgstr "Chèn hình ảnh cuối cùng đã từng được chèn vào TreeSheets trước đó."
+
+msgid "Interactive &tutorial"
+msgstr "Hướng dẫn tương tác (&T)"
+
+msgid "Internal error: unimplemented operation!"
+msgstr "Lỗi nội bộ: thao tác chưa được thực hiện!"
+
+msgid "Invert in dark mode"
+msgstr "Đảo màu trong chế độ tối"
+
+msgid "Invert the document in dark mode"
+msgstr "Đảo màu tài liệu trong chế độ tối"
+
+msgid ""
+"It seems that you are about to paste or drop a TreeSheets file. What would "
+"you like to do?"
+msgstr "Có vẻ như bạn sắp dán hoặc thả một tệp TreeSheets. Bạn muốn làm gì?"
+
+msgid "Italic (CTRL+i)"
+msgstr "In nghiêng (CTRL+i)"
+
+msgid "JPEG"
+msgstr "JPEG"
+
+msgid "JPEG file is corrupted!"
+msgstr "Tệp JPEG bị hỏng!"
+
+msgid "Keep previous filter matches"
+msgstr "Giữ kết quả lọc trước đó"
+
+msgid "Key binding"
+msgstr "Gán phím"
+
+msgid "Key bindings..."
+msgstr "Gán phím..."
+
+msgid "Keybinding cancelled."
+msgstr "Đã hủy gán phím."
+
+msgid ""
+"Leave out tiny and filtered cells and all sub-grids when copying cells as "
+"text or HTML"
+msgstr ""
+"Bỏ qua các ô nhỏ, ô bị lọc và tất cả lưới con khi sao chép ô dưới dạng văn "
+"bản hoặc HTML"
+
+msgid ""
+"Let AI agents run Lobster scripts on the open document through a local socket"
+msgstr ""
+"Cho phép tác tử AI chạy kịch bản Lobster trên tài liệu đang mở qua một "
+"socket cục bộ"
+
+msgid "Line Style Rendering"
+msgstr "Hiển thị kiểu đường kẻ"
+
+msgid "Link"
+msgstr "Liên kết"
+
+msgid "Link (CTRL+K)"
+msgstr "Liên kết (CTRL+K)"
+
+msgid "Link to"
+msgstr "Liên kết đến"
+
+msgid "Links"
+msgstr "Liên kết"
+
+msgid ""
+"Links the selected text to a web page, a file or the nearest cell with that "
+"text (CTRL+click follows it)"
+msgstr ""
+"Liên kết văn bản được chọn tới một trang web, một tệp hoặc ô gần nhất có văn "
+"bản đó (CTRL+nhấp để đi theo liên kết)"
+
+msgid "Load an interactive program operation reference in TreeSheets"
+msgstr ""
+"Tải tài liệu tham khảo thao tác chương trình tương tác trong TreeSheets"
+
+msgid "Load an interactive tutorial in TreeSheets"
+msgstr "Tải hướng dẫn tương tác trong TreeSheets"
+
+#, c-format
+msgid "Loaded %s (%d cells, %d characters) in %lld milliseconds."
+msgstr "Đã tải %s (%d ô, %d ký tự) trong %lld mili giây."
+
+msgid "Lobster Files (*.lobster)|*.lobster|All Files (*.*)|*.*"
+msgstr "Tệp Lobster (*.lobster)|*.lobster|Tất cả các tệp (*.*)|*.*"
+
+msgid ""
+"Make a 1xN selection to indicate which column to sort on, and which rows to "
+"affect"
+msgstr ""
+"Chọn vùng 1xN để chỉ định cột nào cần sắp xếp và những hàng nào bị ảnh hưởng"
+
+msgid "Make a hierarchy layout more vertical (default) or more horizontal"
+msgstr ""
+"Đặt bố cục phân cấp theo chiều dọc hơn (mặc định) hoặc theo chiều ngang hơn"
+
+msgid "Maximum number of launches reached."
+msgstr "Đã đạt số lần khởi chạy tối đa."
+
+msgid "Minimize on close"
+msgstr "Thu nhỏ khi đóng"
+
+msgid "Minimize to tray"
+msgstr "Thu nhỏ vào khay hệ thống"
+
+msgid "More than one cell must be selected."
+msgstr "Phải chọn nhiều hơn một ô."
+
+msgid "Move Cells Down"
+msgstr "Di chuyển các ô xuống dưới"
+
+msgid "Move Cells Left"
+msgstr "Di chuyển các ô sang trái"
+
+msgid "Move Cells Right"
+msgstr "Di chuyển các ô sang phải"
+
+msgid "Move Cells Up"
+msgstr "Di chuyển các ô lên trên"
+
+msgid "Move Selection Down"
+msgstr "Di chuyển vùng chọn xuống dưới"
+
+msgid "Move Selection Down (DOWN)"
+msgstr "Di chuyển vùng chọn xuống dưới (DOWN)"
+
+msgid "Move Selection Left"
+msgstr "Di chuyển vùng chọn sang trái"
+
+msgid "Move Selection Left (LEFT)"
+msgstr "Di chuyển vùng chọn sang trái (LEFT)"
+
+msgid "Move Selection Right"
+msgstr "Di chuyển vùng chọn sang phải"
+
+msgid "Move Selection Right (RIGHT)"
+msgstr "Di chuyển vùng chọn sang phải (RIGHT)"
+
+msgid "Move Selection Up"
+msgstr "Di chuyển vùng chọn lên trên"
+
+msgid "Move Selection Up (UP)"
+msgstr "Di chuyển vùng chọn lên trên (UP)"
+
+msgid "Move to next cell"
+msgstr "Di chuyển đến ô tiếp theo"
+
+msgid "Move to next cell (TAB)"
+msgstr "Di chuyển đến ô tiếp theo (TAB)"
+
+msgid "Move to previous cell"
+msgstr "Di chuyển về ô trước đó"
+
+msgid "Move to previous cell (SHIFT+TAB)"
+msgstr "Di chuyển về ô trước đó (SHIFT+TAB)"
+
+msgid "NOTE: key binding will take effect next run of TreeSheets."
+msgstr ""
+"LƯU Ý: phím tắt sẽ có hiệu lực trong lần chạy tiếp theo của TreeSheets."
+
+msgid "Navigate in between cells with cursor keys"
+msgstr "Di chuyển giữa các ô bằng các phím mũi tên"
+
+msgid "Nearest cell with this text"
+msgstr "Ô gần nhất có văn bản này"
+
+msgid "New (CTRL+n)"
+msgstr "Mới (CTRL+n)"
+
+msgid "New Grid (INS)"
+msgstr "Lưới mới (INS)"
+
+msgid "New Sheet"
+msgstr "Bảng tính mới"
+
+msgid "New file cancelled."
+msgstr "Đã hủy tạo tệp mới."
+
+msgid "New from &Template"
+msgstr "Mới từ mẫu (&T)"
+
+msgid "New subgrid"
+msgstr "Lưới phụ mới"
+
+msgid "No autoexport"
+msgstr "Không tự động xuất"
+
+msgid "No image found to convert"
+msgstr "Không tìm thấy hình ảnh nào để chuyển đổi"
+
+msgid "No image in this cell."
+msgstr "Không có hình ảnh trong ô này."
+
+msgid "No matches for filter."
+msgstr "Không có kết quả khớp cho bộ lọc."
+
+msgid "No matches for search."
+msgstr "Không có kết quả khớp cho tìm kiếm."
+
+msgid "No matching cell found!"
+msgstr "Không tìm thấy ô khớp tương ứng!"
+
+msgid "No search string."
+msgstr "Không có chuỗi tìm kiếm."
+
+msgid "No search."
+msgstr "Không tìm kiếm."
+
+msgid "No style to paste."
+msgstr "Không có định dạng để dán."
+
+msgid "No subgrid created."
+msgstr "Không có lưới phụ nào được tạo."
+
+msgid "No text in this cell."
+msgstr "Không có văn bản trong ô này."
+
+msgid "No text selected."
+msgstr "Chưa chọn văn bản."
+
+msgid "No text to search for."
+msgstr "Không có văn bản để tìm kiếm."
+
+msgid "Not a TreeSheets file."
+msgstr "Không phải là tệp TreeSheets."
+
+msgid "Note"
+msgstr "Ghi chú"
+
+msgid "Note operations"
+msgstr "Thao tác ghi chú"
+
+msgid "Nothing more to redo."
+msgstr "Không còn gì để làm lại."
+
+msgid "Nothing more to undo."
+msgstr "Không còn gì để hoàn tác."
+
+msgid ""
+"Now viewing TreeSheet to fit to the screen exactly, press F12 to return to "
+"normal."
+msgstr ""
+"Đang xem TreeSheet vừa khít màn hình, nhấn F12 để quay lại bình thường."
+
+msgid "Open &file"
+msgstr "Mở tệp (&F)"
+
+msgid "Open (CTRL+o)"
+msgstr "Mở (CTRL+o)"
+
+msgid "Open TreeSheets file"
+msgstr "Mở tệp TreeSheets"
+
+msgid "Open an existing document"
+msgstr "Mở một tài liệu đã có"
+
+msgid "Open border colors"
+msgstr "Mở bảng màu viền"
+
+msgid "Open cell colors"
+msgstr "Mở bảng màu ô"
+
+msgid "Open e&xample..."
+msgstr "Mở ví dụ (&X)..."
+
+msgid "Open file cancelled."
+msgstr "Đã hủy mở tệp."
+
+msgid "Open from &Menu..."
+msgstr "Mở từ menu (&M)..."
+
+msgid "Open from Menu"
+msgstr "Mở từ menu"
+
+msgid "Open image dropdown"
+msgstr "Mở danh sách hình ảnh"
+
+msgid "Open link in &browser"
+msgstr "Mở liên kết trong trình &duyệt"
+
+msgid "Open text colors"
+msgstr "Mở bảng màu chữ"
+
+msgid "Open the Lobster script reference in browser"
+msgstr "Mở tài liệu tham khảo kịch bản Lobster trong trình duyệt"
+
+msgid "Open the tutorial web page in browser"
+msgstr "Mở trang web hướng dẫn trong trình duyệt"
+
+msgid ""
+"Opens up the text from the selected cell in default application for the file "
+"type"
+msgstr "Mở văn bản từ ô được chọn bằng ứng dụng mặc định cho loại tệp đó"
+
+msgid "Operation reference"
+msgstr "Tham chiếu thao tác"
+
+msgid "Operations"
+msgstr "Thao tác"
+
+msgid "PNG"
+msgstr "PNG"
+
+msgid ""
+"PNG decode failed on some images in this document\n"
+"They have been replaced by red squares."
+msgstr ""
+"Giải mã PNG thất bại ở một số hình ảnh trong tài liệu này\n"
+"Chúng đã được thay thế bằng các ô vuông màu đỏ."
+
+msgid "PNG decoder failure"
+msgstr "Lỗi bộ giải mã PNG"
+
+msgid "PNG file (*.png)|*.png|JPEG file (*.jpg)|*.jpg|All Files (*.*)|*.*"
+msgstr "Tệp PNG (*.png)|*.png|Tệp JPEG (*.jpg)|*.jpg|Tất cả các tệp (*.*)|*.*"
+
+msgid "Page Setup..."
+msgstr "Thiết lập trang..."
+
+#, c-format
+msgid "Password for %s:"
+msgstr "Mật khẩu cho %s:"
+
+msgid ""
+"Password to encrypt this document with when saving (leave empty to save it "
+"unencrypted):"
+msgstr ""
+"Mật khẩu dùng để mã hóa tài liệu này khi lưu (để trống để lưu không mã hóa):"
+
+msgid "Password unchanged."
+msgstr "Mật khẩu không thay đổi."
+
+msgid "Paste (CTRL+v)"
+msgstr "Dán (CTRL+v)"
+
+msgid "Paste Speci&al"
+msgstr "Dán đặc biệt (&A)"
+
+msgid "Paste Style Only"
+msgstr "Chỉ dán định dạng"
+
+msgid "Paste Style Only (CTRL+SHIFT+v)"
+msgstr "Chỉ dán định dạng (CTRL+SHIFT+v)"
+
+msgid "Paste as &Text"
+msgstr "Dán dạng văn bản (&T)"
+
+msgid "Paste as Tab-Separated &Grid"
+msgstr "Dán dạng lưới phân tách bằng tab (&G)"
+
+msgid "Paste clipboard contents"
+msgstr "Dán nội dung khay nhớ tạm"
+
+msgid "Paste file path"
+msgstr "Dán đường dẫn tệp"
+
+msgid "Paste or type Lobster code and run it"
+msgstr "Dán hoặc nhập mã Lobster rồi chạy"
+
+msgid ""
+"Paste the text of the clipboard as a grid, with tabs separating the columns "
+"and lines separating the rows"
+msgstr ""
+"Dán văn bản trong khay nhớ tạm thành lưới, trong đó tab phân tách các cột và "
+"xuống dòng phân tách các hàng"
+
+msgid "Paste the text of the clipboard without the styles of the copied cells"
+msgstr ""
+"Dán văn bản trong khay nhớ tạm mà không kèm định dạng của các ô đã sao chép"
+
+msgid "Please enable (Options -> Show Toolbar) to use replace."
+msgstr ""
+"Vui lòng bật (Tùy chọn -> Hiển thị thanh công cụ) để sử dụng chức năng thay "
+"thế."
+
+msgid "Please enable (Options -> Show Toolbar) to use search."
+msgstr ""
+"Vui lòng bật (Tùy chọn -> Hiển thị thanh công cụ) để sử dụng chức năng tìm "
+"kiếm."
+
+msgid "Please enter the default column width:"
+msgstr "Vui lòng nhập chiều rộng cột mặc định:"
+
+msgid "Please enter the new image width:"
+msgstr "Vui lòng nhập chiều rộng hình ảnh mới:"
+
+msgid "Please enter the new key binding string"
+msgstr "Vui lòng nhập chuỗi phím tắt mới"
+
+msgid "Please enter the percentage you want the image scaled by:"
+msgstr "Vui lòng nhập tỷ lệ phần trăm bạn muốn thu phóng hình ảnh:"
+
+msgid "Please pick a menu item to change the key binding for"
+msgstr "Vui lòng chọn một mục menu để thay đổi phím tắt"
+
+msgid "Please save the document first."
+msgstr "Vui lòng lưu tài liệu trước."
+
+msgid "Please select Lobster script file(s):"
+msgstr "Vui lòng chọn (các) tệp kịch bản Lobster:"
+
+msgid "Please select TreeSheets file(s) to load:"
+msgstr "Vui lòng chọn (các) tệp TreeSheets để tải:"
+
+msgid "Please select an image file:"
+msgstr "Vui lòng chọn một tệp hình ảnh:"
+
+msgid "Please select example file(s) to load:"
+msgstr "Vui lòng chọn (các) tệp ví dụ để tải:"
+
+msgid "Please select file(s) to import:"
+msgstr "Vui lòng chọn (các) tệp để nhập:"
+
+msgid "Please select the Lobster script to open:"
+msgstr "Vui lòng chọn tệp kịch bản Lobster để mở:"
+
+msgid "Please select the Lobster script to run:"
+msgstr "Vui lòng chọn tệp kịch bản Lobster để chạy:"
+
+msgid "Please select the TreeSheets file(s) to add as templates:"
+msgstr "Vui lòng chọn (các) tệp TreeSheets để thêm làm mẫu:"
+
+msgid "Please select the TreeSheets file(s) to create documents from:"
+msgstr "Vui lòng chọn (các) tệp TreeSheets để tạo tài liệu từ đó:"
+
+msgid "Please select the datetime range."
+msgstr "Vui lòng chọn khoảng ngày giờ."
+
+msgid "Please select the language for the interface (requires restart)."
+msgstr "Vui lòng chọn ngôn ngữ giao diện (yêu cầu khởi động lại)."
+
+msgid "Please select the script to open:"
+msgstr "Vui lòng chọn kịch bản để mở:"
+
+msgid "Please select the script you want to remove from the list:"
+msgstr "Vui lòng chọn kịch bản bạn muốn xóa khỏi danh sách:"
+
+msgid "Please select the template you want to remove from the list:"
+msgstr "Vui lòng chọn mẫu bạn muốn xóa khỏi danh sách:"
+
+msgid "Press F11 to exit fullscreen mode."
+msgstr "Nhấn F11 để thoát chế độ toàn màn hình."
+
+msgid "Previous tab"
+msgstr "Tab trước đó"
+
+msgid "Print Preview"
+msgstr "Xem trước bản in"
+
+msgid "Print preview..."
+msgstr "Xem trước bản in..."
+
+msgid "Quit this program"
+msgstr "Thoát chương trình này"
+
+msgid "Radius &0"
+msgstr "Bán kính &0"
+
+msgid "Radius &1"
+msgstr "Bán kính &1"
+
+msgid "Radius &2"
+msgstr "Bán kính &2"
+
+msgid "Radius &3"
+msgstr "Bán kính &3"
+
+msgid "Radius &4"
+msgstr "Bán kính &4"
+
+msgid "Radius &5"
+msgstr "Bán kính &5"
+
+msgid "Radius &6"
+msgstr "Bán kính &6"
+
+msgid "Re&move from Menu..."
+msgstr "Xóa khỏi menu (&M)..."
+
+msgid ""
+"Reload when another computer has changed a file (if you have made changes, "
+"asks)"
+msgstr ""
+"Tải lại khi máy tính khác đã thay đổi tệp (sẽ hỏi nếu bạn cũng có thay đổi)"
+
+msgid "Remo&ve"
+msgstr "Xóa bỏ (&V)"
+
+msgid "Remove a template from this menu"
+msgstr "Xóa một mẫu khỏi menu này"
+
+msgid "Remove image(s) from the selected cells"
+msgstr "Xóa (các) hình ảnh khỏi các ô được chọn"
+
+msgid "Remove script from list in the menu"
+msgstr "Xóa kịch bản khỏi danh sách trong menu"
+
+msgid "Remove script from list..."
+msgstr "Xóa kịch bản khỏi danh sách..."
+
+msgid "Remove template from list..."
+msgstr "Xóa mẫu khỏi danh sách..."
+
+msgid "Render document centered"
+msgstr "Hiển thị tài liệu căn giữa"
+
+msgid "Repeat the password:"
+msgstr "Nhập lại mật khẩu:"
+
+msgid "Replace "
+msgstr "Thay thế "
+
+msgid "Replace &All"
+msgstr "Thay thế tất cả (&A)"
+
+msgid "Replace All"
+msgstr "Thay thế tất cả"
+
+msgid "Replace in Current &Selection"
+msgstr "Thay thế trong vùng chọn hiện tại (&S)"
+
+msgid "Replace in Current Selection && &Jump Next"
+msgstr "Thay thế trong vùng chọn && Nhảy đến mục tiếp (&J)"
+
+msgid "Replace in selection"
+msgstr "Thay thế trong vùng chọn"
+
+msgid "Replace operations"
+msgstr "Thao tác thay thế"
+
+msgid "Reset &colors"
+msgstr "Đặt lại màu sắc (&C)"
+
+msgid "Reset column widths"
+msgstr "Đặt lại chiều rộng cột"
+
+msgid "Reset the column widths in the selection to the default column width"
+msgstr "Đặt lại chiều rộng cột trong vùng chọn về chiều rộng mặc định"
+
+msgid "Reset the toolbar appearance"
+msgstr "Đặt lại giao diện thanh công cụ"
+
+msgid "Reset toolbar"
+msgstr "Đặt lại thanh công cụ"
+
+msgid "Restrict search and replace to view"
+msgstr "Giới hạn tìm kiếm và thay thế để xem"
+
+msgid "Rows:"
+msgstr "Số hàng:"
+
+msgid "Run"
+msgstr "Chạy"
+
+msgid "Run &Code..."
+msgstr "Chạy mã (&C)..."
+
+msgid "Run Lobster code"
+msgstr "Chạy mã Lobster"
+
+msgid "Run a Lobster script without adding it to the menu"
+msgstr "Chạy kịch bản Lobster mà không cần thêm vào menu"
+
+msgid "S&cript"
+msgstr "Kị&ch bản"
+
+msgid "SVG copied to clipboard"
+msgstr "Đã sao chép SVG vào khay nhớ tạm"
+
+msgid "Save &As..."
+msgstr "Lưu dưới dạng (&A)..."
+
+msgid "Save (CTRL+s)"
+msgstr "Lưu (CTRL+s)"
+
+msgid "Save All"
+msgstr "Lưu tất cả"
+
+msgid "Save and &Add to Menu"
+msgstr "Lưu và thêm vào menu (&A)"
+
+msgid "Save and Close"
+msgstr "Lưu và Đóng"
+
+msgid "Save as..."
+msgstr "Lưu dưới dạng..."
+
+msgid "Save cancelled."
+msgstr "Đã hủy lưu."
+
+msgid ""
+"Save changed documents when the window is minimized or TreeSheets is closed"
+msgstr "Lưu các tài liệu đã thay đổi khi thu nhỏ cửa sổ hoặc đóng TreeSheets"
+
+msgid "Save current document"
+msgstr "Lưu tài liệu hiện tại"
+
+msgid "Save current document with a different filename"
+msgstr "Lưu tài liệu hiện tại với tên tệp khác"
+
+msgid ""
+"Save image(s) from selected cell(s) to disk. Multiple images will be saved "
+"with a counter appended to each file name."
+msgstr ""
+"Lưu (các) hình ảnh từ (các) ô được chọn vào đĩa. Nhiều hình ảnh sẽ được lưu "
+"với một bộ đếm đính kèm vào mỗi tên tệp."
+
+msgid "Save on minimize and exit"
+msgstr "Lưu khi thu nhỏ và thoát"
+
+msgid "Save open documents periodically to temporary files"
+msgstr "Định kỳ lưu các tài liệu đang mở vào các tệp tạm thời"
+
+#, c-format
+msgid "Saved %s successfully (in %lld milliseconds)."
+msgstr "Đã lưu %s thành công (trong %lld mili giây)."
+
+msgid "Scale (&display only)"
+msgstr "Tỷ lệ (chỉ hiển thị) (&D)"
+
+msgid "Scale (re-sa&mple pixels, by %)"
+msgstr "Tỷ lệ (lấy lại mẫu điểm ảnh, theo %) (&M)"
+
+msgid "Scale (re-sample pixels, by &width)"
+msgstr "Tỷ lệ (lấy lại mẫu điểm ảnh, theo chiều rộng) (&W)"
+
+msgid "Scroll Down (mousewheel)"
+msgstr "Cuộn xuống (lăn chuột)"
+
+msgid "Scroll Left"
+msgstr "Cuộn sang trái"
+
+msgid "Scroll Right"
+msgstr "Cuộn sang phải"
+
+msgid "Scroll Sheet"
+msgstr "Cuộn bảng"
+
+msgid "Scroll Up (mousewheel)"
+msgstr "Cuộn lên (lăn chuột)"
+
+msgid "Search "
+msgstr "Tìm kiếm "
+
+msgid ""
+"Search and replace in the visible content of the current view (no folded "
+"grids, no tiny cells)"
+msgstr ""
+"Tìm kiếm và thay thế trong nội dung hiển thị của chế độ xem hiện tại (không "
+"có lưới gấp, không có ô nhỏ)"
+
+msgid "Search results"
+msgstr "Kết quả tìm kiếm"
+
+msgid "Select &Parent"
+msgstr "Chọn mục cha (&P)"
+
+msgid "Select &all in current grid/cell"
+msgstr "Chọn tất cả trong lưới/ô hiện tại (&A)"
+
+msgid "Select First &Child"
+msgstr "Chọn mục con đầu tiên (&C)"
+
+msgid "Selected grid is not a table: cells must not already have sub-grids."
+msgstr ""
+"Lưới được chọn không phải là một bảng: các ô không được có lưới con sẵn."
+
+msgid "Semi-Colon delimited text (CSV)..."
+msgstr "Văn bản phân tách bằng dấu chấm phẩy (CSV)..."
+
+msgid "Set Grid Border Width"
+msgstr "Đặt độ dày viền lưới"
+
+msgid "Set Pass&word..."
+msgstr "Đặt mật khẩu (&W)..."
+
+msgid "Set Password"
+msgstr "Đặt mật khẩu"
+
+msgid "Set Print Scale"
+msgstr "Đặt tỷ lệ in"
+
+msgid "Set Print Scale..."
+msgstr "Đặt tỷ lệ in..."
+
+msgid ""
+"Set a custom color for the color dropdowns from the selected cell background"
+msgstr "Đặt màu tùy chỉnh cho danh sách màu thả xuống từ nền ô được chọn"
+
+msgid "Set the color for the document background"
+msgstr "Đặt màu cho nền tài liệu"
+
+msgid ""
+"Set the colors of the cursor, hover shadow, search results, operations and "
+"the custom color of the color dropdowns"
+msgstr "Đặt màu con trỏ, tô bóng khi di chuột, kết quả tìm kiếm, thao tác và màu tùy chỉnh của danh sách màu thả xuống"
+
+msgid "Set the default column width for a new grid"
+msgstr "Đặt chiều rộng cột mặc định cho lưới mới"
+
+msgid "Set the font the document text is displayed with"
+msgstr "Đặt phông chữ hiển thị văn bản tài liệu"
+
+msgid "Set the font the typewriter text is displayed with."
+msgstr "Đặt phông chữ hiển thị văn bản đánh máy (typewriter)."
+
+msgid "Shade the cell the mouse pointer hovers over"
+msgstr "Tô bóng ô mà con trỏ chuột đang di chuyển trên"
+
+#, no-c-format
+msgid "Show 1% less than the last filter"
+msgstr "Hiển thị ít hơn 1% so với bộ lọc cuối"
+
+#, no-c-format
+msgid "Show 1% more than the last filter"
+msgstr "Hiển thị nhiều hơn 1% so với bộ lọc cuối"
+
+#, no-c-format
+msgid "Show 10% of last edits"
+msgstr "Hiển thị 10% các chỉnh sửa cuối"
+
+#, no-c-format
+msgid "Show 20% of last edits"
+msgstr "Hiển thị 20% các chỉnh sửa cuối"
+
+#, no-c-format
+msgid "Show 5% of last edits"
+msgstr "Hiển thị 5% các chỉnh sửa cuối"
+
+#, no-c-format
+msgid "Show 50% of last edits"
+msgstr "Hiển thị 50% các chỉnh sửa cuối"
+
+msgid "Show About dialog"
+msgstr "Hiển thị hộp thoại thông tin"
+
+msgid "Show and hide from any application"
+msgstr "Hiện và ẩn từ bất kỳ ứng dụng nào"
+
+msgid "Show cells with any of these tags:"
+msgstr "Hiển thị các ô có một trong các thẻ sau:"
+
+msgid "Show cells with notes"
+msgstr "Hiển thị các ô có ghi chú"
+
+msgid "Show cells with tags..."
+msgstr "Hiển thị các ô có thẻ..."
+
+msgid "Show cells with the same cell color"
+msgstr "Hiển thị các ô có cùng màu ô"
+
+msgid "Show cells with the same style"
+msgstr "Hiển thị các ô có cùng kiểu"
+
+msgid "Show cells with the same text"
+msgstr "Hiển thị các ô có cùng văn bản"
+
+msgid "Show entire row on match"
+msgstr "Hiện toàn bộ hàng khi khớp"
+
+msgid "Show last edits in specific date range"
+msgstr "Hiển thị các chỉnh sửa cuối trong khoảng ngày cụ thể"
+
+msgid "Show only cells in current search"
+msgstr "Chỉ hiển thị các ô trong tìm kiếm hiện tại"
+
+msgid "Show sub-grids on match"
+msgstr "Hiện lưới con khi khớp"
+
+msgid "Show the cells whose text is one of the checked tags"
+msgstr "Hiển thị các ô có văn bản là một trong các thẻ đã chọn"
+
+msgid ""
+"Show the matches of a new filter in addition to those of the active filter"
+msgstr "Hiện kết quả của bộ lọc mới cùng với kết quả của bộ lọc đang hoạt động"
+
+msgid "Shrink text in nested grids"
+msgstr "Thu nhỏ văn bản trong lưới lồng nhau"
+
+msgid "Single click maximize from tray"
+msgstr "Nhấp chuột một lần để phóng to từ khay hệ thống"
+
+#, c-format
+msgid "Size %s"
+msgstr "Kích cỡ %s"
+
+msgid "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):"
+msgstr "Một số biểu tượng dựa trên vscode-icons của Microsoft (CC BY 4.0):"
+
+msgid "Sort &Ascending"
+msgstr "Sắp xếp tăng dần (&A)"
+
+msgid "Sort &Descending"
+msgstr "Sắp xếp giảm dần (&D)"
+
+msgid "Start date and time"
+msgstr "Ngày và giờ bắt đầu"
+
+msgid "Start minimized"
+msgstr "Khởi động thu nhỏ"
+
+msgid "Start of line of text"
+msgstr "Đầu dòng văn bản"
+
+msgid "Start of text"
+msgstr "Đầu văn bản"
+
+msgid "Start the application minimized"
+msgstr "Khởi chạy ứng dụng ở trạng thái thu nhỏ"
+
+msgid ""
+"Starts the cell text with a checkbox, ticks it, or removes it (a click on it "
+"ticks or unticks it)"
+msgstr "Thêm ô đánh dấu vào đầu văn bản của ô, đánh dấu hoặc xóa nó (nhấp vào ô sẽ đánh dấu hoặc bỏ đánh dấu)"
+
+msgid "Statusbar"
+msgstr "Thanh trạng thái"
+
+msgid "Strikethrough (CTRL+t)"
+msgstr "Gạch ngang (CTRL+t)"
+
+msgid "Swap all cells with this text at this level (or above) with the parent"
+msgstr ""
+"Hoán đổi tất cả các ô có văn bản này ở cấp độ này (hoặc cao hơn) với mục cha"
+
+msgid "Swap mousewheel scrolling and zooming"
+msgstr "Hoán đổi chức năng cuộn và thu phóng của nút cuộn chuột"
+
+msgid "System Default"
+msgstr "Mặc định hệ thống"
+
+msgid "Tab &delimited text (TSV, flat)..."
+msgstr "Văn bản phân tách bằng &tab (TSV, phẳng)..."
+
+msgid "Tab delimited text..."
+msgstr "Văn bản phân tách bằng tab..."
+
+msgid "Tag"
+msgstr "Thẻ"
+
+msgid ""
+"Takes a hierarchy (nested 1xN or Nx1 grids) and converts it into a flat NxN "
+"grid, useful for export to spreadsheets"
+msgstr ""
+"Lấy một phân cấp (lưới 1xN hoặc Nx1 lồng nhau) và chuyển đổi nó thành lưới "
+"NxN phẳng, hữu ích để xuất sang bảng tính"
+
+msgid "Text "
+msgstr "Văn bản "
+
+msgid "Text &Editing"
+msgstr "Chỉnh sửa văn bản (&E)"
+
+msgid "Text &alignment"
+msgstr "Căn lề văn bản (&A)"
+
+msgid "Text Sizing"
+msgstr "Kích thước văn bản"
+
+msgid "Text Style"
+msgstr "Kiểu văn bản"
+
+msgid "Text alignment operations"
+msgstr "Thao tác căn chỉnh văn bản"
+
+msgid "Text color operations"
+msgstr "Thao tác màu văn bản"
+
+msgid "Text has been replaced."
+msgstr "Văn bản đã được thay thế."
+
+msgid "Text size decreased."
+msgstr "Đã giảm kích thước văn bản."
+
+msgid "Text size increased."
+msgstr "Đã tăng kích thước văn bản."
+
+msgid "Text style operations"
+msgstr "Thao tác kiểu văn bản"
+
+msgid "The Free Form Hierarchical Information Organizer"
+msgstr "Trình tổ chức thông tin phân cấp tự do"
+
+msgid "The browser could not open at least one link."
+msgstr "Trình duyệt không thể mở ít nhất một liên kết."
+
+msgid "The document will be encrypted when saved."
+msgstr "Tài liệu sẽ được mã hóa khi lưu."
+
+msgid "The document will be saved unencrypted."
+msgstr "Tài liệu sẽ được lưu không mã hóa."
+
+msgid "The link could not be opened."
+msgstr "Không thể mở liên kết."
+
+msgid "The passwords differ."
+msgstr "Mật khẩu không khớp."
+
+msgid "There are no images in the selection."
+msgstr "Không có hình ảnh nào trong vùng chọn."
+
+msgid "There are no tags in this document."
+msgstr "Tài liệu này không có thẻ nào."
+
+msgid "There is no content to collapse."
+msgstr "Không có nội dung nào để thu gọn."
+
+msgid "This operation doesn't work on thin selections."
+msgstr "Thao tác này không hoạt động trên các vùng chọn mỏng."
+
+msgid "This operation requires a cell that contains a grid."
+msgstr "Thao tác này yêu cầu một ô có chứa lưới."
+
+msgid "This operation requires a selection."
+msgstr "Thao tác này yêu cầu một vùng chọn."
+
+msgid "This operation works on a single selected cell only."
+msgstr "Thao tác này chỉ hoạt động trên một ô được chọn duy nhất."
+
+msgid "Toggle &Fullscreen View"
+msgstr "Bật/tắt chế độ toàn màn hình (&F)"
+
+msgid "&Scaled Presentation View"
+msgstr "Chế độ trình diễn theo tỷ lệ (&S)"
+
+msgid "Toggle Fold (CTRL+double-click)"
+msgstr "Bật/tắt gấp (Fold) (CTRL+nhấp đúp)"
+
+msgid "Toggle Vertical Layout"
+msgstr "Bật/tắt bố cục dọc"
+
+msgid "Toggle cell &BOLD"
+msgstr "Bật/tắt chữ đậm (&B)"
+
+msgid "Toggle cell &ITALIC"
+msgstr "Bật/tắt chữ nghiêng (&I)"
+
+msgid "Toggle cell &strikethrough"
+msgstr "Bật/tắt chữ gạch ngang (&S)"
+
+msgid "Toggle cell &typewriter"
+msgstr "Bật/tắt kiểu chữ đánh máy (&T)"
+
+msgid "Toggle cell &underlined"
+msgstr "Bật/tắt chữ gạch chân (&U)"
+
+msgid "Toggle todo chec&kbox"
+msgstr "Bật/tắt ô đánh dấu việc cần làm (&K)"
+
+msgid "Toggle whether documents are rendered centered or left aligned"
+msgstr "Bật/tắt hiển thị tài liệu căn giữa hoặc căn trái"
+
+msgid "Toggle whether file tabs are shown on top or on bottom of the documents"
+msgstr "Bật/tắt hiển thị các tab tệp ở phía trên hoặc phía dưới tài liệu"
+
+msgid "Toggle whether lines are drawn solid (faster rendering) or dashed"
+msgstr "Bật/tắt vẽ đường kẻ liền (hiển thị nhanh hơn) hoặc đường đứt nét"
+
+msgid "Toggle whether only one click is required to maximize from system tray"
+msgstr "Bật/tắt việc chỉ cần một lần nhấp để phóng to từ khay hệ thống"
+
+msgid "Toggle whether statusbar is shown below the documents"
+msgstr "Bật/tắt hiển thị thanh trạng thái bên dưới tài liệu"
+
+msgid "Toggle whether text gets smaller the deeper a grid is nested"
+msgstr "Bật/tắt việc thu nhỏ văn bản khi lưới được lồng càng sâu"
+
+msgid ""
+"Toggle whether the cursor keys are used for navigation in addition to text "
+"editing"
+msgstr ""
+"Bật/tắt việc sử dụng các phím mũi tên để điều hướng bên cạnh việc chỉnh sửa "
+"văn bản"
+
+msgid "Toggle whether the window is minimized instead of closed"
+msgstr "Bật/tắt việc thu nhỏ cửa sổ thay vì đóng hẳn"
+
+msgid "Toggle whether toolbar is shown between menu bar and documents"
+msgstr "Bật/tắt hiển thị thanh công cụ giữa thanh menu và tài liệu"
+
+msgid "Toggles showing the grid of the selected cell(s)"
+msgstr "Bật/tắt hiển thị lưới của (các) ô được chọn"
+
+msgid "Toogle whether window is minimized to system tray"
+msgstr "Bật/tắt việc thu nhỏ cửa sổ vào khay hệ thống"
+
+msgid "Toolbar"
+msgstr "Thanh công cụ"
+
+#, c-format
+msgid ""
+"TreeSheets %s is available, you have %s.\n"
+"Do you want to open its download page?"
+msgstr ""
+"TreeSheets %s đã có, bạn đang dùng %s.\n"
+"Bạn có muốn mở trang tải xuống không?"
+
+#, c-format
+msgid "TreeSheets %s is the latest version."
+msgstr "TreeSheets %s là phiên bản mới nhất."
+
+msgid "TreeSheets Files (*.cts)|*.cts|All Files (*.*)|*.*"
+msgstr "Tệp TreeSheets (*.cts)|*.cts|Tất cả tệp (*.*)|*.*"
+
+msgid "Turn filter &off"
+msgstr "Tắt bộ lọc (&O)"
+
+msgid "Tutorial &web page"
+msgstr "Trang web hướng dẫn (&W)"
+
+msgid "Tutorial web page could not be found."
+msgstr "Không tìm thấy trang web hướng dẫn."
+
+msgid "Typewriter (CTRL+ALT+t)"
+msgstr "Kiểu chữ đánh máy (CTRL+ALT+t)"
+
+msgid "Typewriter font..."
+msgstr "Phông chữ đánh máy..."
+
+msgid "Underline (CTRL+u)"
+msgstr "Gạch chân (CTRL+u)"
+
+msgid "Undo (CTRL+z)"
+msgstr "Hoàn tác (CTRL+z)"
+
+msgid "Unfold All (CTRL+SHIFT+double-click)"
+msgstr "Mở tất cả (CTRL+SHIFT+nhấp đúp)"
+
+msgid "Unfolds the grid of the selected cell(s) recursively"
+msgstr "Mở lưới của (các) ô được chọn một cách đệ quy"
+
+msgid "Uses"
+msgstr "Sử dụng"
+
+msgid "Variable &Assign"
+msgstr "Gán biến (&A)"
+
+msgid "Variable &Read"
+msgstr "Đọc biến (&R)"
+
+msgid "Variable assignments"
+msgstr "Gán biến"
+
+msgid "Variable reads"
+msgstr "Đọc biến"
+
+msgid "Vertical Layout with Bubble Style Rendering"
+msgstr "Bố cục dọc với hiển thị kiểu bong bóng"
+
+msgid "Vertical Layout with Grid Style Rendering"
+msgstr "Bố cục dọc với hiển thị kiểu lưới"
+
+msgid "Vertical Layout with Line Style Rendering"
+msgstr "Bố cục dọc với hiển thị kiểu đường kẻ"
+
+msgid "Views"
+msgstr "Chế độ xem"
+
+msgid "Web page or file"
+msgstr "Trang web hoặc tệp"
+
+msgid "What size grid would you like to start with?"
+msgstr "Bạn muốn bắt đầu với lưới kích thước bao nhiêu?"
+
+msgid "What subgrid size would you like to start with?"
+msgstr "Bạn muốn bắt đầu với kích thước lưới phụ nào?"
+
+msgid ""
+"When a cell in a row matches the current filter, show the whole row normally "
+"instead of only the matching cell"
+msgstr ""
+"Khi một ô trong hàng khớp với bộ lọc hiện tại, hiện toàn bộ hàng bình thường "
+"thay vì chỉ ô khớp"
+
+msgid ""
+"When a cell matches the current filter, show everything in the grid inside "
+"it normally instead of filtering it too"
+msgstr ""
+"Khi một ô khớp với bộ lọc hiện tại, hiện mọi thứ trong lưới bên trong nó "
+"bình thường thay vì cũng lọc chúng"
+
+msgid "Width"
+msgstr "Chiều rộng"
+
+#, c-format
+msgid "Width %s"
+msgstr "Chiều rộng %s"
+
+msgid "Word Left"
+msgstr "Sang trái một từ"
+
+msgid "Word Right"
+msgstr "Sang phải một từ"
+
+msgid "Wrong password (or the file is corrupted)."
+msgstr "Sai mật khẩu (hoặc tệp bị hỏng)."
+
+#, c-format
+msgid "Wrong password (or the file is corrupted). Password for %s:"
+msgstr "Sai mật khẩu (hoặc tệp bị hỏng). Mật khẩu cho %s:"
+
+msgid "XML (attributes too, for OPML etc)..."
+msgstr "XML (bao gồm cả thuộc tính, cho OPML v.v.)..."
+
+msgid "XML..."
+msgstr "XML..."
+
+msgid "You need to select one cell if you want to search for its text."
+msgstr "Bạn cần chọn một ô nếu muốn tìm kiếm văn bản của nó."
+
+msgid "Zlib error while writing file."
+msgstr "Lỗi Zlib trong khi ghi tệp."
+
+msgid "Zoom &In (CTRL+mousewheel)"
+msgstr "Phóng to (&I) (CTRL+lăn chuột)"
+
+msgid "Zoom &Out (CTRL+mousewheel)"
+msgstr "Thu nhỏ (&O) (CTRL+lăn chuột)"
+
+msgid "Zoom In (CTRL+mousewheel)"
+msgstr "Phóng to (CTRL+lăn chuột)"
+
+msgid "Zoom Out (CTRL+mousewheel)"
+msgstr "Thu nhỏ (CTRL+lăn chuột)"
+
+msgid "Zoom on cells cursor hovers on"
+msgstr "Thu phóng các ô con trỏ di chuyển trên"
+
+msgid "Zoom operations"
+msgstr "Thao tác thu phóng"
+
+msgid "Zoomed in."
+msgstr "Đã phóng to."
+
+msgid "Zoomed out."
+msgstr "Đã thu nhỏ."
+
+msgid "changes the orientation of a grid"
+msgstr "thay đổi hướng của lưới"
+
+msgid "couldn't import file!"
+msgstr "không thể nhập tệp!"
+
+msgid "nothing to resize"
+msgstr "không có gì để thay đổi kích thước"
+
+msgid "only sets the colors and style of the copied cell, and keeps the text"
+msgstr "chỉ đặt màu sắc và định dạng của ô đã sao chép, và giữ nguyên văn bản"
+
+msgid "only works in cell text mode"
+msgstr "chỉ hoạt động trong chế độ văn bản ô"
+
+msgid "redo any undo steps, if you haven't made changes since"
+msgstr ""
+"làm lại các bước đã hoàn tác, nếu bạn chưa thực hiện thay đổi nào kể từ đó"
+
+msgid "revert the changes, one step at a time"
+msgstr "đảo ngược các thay đổi, từng bước một"
+
+msgid "scale:"
+msgstr "tỷ lệ:"

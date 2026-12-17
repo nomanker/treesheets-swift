@@ -1,0 +1,2297 @@
+# Traditional Chinese (Taiwan) translation for TreeSheets.
+# Copyright (C) 2026 THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the PACKAGE package.
+# Peter Dave Hello <hsu@peterdavehello.org>, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: \n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-03 15:43+0200\n"
+"PO-Revision-Date: 2026-05-31 09:43+0800\n"
+"Last-Translator: Peter Dave Hello <hsu@peterdavehello.org>\n"
+"Language-Team: \n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#, c-format
+msgid "%d cell(s)"
+msgstr "%d 個儲存格"
+
+#, c-format
+msgid "%d character(s)"
+msgstr "%d 個字元"
+
+#, c-format
+msgid ""
+"%s\n"
+"has been modified on disk by another program / computer:\n"
+"Would you like to discard your changes and re-load from disk?"
+msgstr ""
+"%s\n"
+"已被其他程式或電腦修改：\n"
+"是否要捨棄變更並從磁碟重新載入？"
+
+#, c-format
+msgid "%s shows TreeSheets or minimizes it, wherever the focus is"
+msgstr "無論焦點在哪裡，%s 都會顯示或最小化 TreeSheets"
+
+msgid "&About..."
+msgstr "關於(&A)..."
+
+msgid "&Add Cell Text as Tag"
+msgstr "將儲存格內容加為標籤(&A)"
+
+msgid "&Add Files as Templates..."
+msgstr "將檔案加入為範本(&A)..."
+
+msgid "&Add to Menu..."
+msgstr "加入選單(&A)..."
+
+msgid "&Add..."
+msgstr "新增(&A)..."
+
+msgid "&Browsing"
+msgstr "瀏覽(&B)"
+
+msgid "&Clear Views"
+msgstr "清除檢視(&C)"
+
+msgid "&Close"
+msgstr "關閉(&C)"
+
+msgid "&Colors..."
+msgstr "色彩(&C)..."
+
+msgid "&Comma delimited text (CSV, flat)..."
+msgstr "逗號分隔文字 (CSV, 扁平)(&C)..."
+
+msgid "&Copy"
+msgstr "複製(&C)"
+
+msgid "&Copy as Bitmap"
+msgstr "複製為點陣圖(&C)"
+
+msgid "&Copy to clipboard"
+msgstr "複製到剪貼簿(&C)"
+
+msgid "&Data"
+msgstr "資料(&D)"
+
+msgid "&Decrease font size (CTRL+ALT+SHIFT+mousewheel)"
+msgstr "縮小文字大小(&D)（Ctrl + Alt + Shift + 滑鼠滾輪）"
+
+msgid "&Decrease text size (SHIFT+mousewheel)"
+msgstr "縮小文字大小（Shift + 滑鼠滾輪）(&D)"
+
+msgid "&Defaults"
+msgstr "預設值(&D)"
+
+msgid "&Delete After"
+msgstr "刪除後方內容(&D)"
+
+msgid "&Edit"
+msgstr "編輯(&E)"
+
+msgid "&Exit"
+msgstr "結束(&E)"
+
+msgid "&File"
+msgstr "檔案(&F)"
+
+msgid "&Flatten"
+msgstr "扁平化(&F)"
+
+msgid "&Formula"
+msgstr "公式(&F)"
+
+msgid "&Grid Reorganization"
+msgstr "網格重組(&G)"
+
+msgid "&HTML (Tables+Styling)..."
+msgstr "HTML（表格 + 樣式）(&H)..."
+
+msgid "&HTML (Tables+Styling+Images)..."
+msgstr "HTML（表格 + 樣式 + 圖片）(&H)..."
+
+msgid "&Help"
+msgstr "說明(&H)"
+
+msgid "&Hierarchify"
+msgstr "階層化(&H)"
+
+msgid "&Horizontal View"
+msgstr "水平檢視(&H)"
+
+msgid "&Image..."
+msgstr "圖片(&I)..."
+
+msgid "&Images"
+msgstr "圖片(&I)"
+
+msgid "&Increase font size (CTRL+ALT+SHIFT+mousewheel)"
+msgstr "放大文字大小(&I)（Ctrl + Alt + Shift + 滑鼠滾輪）"
+
+msgid "&Increase text size (SHIFT+mousewheel)"
+msgstr "放大文字大小（Shift + 滑鼠滾輪）(&I)"
+
+msgid "&Insert New Grid"
+msgstr "插入新網格(&I)"
+
+msgid "&Layout && Render Style"
+msgstr "版面配置與繪製樣式(&L)"
+
+msgid "&Link..."
+msgstr "連結(&L)..."
+
+msgid "&Mark as"
+msgstr "標記為(&M)"
+
+msgid "&New"
+msgstr "新增(&N)"
+
+msgid "&Next Match"
+msgstr "下一個符合項目(&N)"
+
+msgid "&Next tab"
+msgstr "下一個分頁(&N)"
+
+msgid "&Open File as Template..."
+msgstr "將檔案作為範本開啟(&O)..."
+
+msgid "&Open..."
+msgstr "開啟(&O)..."
+
+msgid "&Operation"
+msgstr "操作(&O)"
+
+msgid "&Options"
+msgstr "選項(&O)"
+
+msgid "&PDF..."
+msgstr "&PDF..."
+
+msgid "&Paste"
+msgstr "貼上(&P)"
+
+msgid "&Previous Match"
+msgstr "上一個符合項目(&P)"
+
+msgid "&Print..."
+msgstr "列印(&P)..."
+
+msgid "&Program"
+msgstr "程式(&P)"
+
+msgid "&Recent files"
+msgstr "最近的檔案(&R)"
+
+msgid "&Redo"
+msgstr "重做(&R)"
+
+msgid "&Remove Cell Text from Tags"
+msgstr "從標籤中移除儲存格內容(&R)"
+
+msgid "&Remove Template..."
+msgstr "移除範本(&R)..."
+
+msgid "&Replace"
+msgstr "取代(&R)"
+
+msgid "&Reset Scale (display only)"
+msgstr "重設縮放（僅顯示）(&R)"
+
+msgid "&Reset font size"
+msgstr "重設文字大小(&R)"
+
+msgid "&Reset text sizes"
+msgstr "重設文字大小(&R)"
+
+msgid "&Reset text styles"
+msgstr "重設文字樣式(&R)"
+
+msgid "&Roundness of grid borders"
+msgstr "網格框線圓角(&R)"
+
+msgid "&Run"
+msgstr "執行(&R)"
+
+msgid "&Run File..."
+msgstr "執行檔案(&R)..."
+
+msgid "&Save"
+msgstr "儲存(&S)"
+
+msgid "&Save as..."
+msgstr "另存新檔(&S)..."
+
+msgid "&Script reference"
+msgstr "指令碼參考(&S)"
+
+msgid "&Search"
+msgstr "搜尋(&S)"
+
+msgid "&Selection"
+msgstr "選取(&S)"
+
+msgid "&Set Cell Text to tag (use CTRL+RMB)"
+msgstr "將儲存格內容設為標籤（使用 Ctrl + 右鍵）(&S)"
+
+msgid "&Set custom color from cell background"
+msgstr "從儲存格背景設定自訂色彩(&S)"
+
+msgid "&Shrink text of all sub-grids"
+msgstr "縮小所有子網格的文字(&S)"
+
+msgid "&Transpose"
+msgstr "轉置(&T)"
+
+msgid "&Undo"
+msgstr "復原(&U)"
+
+msgid "&Vector graphics..."
+msgstr "向量圖形(&V)..."
+
+msgid "&Vertical View"
+msgstr "垂直檢視(&V)"
+
+msgid "&View"
+msgstr "檢視(&V)"
+
+msgid "&Wrap in new parent"
+msgstr "包入新的父層級(&W)"
+
+msgid "&XML..."
+msgstr "XML(&X)..."
+
+msgid "*.*"
+msgstr "*.*"
+
+msgid "...and jump to the end of the text"
+msgstr "...並跳至文字結尾"
+
+msgid "...and progress to the first cell in the new row"
+msgstr "...並前進到新列的第一個儲存格"
+
+msgid "...and progress to the next cell on the right"
+msgstr "...並前進到右方的下一個儲存格"
+
+msgid "1:1 scale restored."
+msgstr "已還原為 1:1 縮放。"
+
+msgid "<unnamed>"
+msgstr "<未命名>"
+
+msgid "A temporary autosave file exists, would you like to load it instead?"
+msgstr "偵測到暫存的自動儲存檔案，是否要改為載入該檔案？"
+
+msgid "A&gent Socket"
+msgstr "代理程式通訊端(&G)"
+
+msgid "Add &Current Document as Template"
+msgstr "將目前文件加入為範本(&C)"
+
+msgid "Add Image"
+msgstr "新增圖片"
+
+msgid "Add Lobster scripts to the menu"
+msgstr "將 Lobster 指令碼加入選單"
+
+msgid "Add TreeSheets files to this menu as templates"
+msgstr "將 TreeSheets 檔案作為範本加入此選單"
+
+msgid "Add an image to the selected cell"
+msgstr "將圖片加入選取的儲存格"
+
+msgid "Add the file of the current document to this menu as a template"
+msgstr "將目前文件的檔案作為範本加入此選單"
+
+msgid "Adds a NxN grid to the selected cell"
+msgstr "將 NxN 網格加入選取的儲存格"
+
+msgid "Adds a grid to the selected cell"
+msgstr "將網格加入選取的儲存格"
+
+msgid "Agent socket closed"
+msgstr "代理程式通訊端已關閉"
+
+#, c-format
+msgid "Agent socket: %s"
+msgstr "代理程式通訊端: %s"
+
+msgid "Align &automatically"
+msgstr "自動對齊(&A)"
+
+msgid "Align &bottom"
+msgstr "靠下對齊(&B)"
+
+msgid "Align &center"
+msgstr "置中(&C)"
+
+msgid "Align &left"
+msgstr "靠左對齊(&L)"
+
+msgid "Align &middle"
+msgstr "垂直置中(&M)"
+
+msgid "Align &right"
+msgstr "靠右對齊(&R)"
+
+msgid "Align &top"
+msgstr "靠上對齊(&T)"
+
+msgid "Align automatically (CTRL+SHIFT+d)"
+msgstr "自動對齊（Ctrl + Shift + D）"
+
+msgid "Align bottom (CTRL+SHIFT+n)"
+msgstr "靠下對齊（Ctrl + Shift + N）"
+
+msgid "Align left (CTRL+SHIFT+l)"
+msgstr "靠左對齊（Ctrl + Shift + L）"
+
+msgid "Align middle (CTRL+SHIFT+h)"
+msgstr "垂直置中（Ctrl + Shift + H）"
+
+msgid "Align right (CTRL+SHIFT+r)"
+msgstr "靠右對齊（Ctrl + Shift + R）"
+
+msgid ""
+"Align right-to-left text (such as Arabic or Hebrew) right, and all other "
+"text left"
+msgstr ""
+"將由右至左書寫的文字（例如阿拉伯文或希伯來文）靠右對齊，其他文字靠左對齊"
+
+msgid "Align the content of the cell at the bottom"
+msgstr "將儲存格內容靠下對齊"
+
+msgid "Align the content of the cell at the top"
+msgstr "將儲存格內容靠上對齊"
+
+msgid ""
+"Align the content of the cell at the top, or in the middle in line style if "
+"it has no grid"
+msgstr "將儲存格內容靠上對齊；在線條樣式中，沒有網格的儲存格垂直置中"
+
+msgid "Align the content of the cell in the middle"
+msgstr "將儲存格內容垂直置中"
+
+msgid "Align the text of the cell left"
+msgstr "將儲存格文字靠左對齊"
+
+msgid "Align the text of the cell right"
+msgstr "將儲存格文字靠右對齊"
+
+msgid "Align top (CTRL+SHIFT+y)"
+msgstr "靠上對齊（Ctrl + Shift + Y）"
+
+msgid "Align vertically aut&omatically"
+msgstr "自動垂直對齊(&O)"
+
+msgid "Align vertically automatically"
+msgstr "自動垂直對齊"
+
+msgid "Also colorize the inner grid border"
+msgstr "同時為內部網格框線著色"
+
+msgid "Apply last border color"
+msgstr "套用上次的框線色彩"
+
+msgid "Apply last cell color"
+msgstr "套用上次的儲存格色彩"
+
+msgid "Apply last text color"
+msgstr "套用上次的文字色彩"
+
+msgid "At least one file could not be opened."
+msgstr "至少有一個檔案無法開啟。"
+
+msgid "Autoexport to HTML"
+msgstr "自動匯出為 HTML"
+
+msgid "Autoexport to PDF"
+msgstr "自動匯出為 PDF"
+
+msgid "Autoreload documents"
+msgstr "自動重新載入文件"
+
+msgid "Autosave"
+msgstr "自動儲存"
+
+msgid "Autosave load"
+msgstr "載入自動儲存"
+
+msgid "Available languages"
+msgstr "可用語言"
+
+msgid "Background color..."
+msgstr "背景色彩..."
+
+msgid "Backup files"
+msgstr "備份檔案"
+
+msgid "Bitmap copied to clipboard"
+msgstr "已將點陣圖複製到剪貼簿"
+
+msgid "Bold (CTRL+b)"
+msgstr "粗體（Ctrl + B）"
+
+msgid "Border "
+msgstr "框線 "
+
+msgid "Border &0"
+msgstr "框線 &0"
+
+msgid "Border &1"
+msgstr "框線 &1"
+
+msgid "Border &2"
+msgstr "框線 &2"
+
+msgid "Border &3"
+msgstr "框線 &3"
+
+msgid "Border &4"
+msgstr "框線 &4"
+
+msgid "Border &5"
+msgstr "框線 &5"
+
+msgid "Border color operations"
+msgstr "框線色彩操作"
+
+msgid "Bubble Style Rendering"
+msgstr "氣泡樣式繪製"
+
+msgid "Can only move this cell from a Nx1 or 1xN grid."
+msgstr "只能從 Nx1 或 1xN 網格中移動此儲存格。"
+
+msgid "Can only move this cell into a Nx1 or 1xN grid."
+msgstr "只能將此儲存格移入 Nx1 或 1xN 網格中。"
+
+msgid "Can paste or drop only exactly one file."
+msgstr "只能貼上或拖放一個檔案。"
+
+msgid ""
+"Can't sort: make a 1xN selection to indicate what column to sort on, and "
+"what rows to affect"
+msgstr "無法排序：請進行 1xN 選取以指定排序欄位及受影響的列"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Cancel text edits"
+msgstr "取消文字編輯"
+
+msgid "Cannot decompress file."
+msgstr "無法解壓縮檔案。"
+
+msgid "Cannot move this cell up in the hierarchy."
+msgstr "無法在階層中上移此儲存格。"
+
+msgid "Cannot open file."
+msgstr "無法開啟檔案。"
+
+msgid "Case-sensitive search"
+msgstr "區分大小寫搜尋"
+
+msgid "Cell "
+msgstr "儲存格 "
+
+msgid "Cell color operations"
+msgstr "儲存格色彩操作"
+
+msgid "Cell operations"
+msgstr "儲存格操作"
+
+msgid "Center (CTRL+SHIFT+e)"
+msgstr "置中（Ctrl + Shift + E）"
+
+msgid "Center the text of the cell"
+msgstr "將儲存格文字置中"
+
+msgid "Change interface language"
+msgstr "變更介面語言"
+
+msgid "Change language..."
+msgstr "變更語言..."
+
+msgid ""
+"Change the image(s) scale to match DPI of the current display. Applies to "
+"all uses of this image."
+msgstr "調整圖片縮放以符合目前顯示器的 DPI。此操作會套用到該圖片的所有使用處。"
+
+msgid ""
+"Change the image(s) size if it is too big or too small, by changing the size "
+"shown on screen. Applies to all uses of this image."
+msgstr ""
+"調整畫面上的顯示尺寸，讓過大或過小的圖片更合適。此操作會套用到該圖片的所有使"
+"用處。"
+
+msgid ""
+"Change the image(s) size if it is too big, by reducing the amount of pixels"
+msgstr "減少像素數量以縮小過大的圖片"
+
+msgid "Change the key binding of a menu item"
+msgstr "變更選單項目的快速鍵組合"
+
+msgid "Changes have been made, are you sure you wish to continue?"
+msgstr "已進行變更，確定要繼續嗎？"
+
+msgid "Check for &Updates..."
+msgstr "檢查更新(&U)..."
+
+msgid "Check for Updates"
+msgstr "檢查更新"
+
+msgid "Check whether there is a newer release of TreeSheets"
+msgstr "檢查是否有較新的 TreeSheets 版本"
+
+msgid "Checking for updates..."
+msgstr "正在檢查更新..."
+
+msgid "Choose CSV file to write"
+msgstr "選擇要寫入的 CSV 檔案"
+
+msgid "Choose HTML file to write"
+msgstr "選擇要寫入的 HTML 檔案"
+
+msgid "Choose Lobster file to write"
+msgstr "選擇要寫入的 Lobster 檔案"
+
+msgid "Choose PDF file to write"
+msgstr "選擇要寫入的 PDF 檔案"
+
+msgid "Choose PNG file to write"
+msgstr "選擇要寫入的 PNG 檔案"
+
+msgid "Choose SVG file to write"
+msgstr "選擇要寫入的 SVG 檔案"
+
+msgid "Choose TSV file to write"
+msgstr "選擇要寫入的 TSV 檔案"
+
+msgid "Choose Text file to write"
+msgstr "選擇要寫入的文字檔"
+
+msgid "Choose TreeSheets file to save:"
+msgstr "選擇要儲存的 TreeSheets 檔案："
+
+msgid "Choose XML file to write"
+msgstr "選擇要寫入的 XML 檔案"
+
+msgid "Choose file:"
+msgstr "選擇檔案："
+
+msgid "Choose image file to save:"
+msgstr "選擇要儲存的圖片檔案："
+
+msgid "Choose one of the example documents that come with TreeSheets to open"
+msgstr "從 TreeSheets 隨附的範例文件中選擇一個開啟"
+
+msgid "Clear replace"
+msgstr "清除取代內容"
+
+msgid "Clear search"
+msgstr "清除搜尋內容"
+
+msgid "Close current document"
+msgstr "關閉目前文件"
+
+msgid "Collapse Ce&lls"
+msgstr "摺疊儲存格(&L)"
+
+msgid "Colorize inner grid border"
+msgstr "為內部網格框線著色"
+
+msgid "Colors"
+msgstr "色彩"
+
+msgid "Column width decreased."
+msgstr "已縮減欄寬。"
+
+msgid "Column width increased."
+msgstr "已增加欄寬。"
+
+msgid "Columns:"
+msgstr "欄數："
+
+msgid "Comma delimited text (CSV)..."
+msgstr "逗號分隔文字 (CSV)..."
+
+msgid ""
+"Convert an NxN grid with repeating elements per column into an 1xN grid with "
+"hierarchy, useful to convert data from spreadsheets"
+msgstr ""
+"將每欄包含重複元素的 NxN 網格轉換為帶有階層結構的 1xN 網格，適合轉換試算表資"
+"料"
+
+msgid "Cop&y Special"
+msgstr "選擇性複製(&Y)"
+
+msgid "Copy (CTRL+c)"
+msgstr "複製（Ctrl + C）"
+
+msgid "Copy As Continuous Text"
+msgstr "複製為連續文字"
+
+msgid "Copy as &SVG"
+msgstr "複製為 SVG(&S)"
+
+msgid "Copy selection"
+msgstr "複製選取內容"
+
+msgid ""
+"Copy the image of the selected cell to the clipboard, at its original size"
+msgstr "將所選儲存格的圖片以原始尺寸複製到剪貼簿"
+
+msgid "Copy the selection as SVG vector graphics"
+msgstr "將選取範圍複製為 SVG 向量圖形"
+
+msgid "Copy with &Images"
+msgstr "連同圖片複製(&I)"
+
+msgid "Copy without tiny cells and sub-grids"
+msgstr "複製時不含過小的儲存格與子網格"
+
+msgid "Corrupt PNG header."
+msgstr "PNG 標頭毀損。"
+
+msgid "Corrupt block header."
+msgstr "區塊標頭毀損。"
+
+#, c-format
+msgid "Could not check for updates: %s"
+msgstr "無法檢查更新：%s"
+
+msgid "Could not check for updates: no release found."
+msgstr "無法檢查更新：找不到發行版本。"
+
+#, c-format
+msgid "Could not register the shortcut %s."
+msgstr "無法註冊快捷鍵 %s。"
+
+msgid "Create a new document"
+msgstr "建立新文件"
+
+msgid "Create a new document from a copy of a TreeSheets file"
+msgstr "從 TreeSheets 檔案的複本建立新文件"
+
+msgid "Create backup file before document is saved to file"
+msgstr "在文件儲存前建立備份檔"
+
+msgid "Creates a new level of hierarchy around the current selection"
+msgstr "在目前選取範圍外建立新的階層"
+
+msgid "Cu&t"
+msgstr "剪下(&T)"
+
+msgid "Cursor"
+msgstr "游標"
+
+msgid "Cursor Left"
+msgstr "游標左移"
+
+msgid "Cursor Right"
+msgstr "游標右移"
+
+msgid "Custom"
+msgstr "自訂"
+
+msgid "Custom dropdown color"
+msgstr "下拉清單的自訂色彩"
+
+msgid "Cut selection"
+msgstr "剪下選取內容"
+
+msgid "Date and time range"
+msgstr "日期與時間範圍"
+
+msgid "Decrease column width (ALT+mousewheel)"
+msgstr "縮減欄寬（Alt + 滑鼠滾輪）"
+
+msgid "Decrease column width (no sub grids, CTRL+ALT+mousewheel)"
+msgstr "縮減欄寬（無子網格，Ctrl + Alt + 滑鼠滾輪）"
+
+msgid "Decrease text size (no sub grids, CTRL+SHIFT+mousewheel)"
+msgstr "縮小文字大小（無子網格，Ctrl + Shift + 滑鼠滾輪）"
+
+msgid "Default column width"
+msgstr "預設欄寬"
+
+msgid "Default column width..."
+msgstr "預設欄寬..."
+
+msgid "Default format when image is pasted from clipboard or dropped"
+msgstr "從剪貼簿貼上或拖放圖片時的預設格式"
+
+msgid "Default image format"
+msgstr "預設圖片格式"
+
+msgid "Delete Before"
+msgstr "刪除前方內容"
+
+msgid "Delete Word After"
+msgstr "刪除後方字詞"
+
+msgid "Delete Word Before"
+msgstr "刪除前方字詞"
+
+msgid ""
+"Deletes the column of cells after the selected grid line, or the row below"
+msgstr "刪除所選網格線後方的儲存格欄，或下方的列"
+
+msgid ""
+"Deletes the column of cells before the selected grid line, or the row above"
+msgstr "刪除所選網格線前方的儲存格欄，或上方的列"
+
+msgid "Deletes the entire word after the cursor"
+msgstr "刪除游標後方的整個字詞"
+
+msgid "Deletes the entire word before the cursor"
+msgstr "刪除游標前方的整個字詞"
+
+msgid "Discard Changes"
+msgstr "捨棄變更"
+
+msgid "Edit &Note"
+msgstr "編輯備註(&N)"
+
+msgid "Edit Note (CTRL+e)"
+msgstr "編輯備註（Ctrl + E）"
+
+msgid "Edit operations"
+msgstr "編輯操作"
+
+msgid "Edit the note of the selected cell"
+msgstr "編輯選取儲存格的備註"
+
+#, c-format
+msgid "Edited %s %s"
+msgstr "已編輯 %s %s"
+
+msgid "Embed as &JPEG"
+msgstr "嵌入為 JPEG(&J)"
+
+msgid "Embed as &PNG"
+msgstr "嵌入為 PNG(&P)"
+
+msgid ""
+"Embed the image(s) in the selected cells in JPEG format (reduces data size)"
+msgstr "將選取儲存格中的圖片以 JPEG 格式嵌入（可縮減資料大小）"
+
+msgid "Embed the image(s) in the selected cells in PNG format (default)"
+msgstr "將選取儲存格中的圖片以 PNG 格式嵌入（預設）"
+
+msgid "Empty to remove the link"
+msgstr "留空以移除連結"
+
+msgid "Encrypt the current document with a password when saving it"
+msgstr "儲存時以密碼加密目前的文件"
+
+msgid "Encrypted document"
+msgstr "已加密的文件"
+
+msgid "End date and time"
+msgstr "結束日期與時間"
+
+msgid "End of line of text"
+msgstr "行尾"
+
+msgid "End of text"
+msgstr "文末"
+
+msgid "English"
+msgstr "English"
+
+msgid "Enter/exit text edit mode"
+msgstr "進入/離開文字編輯模式"
+
+msgid "Error encrypting file."
+msgstr "加密檔案時發生錯誤。"
+
+msgid "Error exporting file!"
+msgstr "匯出檔案時發生錯誤！"
+
+msgid "Error exporting to PDF file!"
+msgstr "匯出為 PDF 檔案時發生錯誤！"
+
+msgid "Error exporting to SVG file!"
+msgstr "匯出為 SVG 檔案時發生錯誤！"
+
+msgid "Error renaming temporary file."
+msgstr "重新命名暫存檔時發生錯誤。"
+
+msgid ""
+"Error writing TreeSheets file! Would you like to save at a different "
+"location?"
+msgstr "寫入 TreeSheets 檔案時發生錯誤！是否要儲存至其他位置？"
+
+msgid "Error writing image file!"
+msgstr "寫入圖片檔案時發生錯誤！"
+
+msgid "Error writing image file! (try saving under new filename)."
+msgstr "寫入圖片檔案時發生錯誤！請嘗試改用新檔名儲存。"
+
+msgid "Error writing to file!"
+msgstr "寫入檔案時發生錯誤！"
+
+msgid "Error writing to file."
+msgstr "寫入檔案時發生錯誤。"
+
+#, c-format
+msgid "Evaluation error: \"%s\" is missing an argument"
+msgstr "求值錯誤：\"%s\" 缺少引數"
+
+#, c-format
+msgid "Evaluation error: nothing for \"%s\" to work on"
+msgstr "求值錯誤：沒有可供 \"%s\" 處理的值"
+
+#, c-format
+msgid "Evaluation error: the variable \"%s\" has no value"
+msgstr "求值錯誤：變數 \"%s\" 沒有值"
+
+#, c-format
+msgid "Evaluation error: unknown operation \"%s\""
+msgstr "求值錯誤：未知的操作 \"%s\""
+
+msgid "Evaluation finished."
+msgstr "求值完成。"
+
+msgid "Export &view as"
+msgstr "將檢視匯出為(&V)"
+
+msgid "Export cancelled."
+msgstr "匯出已取消。"
+
+msgid "Export the curent view as HTML using nested tables and exported images"
+msgstr "使用巢狀表格與匯出的圖片將目前檢視匯出為 HTML"
+
+msgid "Export the current view as HTML as nested bullet points."
+msgstr "將目前檢視匯出為巢狀項目符號的 HTML。"
+
+msgid ""
+"Export the current view as HTML as nested headers, suitable for importing "
+"into Word's outline mode"
+msgstr "將目前檢視匯出為巢狀標題的 HTML，適合匯入 Word 的大綱模式"
+
+msgid ""
+"Export the current view as HTML using nested tables, that will look somewhat "
+"like the TreeSheet"
+msgstr "使用巢狀表格將目前檢視匯出為 HTML，外觀會接近 TreeSheet 的呈現方式"
+
+msgid ""
+"Export the current view as XML (which can also be reimported without losing "
+"structure)"
+msgstr "將目前檢視匯出為 XML（可重新匯入而不會遺失結構）"
+
+msgid ""
+"Export the current view as an image. Useful for faithful renderings of the "
+"TreeSheet, and programs that don't accept any of the above options"
+msgstr ""
+"將目前檢視匯出為圖片。適合忠實呈現 TreeSheet 的內容，也適用於不接受上述任何選"
+"項的程式"
+
+msgid ""
+"Export the current view as tree structured text, using spaces for each "
+"indentation level. Suitable for importing into mindmanagers and general text "
+"programs"
+msgstr ""
+"將目前檢視匯出為樹狀結構文字，每個縮排層級使用空格。適合匯入心智圖軟體及一般"
+"文字程式"
+
+msgid "Export the current view to a PDF file."
+msgstr "將目前檢視匯出為 PDF 檔案。"
+
+msgid "Export the current view to a SVG vector file."
+msgstr "將目前檢視匯出為 SVG 向量檔案。"
+
+msgid ""
+"Export the grid of the current view as CSV, skipping sub-grids. Good for "
+"spreadsheets and databases (use the Flatten operation first to include sub-"
+"grids)"
+msgstr ""
+"將目前檢視的網格匯出為 CSV，略過子網格。適用於試算表與資料庫（如需包含子網"
+"格，請先使用「扁平化」操作）"
+
+msgid ""
+"Export the grid of the current view as tab separated text, skipping sub-"
+"grids. Good for spreadsheets (use the Flatten operation first to include sub-"
+"grids)"
+msgstr "將目前檢視的網格匯出為定位字元分隔文字，略過子網格。適用於試算表（如需包含子網格，請先使用「扁平化」操作）"
+
+msgid ""
+"Export to a HTML file alongside the original TreeSheets file when document "
+"is saved"
+msgstr "儲存文件時同時匯出 HTML 檔案至原始 TreeSheets 檔案旁"
+
+msgid ""
+"Export to a HTML file with exported images alongside the original TreeSheets "
+"file when document is saved"
+msgstr "儲存文件時同時匯出含圖片的 HTML 檔案至原始 TreeSheets 檔案旁"
+
+msgid "Export with images"
+msgstr "匯出（含圖片）"
+
+msgid "Export without images"
+msgstr "匯出（不含圖片）"
+
+msgid "Extend Selection Columns Down"
+msgstr "向下延伸選取欄"
+
+msgid "Extend Selection Columns Up"
+msgstr "向上延伸選取欄"
+
+msgid "Extend Selection Down"
+msgstr "向下延伸選取"
+
+msgid "Extend Selection Full Columns"
+msgstr "延伸選取至整欄"
+
+msgid "Extend Selection Full Rows"
+msgstr "延伸選取至整列"
+
+msgid "Extend Selection Left"
+msgstr "向左延伸選取"
+
+msgid "Extend Selection Right"
+msgstr "向右延伸選取"
+
+msgid "Extend Selection Rows Left"
+msgstr "向左延伸選取列"
+
+msgid "Extend Selection Rows Right"
+msgstr "向右延伸選取列"
+
+msgid "Extend Selection Up"
+msgstr "向上延伸選取"
+
+msgid "Extend Selection Word Left"
+msgstr "向左延伸選取字詞"
+
+msgid "Extend Selection Word Right"
+msgstr "向右延伸選取字詞"
+
+msgid "Extend Selection to End"
+msgstr "延伸選取至結尾"
+
+msgid "Extend Selection to Start"
+msgstr "延伸選取至開頭"
+
+msgid "Failed to get translation."
+msgstr "無法取得翻譯。"
+
+msgid "Faster line rendering"
+msgstr "較快的線條繪製"
+
+msgid "File Tabs on the bottom"
+msgstr "檔案分頁置於底部"
+
+msgid "File corrupted!"
+msgstr "檔案已毀損！"
+
+msgid "File exported successfully."
+msgstr "檔案匯出成功。"
+
+msgid ""
+"File has been re-loaded because of modifications of another program / "
+"computer"
+msgstr "由於其他程式或電腦的修改，檔案已重新載入"
+
+msgid "File load error."
+msgstr "檔案載入錯誤。"
+
+msgid "File modification conflict!"
+msgstr "檔案修改衝突！"
+
+msgid "File of newer version."
+msgstr "檔案版本較新。"
+
+msgid "File operations"
+msgstr "檔案操作"
+
+msgid "Filter"
+msgstr "篩選"
+
+msgid "Filter by tags"
+msgstr "依標籤篩選"
+
+msgid "Find and replace in document"
+msgstr "在文件中尋找並取代"
+
+msgid "Find in document"
+msgstr "在文件中尋找"
+
+msgid "Find operations"
+msgstr "搜尋操作"
+
+msgid "Fold All (CTRL+SHIFT+double-click)"
+msgstr "全部摺疊（Ctrl + Shift + 按兩下）"
+
+msgid "Folds the grid of the selected cell(s) recursively"
+msgstr "遞迴摺疊選取儲存格的網格"
+
+msgid ""
+"Follows the link at the cursor or in the selected cell, or else opens its "
+"text in the browser"
+msgstr "開啟游標處或選取儲存格中的連結，否則在瀏覽器中開啟其文字"
+
+msgid "Font..."
+msgstr "字型..."
+
+msgid "Formula "
+msgstr "公式 "
+
+msgid "Formula bar"
+msgstr "公式列"
+
+msgid "Found an image type that is not defined in this program."
+msgstr "發現此程式未定義的圖片類型。"
+
+msgid "Go To &Matching Cell (Text)"
+msgstr "前往符合的文字儲存格(&M)"
+
+msgid "Go To Matching Cell (Image)"
+msgstr "前往符合的圖片儲存格"
+
+msgid "Go To Matching Cell (Image, Reverse)"
+msgstr "反向前往符合的圖片儲存格"
+
+msgid "Go To Matching Cell (Text, Reverse)"
+msgstr "反向前往符合的文字儲存格"
+
+msgid "Go to Next Search Result"
+msgstr "前往下一個搜尋結果"
+
+msgid "Go to next filter match"
+msgstr "前往下一個篩選符合項目"
+
+msgid "Go to next search match"
+msgstr "前往下一個搜尋符合項目"
+
+msgid "Go to previous search match"
+msgstr "前往上一個搜尋符合項目"
+
+msgid "Go to the document in the next tab"
+msgstr "前往下一個分頁中的文件"
+
+msgid "Go to the document in the previous tab"
+msgstr "前往上一個分頁中的文件"
+
+msgid "Grid Style Rendering"
+msgstr "網格樣式繪製"
+
+msgid "HTML (&Bullet points)..."
+msgstr "HTML（項目符號）(&B)..."
+
+msgid "HTML (&Outline)..."
+msgstr "HTML（大綱）(&O)..."
+
+msgid "Hierarchy &Swap"
+msgstr "階層交換(&S)"
+
+msgid ""
+"Hold CTRL while pressing right mouse button to quickly set a tag for the "
+"current cell using a popup menu"
+msgstr "按住 Ctrl 並按下滑鼠右鍵，即可使用彈出式選單快速為目前儲存格設定標籤"
+
+msgid ""
+"Hold Shift when choosing it to change the selected cells, not the ones inside"
+msgstr "選擇時按住 Shift 鍵，只變更所選儲存格，而不變更其中的儲存格"
+
+msgid "Horizontal Layout with Bubble Style Rendering"
+msgstr "水平版面配置搭配氣泡樣式繪製"
+
+msgid "Horizontal Layout with Grid Style Rendering"
+msgstr "水平版面配置搭配網格樣式繪製"
+
+msgid "Horizontal Layout with Line Style Rendering"
+msgstr "水平版面配置搭配線條樣式繪製"
+
+msgid "Hover shadow"
+msgstr "游標懸停陰影"
+
+msgid "Hover zoom"
+msgstr "游標懸停縮放"
+
+msgid "How many pixels wide should a page be? (0 for auto fit)"
+msgstr "頁面寬度應為多少像素？（輸入 0 表示自動調整）"
+
+msgid "Image "
+msgstr "圖片 "
+
+msgid "Image Resize"
+msgstr "調整圖片大小"
+
+msgid "Image operations"
+msgstr "圖片操作"
+
+msgid "Image(s) have been saved to disk."
+msgstr "圖片已儲存至磁碟。"
+
+msgid "Images in selected cells have been converted to JPEG format."
+msgstr "選取儲存格中的圖片已轉換為 JPEG 格式。"
+
+msgid "Images in selected cells have been converted to PNG format."
+msgstr "選取儲存格中的圖片已轉換為 PNG 格式。"
+
+msgid "Import from"
+msgstr "匯入來源"
+
+msgid "Increase column width (ALT+mousewheel)"
+msgstr "增加欄寬（Alt + 滑鼠滾輪）"
+
+msgid "Increase column width (no sub grids, CTRL+ALT+mousewheel)"
+msgstr "增加欄寬（無子網格，Ctrl + Alt + 滑鼠滾輪）"
+
+msgid "Increase text size (no sub grids, CTRL+SHIFT+mousewheel)"
+msgstr "放大文字大小（無子網格，Ctrl + Shift + 滑鼠滾輪）"
+
+msgid "Indented &Text..."
+msgstr "縮排文字(&T)..."
+
+msgid "Indented text..."
+msgstr "縮排文字..."
+
+msgid "Insert New &NxN Grid"
+msgstr "插入新的 NxN 網格(&N)"
+
+msgid "Insert last image"
+msgstr "插入上一張圖片"
+
+msgid "Insert the last image that has been inserted before in TreeSheets."
+msgstr "插入上一次在 TreeSheets 中加入的圖片。"
+
+msgid "Interactive &tutorial"
+msgstr "互動式教學(&T)"
+
+msgid "Internal error: unimplemented operation!"
+msgstr "內部錯誤：尚未實作的操作！"
+
+msgid "Invert in dark mode"
+msgstr "在深色模式中反轉"
+
+msgid "Invert the document in dark mode"
+msgstr "在深色模式中反轉文件色彩"
+
+msgid ""
+"It seems that you are about to paste or drop a TreeSheets file. What would "
+"you like to do?"
+msgstr "偵測到即將貼上或拖放 TreeSheets 檔案。請問要如何處理？"
+
+msgid "Italic (CTRL+i)"
+msgstr "斜體（Ctrl + I）"
+
+msgid "JPEG"
+msgstr "JPEG"
+
+msgid "JPEG file is corrupted!"
+msgstr "JPEG 檔案已毀損！"
+
+msgid "Keep previous filter matches"
+msgstr "保留先前的篩選符合項目"
+
+msgid "Key binding"
+msgstr "快速鍵組合"
+
+msgid "Key bindings..."
+msgstr "快速鍵組合..."
+
+msgid "Keybinding cancelled."
+msgstr "快速鍵組合設定已取消。"
+
+msgid ""
+"Leave out tiny and filtered cells and all sub-grids when copying cells as "
+"text or HTML"
+msgstr ""
+"將儲存格複製為文字或 HTML 時省略過小的儲存格、被篩選掉的儲存格與所有子網格"
+
+msgid ""
+"Let AI agents run Lobster scripts on the open document through a local socket"
+msgstr "允許 AI 代理程式透過本機通訊端在開啟的文件上執行 Lobster 指令碼"
+
+msgid "Line Style Rendering"
+msgstr "線條樣式繪製"
+
+msgid "Link"
+msgstr "連結"
+
+msgid "Link (CTRL+K)"
+msgstr "連結（Ctrl + K）"
+
+msgid "Link to"
+msgstr "連結到"
+
+msgid "Links"
+msgstr "連結"
+
+msgid ""
+"Links the selected text to a web page, a file or the nearest cell with that "
+"text (CTRL+click follows it)"
+msgstr "將選取的文字連結到網頁、檔案或含有該文字的最近儲存格（CTRL+按一下可開啟連結）"
+
+msgid "Load an interactive program operation reference in TreeSheets"
+msgstr "在 TreeSheets 中載入互動式程式操作參考"
+
+msgid "Load an interactive tutorial in TreeSheets"
+msgstr "在 TreeSheets 中載入互動式教學"
+
+#, c-format
+msgid "Loaded %s (%d cells, %d characters) in %lld milliseconds."
+msgstr "已載入 %s（%d 個儲存格，%d 個字元），耗時 %lld 毫秒。"
+
+msgid "Lobster Files (*.lobster)|*.lobster|All Files (*.*)|*.*"
+msgstr "Lobster 檔案 (*.lobster)|*.lobster|所有檔案 (*.*)|*.*"
+
+msgid ""
+"Make a 1xN selection to indicate which column to sort on, and which rows to "
+"affect"
+msgstr "請進行 1xN 選取以指定排序欄位及受影響的列"
+
+msgid "Make a hierarchy layout more vertical (default) or more horizontal"
+msgstr "讓階層版面配置偏向垂直（預設）或偏向水平"
+
+msgid "Maximum number of launches reached."
+msgstr "已達到最大啟動次數。"
+
+msgid "Minimize on close"
+msgstr "關閉時最小化"
+
+msgid "Minimize to tray"
+msgstr "最小化至系統匣"
+
+msgid "More than one cell must be selected."
+msgstr "必須選取多個儲存格。"
+
+msgid "Move Cells Down"
+msgstr "下移儲存格"
+
+msgid "Move Cells Left"
+msgstr "左移儲存格"
+
+msgid "Move Cells Right"
+msgstr "右移儲存格"
+
+msgid "Move Cells Up"
+msgstr "上移儲存格"
+
+msgid "Move Selection Down"
+msgstr "下移選取"
+
+msgid "Move Selection Down (DOWN)"
+msgstr "下移選取（DOWN）"
+
+msgid "Move Selection Left"
+msgstr "左移選取"
+
+msgid "Move Selection Left (LEFT)"
+msgstr "左移選取（LEFT）"
+
+msgid "Move Selection Right"
+msgstr "右移選取"
+
+msgid "Move Selection Right (RIGHT)"
+msgstr "右移選取（RIGHT）"
+
+msgid "Move Selection Up"
+msgstr "上移選取"
+
+msgid "Move Selection Up (UP)"
+msgstr "上移選取（UP）"
+
+msgid "Move to next cell"
+msgstr "移至下一個儲存格"
+
+msgid "Move to next cell (TAB)"
+msgstr "移至下一個儲存格（TAB）"
+
+msgid "Move to previous cell"
+msgstr "移至上一個儲存格"
+
+msgid "Move to previous cell (SHIFT+TAB)"
+msgstr "移至上一個儲存格（Shift + Tab）"
+
+msgid "NOTE: key binding will take effect next run of TreeSheets."
+msgstr "注意：快速鍵組合將在下次啟動 TreeSheets 時生效。"
+
+msgid "Navigate in between cells with cursor keys"
+msgstr "使用方向鍵在儲存格之間瀏覽"
+
+msgid "Nearest cell with this text"
+msgstr "含有此文字的最近儲存格"
+
+msgid "New (CTRL+n)"
+msgstr "新增（Ctrl + N）"
+
+msgid "New Grid (INS)"
+msgstr "新增網格（INS）"
+
+msgid "New Sheet"
+msgstr "新工作表"
+
+msgid "New file cancelled."
+msgstr "新增檔案已取消。"
+
+msgid "New from &Template"
+msgstr "從範本新增(&T)"
+
+msgid "New subgrid"
+msgstr "新增子網格"
+
+msgid "No autoexport"
+msgstr "不自動匯出"
+
+msgid "No image found to convert"
+msgstr "找不到可轉換的圖片"
+
+msgid "No image in this cell."
+msgstr "此儲存格中沒有圖片。"
+
+msgid "No matches for filter."
+msgstr "篩選無符合項目。"
+
+msgid "No matches for search."
+msgstr "搜尋無符合項目。"
+
+msgid "No matching cell found!"
+msgstr "找不到符合的儲存格！"
+
+msgid "No search string."
+msgstr "沒有搜尋字串。"
+
+msgid "No search."
+msgstr "無搜尋。"
+
+msgid "No style to paste."
+msgstr "沒有可貼上的樣式。"
+
+msgid "No subgrid created."
+msgstr "未建立子網格。"
+
+msgid "No text in this cell."
+msgstr "此儲存格中沒有文字。"
+
+msgid "No text selected."
+msgstr "未選取文字。"
+
+msgid "No text to search for."
+msgstr "沒有要搜尋的文字。"
+
+msgid "Not a TreeSheets file."
+msgstr "不是 TreeSheets 檔案。"
+
+msgid "Note"
+msgstr "備註"
+
+msgid "Note operations"
+msgstr "備註操作"
+
+msgid "Nothing more to redo."
+msgstr "沒有更多可重做的操作。"
+
+msgid "Nothing more to undo."
+msgstr "沒有更多可復原的操作。"
+
+msgid ""
+"Now viewing TreeSheet to fit to the screen exactly, press F12 to return to "
+"normal."
+msgstr "目前以完全符合螢幕的方式檢視 TreeSheet，按 F12 可恢復正常檢視。"
+
+msgid "Open &file"
+msgstr "開啟檔案(&F)"
+
+msgid "Open (CTRL+o)"
+msgstr "開啟（Ctrl + O）"
+
+msgid "Open TreeSheets file"
+msgstr "開啟 TreeSheets 檔案"
+
+msgid "Open an existing document"
+msgstr "開啟現有文件"
+
+msgid "Open border colors"
+msgstr "開啟框線色彩"
+
+msgid "Open cell colors"
+msgstr "開啟儲存格色彩"
+
+msgid "Open e&xample..."
+msgstr "開啟範例(&X)..."
+
+msgid "Open file cancelled."
+msgstr "開啟檔案已取消。"
+
+msgid "Open from &Menu..."
+msgstr "從選單開啟(&M)..."
+
+msgid "Open from Menu"
+msgstr "從選單開啟"
+
+msgid "Open image dropdown"
+msgstr "開啟圖片下拉選單"
+
+msgid "Open link in &browser"
+msgstr "在瀏覽器中開啟連結(&B)"
+
+msgid "Open text colors"
+msgstr "開啟文字色彩"
+
+msgid "Open the Lobster script reference in browser"
+msgstr "在瀏覽器中開啟 Lobster 指令碼參考"
+
+msgid "Open the tutorial web page in browser"
+msgstr "在瀏覽器中開啟教學網頁"
+
+msgid ""
+"Opens up the text from the selected cell in default application for the file "
+"type"
+msgstr "使用此檔案類型的預設應用程式，開啟選取儲存格中的文字"
+
+msgid "Operation reference"
+msgstr "操作參考"
+
+msgid "Operations"
+msgstr "操作"
+
+msgid "PNG"
+msgstr "PNG"
+
+msgid ""
+"PNG decode failed on some images in this document\n"
+"They have been replaced by red squares."
+msgstr ""
+"此文件中部分圖片 PNG 解碼失敗\n"
+"已以紅色方塊取代。"
+
+msgid "PNG decoder failure"
+msgstr "PNG 解碼器失敗"
+
+msgid "PNG file (*.png)|*.png|JPEG file (*.jpg)|*.jpg|All Files (*.*)|*.*"
+msgstr "PNG 檔案 (*.png)|*.png|JPEG 檔案 (*.jpg)|*.jpg|所有檔案 (*.*)|*.*"
+
+msgid "Page Setup..."
+msgstr "頁面設定..."
+
+#, c-format
+msgid "Password for %s:"
+msgstr "%s 的密碼："
+
+msgid ""
+"Password to encrypt this document with when saving (leave empty to save it "
+"unencrypted):"
+msgstr "儲存時用來加密此文件的密碼（留空則不加密儲存）："
+
+msgid "Password unchanged."
+msgstr "密碼未變更。"
+
+msgid "Paste (CTRL+v)"
+msgstr "貼上（Ctrl + V）"
+
+msgid "Paste Speci&al"
+msgstr "選擇性貼上(&A)"
+
+msgid "Paste Style Only"
+msgstr "僅貼上樣式"
+
+msgid "Paste Style Only (CTRL+SHIFT+v)"
+msgstr "僅貼上樣式（Ctrl + Shift + V）"
+
+msgid "Paste as &Text"
+msgstr "貼上為文字(&T)"
+
+msgid "Paste as Tab-Separated &Grid"
+msgstr "貼上為定位字元分隔的網格(&G)"
+
+msgid "Paste clipboard contents"
+msgstr "貼上剪貼簿內容"
+
+msgid "Paste file path"
+msgstr "貼上檔案路徑"
+
+msgid "Paste or type Lobster code and run it"
+msgstr "貼上或輸入 Lobster 程式碼並執行"
+
+msgid ""
+"Paste the text of the clipboard as a grid, with tabs separating the columns "
+"and lines separating the rows"
+msgstr "將剪貼簿中的文字貼上為網格，以定位字元分隔欄，以換行分隔列"
+
+msgid "Paste the text of the clipboard without the styles of the copied cells"
+msgstr "貼上剪貼簿中的文字，不帶所複製儲存格的樣式"
+
+msgid "Please enable (Options -> Show Toolbar) to use replace."
+msgstr "請啟用 [選項 -> 顯示工具列] 以使用取代功能。"
+
+msgid "Please enable (Options -> Show Toolbar) to use search."
+msgstr "請啟用 [選項 -> 顯示工具列] 以使用搜尋功能。"
+
+msgid "Please enter the default column width:"
+msgstr "請輸入預設欄寬："
+
+msgid "Please enter the new image width:"
+msgstr "請輸入新的圖片寬度："
+
+msgid "Please enter the new key binding string"
+msgstr "請輸入新的快速鍵組合字串"
+
+msgid "Please enter the percentage you want the image scaled by:"
+msgstr "請輸入圖片縮放的百分比："
+
+msgid "Please pick a menu item to change the key binding for"
+msgstr "請選擇要變更快速鍵組合的選單項目"
+
+msgid "Please save the document first."
+msgstr "請先儲存文件。"
+
+msgid "Please select Lobster script file(s):"
+msgstr "請選擇 Lobster 指令碼檔案："
+
+msgid "Please select TreeSheets file(s) to load:"
+msgstr "請選擇要載入的 TreeSheets 檔案："
+
+msgid "Please select an image file:"
+msgstr "請選擇圖片檔案："
+
+msgid "Please select example file(s) to load:"
+msgstr "請選擇要載入的範例檔案："
+
+msgid "Please select file(s) to import:"
+msgstr "請選擇要匯入的檔案："
+
+msgid "Please select the Lobster script to open:"
+msgstr "請選擇要開啟的 Lobster 指令碼："
+
+msgid "Please select the Lobster script to run:"
+msgstr "請選擇要執行的 Lobster 指令碼："
+
+msgid "Please select the TreeSheets file(s) to add as templates:"
+msgstr "請選擇要加入為範本的 TreeSheets 檔案："
+
+msgid "Please select the TreeSheets file(s) to create documents from:"
+msgstr "請選擇用來建立文件的 TreeSheets 檔案："
+
+msgid "Please select the datetime range."
+msgstr "請選擇日期時間範圍。"
+
+msgid "Please select the language for the interface (requires restart)."
+msgstr "請選擇介面語言（需要重新啟動）。"
+
+msgid "Please select the script to open:"
+msgstr "請選擇要開啟的指令碼："
+
+msgid "Please select the script you want to remove from the list:"
+msgstr "請選擇要從清單中移除的指令碼："
+
+msgid "Please select the template you want to remove from the list:"
+msgstr "請選擇要從清單中移除的範本："
+
+msgid "Press F11 to exit fullscreen mode."
+msgstr "按 F11 離開全螢幕模式。"
+
+msgid "Previous tab"
+msgstr "上一個分頁"
+
+msgid "Print Preview"
+msgstr "預覽列印"
+
+msgid "Print preview..."
+msgstr "預覽列印..."
+
+msgid "Quit this program"
+msgstr "結束此程式"
+
+msgid "Radius &0"
+msgstr "圓角 &0"
+
+msgid "Radius &1"
+msgstr "圓角 &1"
+
+msgid "Radius &2"
+msgstr "圓角 &2"
+
+msgid "Radius &3"
+msgstr "圓角 &3"
+
+msgid "Radius &4"
+msgstr "圓角 &4"
+
+msgid "Radius &5"
+msgstr "圓角 &5"
+
+msgid "Radius &6"
+msgstr "圓角 &6"
+
+msgid "Re&move from Menu..."
+msgstr "從選單移除(&M)..."
+
+msgid ""
+"Reload when another computer has changed a file (if you have made changes, "
+"asks)"
+msgstr "其他電腦變更檔案時重新載入（已有變更時會詢問）"
+
+msgid "Remo&ve"
+msgstr "移除(&V)"
+
+msgid "Remove a template from this menu"
+msgstr "從此選單移除範本"
+
+msgid "Remove image(s) from the selected cells"
+msgstr "從選取的儲存格中移除圖片"
+
+msgid "Remove script from list in the menu"
+msgstr "從選單清單中移除指令碼"
+
+msgid "Remove script from list..."
+msgstr "從清單中移除指令碼..."
+
+msgid "Remove template from list..."
+msgstr "從清單中移除範本..."
+
+msgid "Render document centered"
+msgstr "置中繪製文件"
+
+msgid "Repeat the password:"
+msgstr "再次輸入密碼："
+
+msgid "Replace "
+msgstr "取代 "
+
+msgid "Replace &All"
+msgstr "全部取代(&A)"
+
+msgid "Replace All"
+msgstr "全部取代"
+
+msgid "Replace in Current &Selection"
+msgstr "在目前選取中取代(&S)"
+
+msgid "Replace in Current Selection && &Jump Next"
+msgstr "在目前選取中取代並跳至下一個(&J)"
+
+msgid "Replace in selection"
+msgstr "在選取中取代"
+
+msgid "Replace operations"
+msgstr "取代操作"
+
+msgid "Reset &colors"
+msgstr "重設色彩(&C)"
+
+msgid "Reset column widths"
+msgstr "重設欄寬"
+
+msgid "Reset the column widths in the selection to the default column width"
+msgstr "將選取範圍中的欄寬重設為預設欄寬"
+
+msgid "Reset the toolbar appearance"
+msgstr "重設工具列外觀"
+
+msgid "Reset toolbar"
+msgstr "重設工具列"
+
+msgid "Restrict search and replace to view"
+msgstr "將搜尋與取代限制在目前檢視"
+
+msgid "Rows:"
+msgstr "列數："
+
+msgid "Run"
+msgstr "執行"
+
+msgid "Run &Code..."
+msgstr "執行程式碼(&C)..."
+
+msgid "Run Lobster code"
+msgstr "執行 Lobster 程式碼"
+
+msgid "Run a Lobster script without adding it to the menu"
+msgstr "執行 Lobster 指令碼而不加入選單"
+
+msgid "S&cript"
+msgstr "指令碼(&C)"
+
+msgid "SVG copied to clipboard"
+msgstr "已將 SVG 複製到剪貼簿"
+
+msgid "Save &As..."
+msgstr "另存新檔(&A)..."
+
+msgid "Save (CTRL+s)"
+msgstr "儲存（Ctrl + S）"
+
+msgid "Save All"
+msgstr "全部儲存"
+
+msgid "Save and &Add to Menu"
+msgstr "儲存並加入選單(&A)"
+
+msgid "Save and Close"
+msgstr "儲存並關閉"
+
+msgid "Save as..."
+msgstr "另存新檔..."
+
+msgid "Save cancelled."
+msgstr "儲存已取消。"
+
+msgid ""
+"Save changed documents when the window is minimized or TreeSheets is closed"
+msgstr "在視窗最小化或關閉 TreeSheets 時儲存已變更的文件"
+
+msgid "Save current document"
+msgstr "儲存目前文件"
+
+msgid "Save current document with a different filename"
+msgstr "以不同檔名儲存目前文件"
+
+msgid ""
+"Save image(s) from selected cell(s) to disk. Multiple images will be saved "
+"with a counter appended to each file name."
+msgstr "將選取儲存格中的圖片儲存至磁碟。多張圖片會在每個檔名後附加編號。"
+
+msgid "Save on minimize and exit"
+msgstr "最小化及結束時儲存"
+
+msgid "Save open documents periodically to temporary files"
+msgstr "定期將已開啟的文件儲存至暫存檔"
+
+#, c-format
+msgid "Saved %s successfully (in %lld milliseconds)."
+msgstr "已成功儲存 %s（耗時 %lld 毫秒）。"
+
+msgid "Scale (&display only)"
+msgstr "縮放（僅顯示）(&D)"
+
+msgid "Scale (re-sa&mple pixels, by %)"
+msgstr "依百分比縮放（重新取樣像素）(&M)"
+
+msgid "Scale (re-sample pixels, by &width)"
+msgstr "依寬度縮放（重新取樣像素）(&W)"
+
+msgid "Scroll Down (mousewheel)"
+msgstr "向下捲動（滑鼠滾輪）"
+
+msgid "Scroll Left"
+msgstr "向左捲動"
+
+msgid "Scroll Right"
+msgstr "向右捲動"
+
+msgid "Scroll Sheet"
+msgstr "捲動工作表"
+
+msgid "Scroll Up (mousewheel)"
+msgstr "向上捲動（滑鼠滾輪）"
+
+msgid "Search "
+msgstr "搜尋 "
+
+msgid ""
+"Search and replace in the visible content of the current view (no folded "
+"grids, no tiny cells)"
+msgstr "在目前檢視的可見內容中搜尋與取代（不含已摺疊的網格與過小的儲存格）"
+
+msgid "Search results"
+msgstr "搜尋結果"
+
+msgid "Select &Parent"
+msgstr "選取父層級(&P)"
+
+msgid "Select &all in current grid/cell"
+msgstr "選取目前網格/儲存格中的全部(&A)"
+
+msgid "Select First &Child"
+msgstr "選取第一個子層級(&C)"
+
+msgid "Selected grid is not a table: cells must not already have sub-grids."
+msgstr "選取的網格不是表格：儲存格不能已有子網格。"
+
+msgid "Semi-Colon delimited text (CSV)..."
+msgstr "分號分隔文字 (CSV)..."
+
+msgid "Set Grid Border Width"
+msgstr "設定網格框線寬度"
+
+msgid "Set Pass&word..."
+msgstr "設定密碼(&W)..."
+
+msgid "Set Password"
+msgstr "設定密碼"
+
+msgid "Set Print Scale"
+msgstr "設定列印縮放"
+
+msgid "Set Print Scale..."
+msgstr "設定列印縮放..."
+
+msgid ""
+"Set a custom color for the color dropdowns from the selected cell background"
+msgstr "從選取儲存格的背景為色彩下拉選單設定自訂色彩"
+
+msgid "Set the color for the document background"
+msgstr "設定文件背景色彩"
+
+msgid ""
+"Set the colors of the cursor, hover shadow, search results, operations and "
+"the custom color of the color dropdowns"
+msgstr "設定游標、游標懸停陰影、搜尋結果、操作的色彩，以及色彩下拉清單的自訂色彩"
+
+msgid "Set the default column width for a new grid"
+msgstr "為新網格設定預設欄寬"
+
+msgid "Set the font the document text is displayed with"
+msgstr "設定文件文字的顯示字型"
+
+msgid "Set the font the typewriter text is displayed with."
+msgstr "設定打字機文字的顯示字型。"
+
+msgid "Shade the cell the mouse pointer hovers over"
+msgstr "為滑鼠游標所在的儲存格加上陰影"
+
+#, no-c-format
+msgid "Show 1% less than the last filter"
+msgstr "比上次篩選少顯示 1%"
+
+#, no-c-format
+msgid "Show 1% more than the last filter"
+msgstr "比上次篩選多顯示 1%"
+
+#, no-c-format
+msgid "Show 10% of last edits"
+msgstr "顯示最近編輯的 10%"
+
+#, no-c-format
+msgid "Show 20% of last edits"
+msgstr "顯示最近編輯的 20%"
+
+#, no-c-format
+msgid "Show 5% of last edits"
+msgstr "顯示最近編輯的 5%"
+
+#, no-c-format
+msgid "Show 50% of last edits"
+msgstr "顯示最近編輯的 50%"
+
+msgid "Show About dialog"
+msgstr "顯示「關於」對話方塊"
+
+msgid "Show and hide from any application"
+msgstr "從任何應用程式顯示及隱藏"
+
+msgid "Show cells with any of these tags:"
+msgstr "顯示含以下任一標籤的儲存格："
+
+msgid "Show cells with notes"
+msgstr "顯示含備註的儲存格"
+
+msgid "Show cells with tags..."
+msgstr "顯示含標籤的儲存格..."
+
+msgid "Show cells with the same cell color"
+msgstr "顯示相同儲存格色彩的儲存格"
+
+msgid "Show cells with the same style"
+msgstr "顯示相同樣式的儲存格"
+
+msgid "Show cells with the same text"
+msgstr "顯示相同文字的儲存格"
+
+msgid "Show entire row on match"
+msgstr "符合時顯示整列"
+
+msgid "Show last edits in specific date range"
+msgstr "顯示特定日期範圍內的最近編輯"
+
+msgid "Show only cells in current search"
+msgstr "僅顯示目前搜尋中的儲存格"
+
+msgid "Show sub-grids on match"
+msgstr "符合時顯示子網格"
+
+msgid "Show the cells whose text is one of the checked tags"
+msgstr "顯示文字為所勾選標籤之一的儲存格"
+
+msgid ""
+"Show the matches of a new filter in addition to those of the active filter"
+msgstr "除了目前篩選的符合項目外，同時顯示新篩選的符合項目"
+
+msgid "Shrink text in nested grids"
+msgstr "縮小巢狀網格中的文字"
+
+msgid "Single click maximize from tray"
+msgstr "按一下系統匣圖示即可最大化"
+
+#, c-format
+msgid "Size %s"
+msgstr "大小 %s"
+
+msgid "Some icons are based on vscode-icons by Microsoft (CC BY 4.0):"
+msgstr "部分圖示基於 Microsoft 的 vscode-icons（CC BY 4.0）："
+
+msgid "Sort &Ascending"
+msgstr "遞增排序(&A)"
+
+msgid "Sort &Descending"
+msgstr "遞減排序(&D)"
+
+msgid "Start date and time"
+msgstr "開始日期與時間"
+
+msgid "Start minimized"
+msgstr "啟動時最小化"
+
+msgid "Start of line of text"
+msgstr "行首"
+
+msgid "Start of text"
+msgstr "文首"
+
+msgid "Start the application minimized"
+msgstr "啟動應用程式時最小化"
+
+msgid ""
+"Starts the cell text with a checkbox, ticks it, or removes it (a click on it "
+"ticks or unticks it)"
+msgstr "在儲存格文字開頭加入核取方塊、勾選或移除它(按一下核取方塊可勾選或取消勾選)"
+
+msgid "Statusbar"
+msgstr "狀態列"
+
+msgid "Strikethrough (CTRL+t)"
+msgstr "刪除線（Ctrl + T）"
+
+msgid "Swap all cells with this text at this level (or above) with the parent"
+msgstr "將此層級（或以上）所有包含此文字的儲存格與其父層級交換"
+
+msgid "Swap mousewheel scrolling and zooming"
+msgstr "交換滑鼠滾輪的捲動與縮放功能"
+
+msgid "System Default"
+msgstr "系統預設"
+
+msgid "Tab &delimited text (TSV, flat)..."
+msgstr "定位字元分隔文字 (TSV, 扁平)(&D)..."
+
+msgid "Tab delimited text..."
+msgstr "定位字元分隔文字..."
+
+msgid "Tag"
+msgstr "標籤"
+
+msgid ""
+"Takes a hierarchy (nested 1xN or Nx1 grids) and converts it into a flat NxN "
+"grid, useful for export to spreadsheets"
+msgstr ""
+"將階層結構（巢狀的 1xN 或 Nx1 網格）轉換為扁平的 NxN 網格，適合匯出至試算表"
+
+msgid "Text "
+msgstr "文字 "
+
+msgid "Text &Editing"
+msgstr "文字編輯(&E)"
+
+msgid "Text &alignment"
+msgstr "文字對齊(&A)"
+
+msgid "Text Sizing"
+msgstr "文字大小"
+
+msgid "Text Style"
+msgstr "文字樣式"
+
+msgid "Text alignment operations"
+msgstr "文字對齊操作"
+
+msgid "Text color operations"
+msgstr "文字色彩操作"
+
+msgid "Text has been replaced."
+msgstr "文字已取代完成。"
+
+msgid "Text size decreased."
+msgstr "已縮小文字大小。"
+
+msgid "Text size increased."
+msgstr "已放大文字大小。"
+
+msgid "Text style operations"
+msgstr "文字樣式操作"
+
+msgid "The Free Form Hierarchical Information Organizer"
+msgstr "自由格式的階層式資訊整理工具"
+
+msgid "The browser could not open at least one link."
+msgstr "瀏覽器至少有一個連結無法開啟。"
+
+msgid "The document will be encrypted when saved."
+msgstr "文件將在儲存時加密。"
+
+msgid "The document will be saved unencrypted."
+msgstr "文件將不加密儲存。"
+
+msgid "The link could not be opened."
+msgstr "無法開啟連結。"
+
+msgid "The passwords differ."
+msgstr "兩次輸入的密碼不一致。"
+
+msgid "There are no images in the selection."
+msgstr "選取範圍中沒有圖片。"
+
+msgid "There are no tags in this document."
+msgstr "此文件中沒有標籤。"
+
+msgid "There is no content to collapse."
+msgstr "沒有可摺疊的內容。"
+
+msgid "This operation doesn't work on thin selections."
+msgstr "此操作不適用於細長的選取範圍。"
+
+msgid "This operation requires a cell that contains a grid."
+msgstr "此操作需要包含網格的儲存格。"
+
+msgid "This operation requires a selection."
+msgstr "此操作需要選取範圍。"
+
+msgid "This operation works on a single selected cell only."
+msgstr "此操作僅對單一選取的儲存格有效。"
+
+msgid "Toggle &Fullscreen View"
+msgstr "切換全螢幕檢視(&F)"
+
+msgid "&Scaled Presentation View"
+msgstr "縮放簡報檢視(&S)"
+
+msgid "Toggle Fold (CTRL+double-click)"
+msgstr "切換摺疊（Ctrl + 按兩下）"
+
+msgid "Toggle Vertical Layout"
+msgstr "切換垂直版面配置"
+
+msgid "Toggle cell &BOLD"
+msgstr "切換儲存格粗體(&B)"
+
+msgid "Toggle cell &ITALIC"
+msgstr "切換儲存格斜體(&I)"
+
+msgid "Toggle cell &strikethrough"
+msgstr "切換儲存格刪除線(&S)"
+
+msgid "Toggle cell &typewriter"
+msgstr "切換儲存格打字機樣式(&T)"
+
+msgid "Toggle cell &underlined"
+msgstr "切換儲存格底線(&U)"
+
+msgid "Toggle todo chec&kbox"
+msgstr "切換待辦核取方塊(&K)"
+
+msgid "Toggle whether documents are rendered centered or left aligned"
+msgstr "切換文件繪製方式為置中或靠左對齊"
+
+msgid "Toggle whether file tabs are shown on top or on bottom of the documents"
+msgstr "切換檔案分頁顯示於文件頂部或底部"
+
+msgid "Toggle whether lines are drawn solid (faster rendering) or dashed"
+msgstr "切換線條繪製方式為實線（繪製較快）或虛線"
+
+msgid "Toggle whether only one click is required to maximize from system tray"
+msgstr "切換是否只需按一下系統匣圖示即可最大化"
+
+msgid "Toggle whether statusbar is shown below the documents"
+msgstr "切換是否在文件下方顯示狀態列"
+
+msgid "Toggle whether text gets smaller the deeper a grid is nested"
+msgstr "切換網格巢狀越深時文字是否越小"
+
+msgid ""
+"Toggle whether the cursor keys are used for navigation in addition to text "
+"editing"
+msgstr "切換方向鍵是否除了文字編輯外也用於瀏覽"
+
+msgid "Toggle whether the window is minimized instead of closed"
+msgstr "切換關閉視窗時是否改為最小化"
+
+msgid "Toggle whether toolbar is shown between menu bar and documents"
+msgstr "切換是否在功能表列與文件之間顯示工具列"
+
+msgid "Toggles showing the grid of the selected cell(s)"
+msgstr "切換是否顯示選取儲存格的網格"
+
+msgid "Toogle whether window is minimized to system tray"
+msgstr "切換視窗是否最小化至系統匣"
+
+msgid "Toolbar"
+msgstr "工具列"
+
+#, c-format
+msgid ""
+"TreeSheets %s is available, you have %s.\n"
+"Do you want to open its download page?"
+msgstr ""
+"TreeSheets %s 已推出，您目前的版本是 %s。\n"
+"是否開啟其下載頁面？"
+
+#, c-format
+msgid "TreeSheets %s is the latest version."
+msgstr "TreeSheets %s 是最新版本。"
+
+msgid "TreeSheets Files (*.cts)|*.cts|All Files (*.*)|*.*"
+msgstr "TreeSheets 檔案 (*.cts)|*.cts|所有檔案 (*.*)|*.*"
+
+msgid "Turn filter &off"
+msgstr "關閉篩選(&O)"
+
+msgid "Tutorial &web page"
+msgstr "教學網頁(&W)"
+
+msgid "Tutorial web page could not be found."
+msgstr "找不到教學網頁。"
+
+msgid "Typewriter (CTRL+ALT+t)"
+msgstr "打字機樣式（Ctrl + Alt + T）"
+
+msgid "Typewriter font..."
+msgstr "打字機字型..."
+
+msgid "Underline (CTRL+u)"
+msgstr "底線（Ctrl + U）"
+
+msgid "Undo (CTRL+z)"
+msgstr "復原（Ctrl + Z）"
+
+msgid "Unfold All (CTRL+SHIFT+double-click)"
+msgstr "全部展開（Ctrl + Shift + 按兩下）"
+
+msgid "Unfolds the grid of the selected cell(s) recursively"
+msgstr "遞迴展開選取儲存格的網格"
+
+msgid "Uses"
+msgstr "使用次數"
+
+msgid "Variable &Assign"
+msgstr "變數指定(&A)"
+
+msgid "Variable &Read"
+msgstr "變數讀取(&R)"
+
+msgid "Variable assignments"
+msgstr "變數指定"
+
+msgid "Variable reads"
+msgstr "變數讀取"
+
+msgid "Vertical Layout with Bubble Style Rendering"
+msgstr "垂直版面配置搭配氣泡樣式繪製"
+
+msgid "Vertical Layout with Grid Style Rendering"
+msgstr "垂直版面配置搭配網格樣式繪製"
+
+msgid "Vertical Layout with Line Style Rendering"
+msgstr "垂直版面配置搭配線條樣式繪製"
+
+msgid "Views"
+msgstr "檢視"
+
+msgid "Web page or file"
+msgstr "網頁或檔案"
+
+msgid "What size grid would you like to start with?"
+msgstr "要以多大的網格開始？"
+
+msgid "What subgrid size would you like to start with?"
+msgstr "要以多大的子網格開始？"
+
+msgid ""
+"When a cell in a row matches the current filter, show the whole row normally "
+"instead of only the matching cell"
+msgstr ""
+"當某列中的儲存格符合目前的篩選條件時，正常顯示整列，而不只顯示符合的儲存格"
+
+msgid ""
+"When a cell matches the current filter, show everything in the grid inside "
+"it normally instead of filtering it too"
+msgstr ""
+"當某個儲存格符合目前的篩選條件時，正常顯示其內部網格中的所有內容，而不是也對"
+"其進行篩選"
+
+msgid "Width"
+msgstr "寬度"
+
+#, c-format
+msgid "Width %s"
+msgstr "寬度 %s"
+
+msgid "Word Left"
+msgstr "左移一個字詞"
+
+msgid "Word Right"
+msgstr "右移一個字詞"
+
+msgid "Wrong password (or the file is corrupted)."
+msgstr "密碼錯誤（或檔案已損毀）。"
+
+#, c-format
+msgid "Wrong password (or the file is corrupted). Password for %s:"
+msgstr "密碼錯誤（或檔案已損毀）。%s 的密碼："
+
+msgid "XML (attributes too, for OPML etc)..."
+msgstr "XML（含屬性，用於 OPML 等）..."
+
+msgid "XML..."
+msgstr "XML..."
+
+msgid "You need to select one cell if you want to search for its text."
+msgstr "如果要搜尋儲存格的文字，請先選取該儲存格。"
+
+msgid "Zlib error while writing file."
+msgstr "寫入檔案時發生 Zlib 錯誤。"
+
+msgid "Zoom &In (CTRL+mousewheel)"
+msgstr "放大(&I)（Ctrl + 滑鼠滾輪）"
+
+msgid "Zoom &Out (CTRL+mousewheel)"
+msgstr "縮小(&O)（Ctrl + 滑鼠滾輪）"
+
+msgid "Zoom In (CTRL+mousewheel)"
+msgstr "放大（Ctrl + 滑鼠滾輪）"
+
+msgid "Zoom Out (CTRL+mousewheel)"
+msgstr "縮小（Ctrl + 滑鼠滾輪）"
+
+msgid "Zoom on cells cursor hovers on"
+msgstr "縮放游標所在的儲存格"
+
+msgid "Zoom operations"
+msgstr "縮放操作"
+
+msgid "Zoomed in."
+msgstr "已放大。"
+
+msgid "Zoomed out."
+msgstr "已縮小。"
+
+msgid "changes the orientation of a grid"
+msgstr "變更網格的方向"
+
+msgid "couldn't import file!"
+msgstr "無法匯入檔案！"
+
+msgid "nothing to resize"
+msgstr "沒有可調整大小的項目"
+
+msgid "only sets the colors and style of the copied cell, and keeps the text"
+msgstr "僅套用所複製儲存格的色彩和樣式，保留原有文字"
+
+msgid "only works in cell text mode"
+msgstr "僅在儲存格文字模式下有效"
+
+msgid "redo any undo steps, if you haven't made changes since"
+msgstr "若之後未做任何變更，可重做任何已復原的步驟"
+
+msgid "revert the changes, one step at a time"
+msgstr "逐步還原變更"
+
+msgid "scale:"
+msgstr "縮放："

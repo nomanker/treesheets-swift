@@ -200,6 +200,7 @@ struct WorkbenchDialogSheetView: View {
         case .customizeShortcuts: return 460
         case .editNote: return 440
         case .about: return 440
+        case .checkUpdates: return 420
         case .colorsPreferences: return 400
         default: return 380
         }
@@ -368,7 +369,7 @@ struct WorkbenchDialogSheetView: View {
         case .quickJump(let initialQuery):
             quickJumpQuery = initialQuery
             quickJumpSelectedIndex = defaultQuickJumpSelectionIndex(for: workbench.activeDocument, query: initialQuery)
-        case .dirtyReloadConflict, .about:
+        case .dirtyReloadConflict, .about, .checkUpdates:
             break
         }
     }
@@ -1152,6 +1153,128 @@ struct WorkbenchDialogSheetView: View {
                     .keyboardShortcut(.defaultAction)
                 }
                 .padding(.top, 4)
+            }
+
+        case .checkUpdates:
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(localization.tr("Software Update"))
+                            .font(.headline)
+                        Text(
+                            localization.tr("Current version: v%s (%a)")
+                                .replacingOccurrences(of: "%s", with: AppUpdater.currentVersion)
+                                .replacingOccurrences(of: "%a", with: AppUpdater.currentArch)
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                Divider()
+
+                switch workbench.updateState {
+                case .idle, .checking:
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(localization.tr("Checking GitHub Releases for updates…"))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 6)
+
+                case .upToDate:
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(
+                            localization.tr("You're up to date (v%s).")
+                                .replacingOccurrences(of: "%s", with: AppUpdater.currentVersion)
+                        )
+                        .font(.subheadline)
+                    }
+                    .padding(.vertical, 6)
+
+                case .available(let info):
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(
+                            localization.tr("New version v%s is available!")
+                                .replacingOccurrences(of: "%s", with: info.version)
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        Text(localization.tr("One-click atomic self-update will download, verify, replace TreeSheets.app, and relaunch automatically."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.accentColor.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                case .downloading(let message):
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(message)
+                            .font(.subheadline)
+                    }
+                    .padding(.vertical, 6)
+
+                case .failed(let errorMessage):
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(localization.tr("Update check failed"), systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                HStack(spacing: 8) {
+                    if case .available(let info) = workbench.updateState, let notesURL = info.releaseNotesURL {
+                        Button(localization.tr("Release Notes")) {
+                            NSWorkspace.shared.open(notesURL)
+                        }
+                    } else if let releasesURL = URL(string: "\(AppUpdater.repoBase)/releases") {
+                        Button(localization.tr("Releases Page")) {
+                            NSWorkspace.shared.open(releasesURL)
+                        }
+                    }
+
+                    Spacer()
+
+                    if case .available = workbench.updateState {
+                        Button(localization.tr("Later")) {
+                            closeSheet()
+                        }
+                        .keyboardShortcut(.cancelAction)
+                        Button(localization.tr("Update & Restart")) {
+                            workbench.installAvailableUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                    } else if case .downloading = workbench.updateState {
+                        Button(localization.tr("Hide")) {
+                            closeSheet()
+                        }
+                    } else {
+                        Button(localization.tr("Check Again")) {
+                            workbench.checkForUpdates(silent: false)
+                        }
+                        Button(localization.tr("Close")) {
+                            closeSheet()
+                        }
+                        .keyboardShortcut(.defaultAction)
+                    }
+                }
             }
         }
     }
